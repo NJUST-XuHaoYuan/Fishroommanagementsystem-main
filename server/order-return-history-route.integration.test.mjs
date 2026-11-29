@@ -86,10 +86,13 @@ test("completed refunds preserve all order/stock/shipment states and remain pend
     notes: "测试退款", operator: "forged", verificationStatus: "verified", verifiedAt: "1900" }); ok(response);
   const after = await s.readPersistedState(); const oldOrder = before.orders.find((item) => item.id === "COMPLETED");
   const order = after.orders.find((item) => item.id === "COMPLETED");
-  const { salesAmountSnapshot, ...retainedOrder } = order;
+  const { salesAmountSnapshot, salesAmountCurrent, salesAmountRevisions, ...retainedOrder } = order;
   assert.deepEqual({ ...retainedOrder, payments: oldOrder.payments }, oldOrder);
   assert.equal(salesAmountSnapshot.source, "legacy"); assert.equal(salesAmountSnapshot.amount, 123.45);
   assert.deepEqual(response.body.order.salesAmountSnapshot, salesAmountSnapshot);
+  assert.equal(salesAmountCurrent.amount, salesAmountSnapshot.amount); assert.equal(salesAmountCurrent.revision, 0);
+  assert.deepEqual(salesAmountRevisions, []);
+  assert.deepEqual(response.body.order.salesAmountCurrent, salesAmountCurrent);
   assert.equal(order.payments.length, 2); assert.equal(order.payments.at(-1).verificationStatus, "pending");
   assert.equal(order.payments.at(-1).recordedBy, "pricing-editor"); assert.equal(order.payments.at(-1).type, "refund");
   assert.equal(order.payments.at(-1).recordSource, "order"); assert.equal(order.payments.at(-1).refundMethod, "platform");

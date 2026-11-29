@@ -57,6 +57,7 @@ test("real dashboard route separates registered receipts, unshipped returns, ful
   ok(await server.write("/api/shipments/damage", { shipmentId: "adjust-shipped", resolution: "refund", damagedItemStockIds: ["shipment-delivered"], refundAmount: 50 }));
   summary = await server.summary();
   assert.equal(summary.dailyFinanceData[0].orderAmount, initialOrderTotal, "returns and receivable reductions leave original sale total unchanged");
+  assert.equal(summary.dailySalespersonData[0].total, initialOrderTotal, "personnel attribution uses the same sale total after returns and damage");
   assert.equal(summary.dailyFinanceData[0].unshippedRefund, 40, "a return of an unshipped line stays pre-shipment even after another line shipped");
   assert.equal(summary.dailyFinanceData[0].shippedDamage, 30, "receivable reduction is not an actual cash refund");
   const replacementBody = { shipmentId: "reship-shipped", resolution: "reship", replacements: [{ originalStockItemId: "shipment-shipped", replacementStockItemId: "follower-stale" }] };
@@ -100,8 +101,9 @@ test("generic patches cannot rewrite stored sale, refund-stage or replacement-va
   assert.equal(response.response.status, 409, JSON.stringify(response.body));
 });
 
-test("new order stores the agreed gross sale at creation and later repricing cannot silently rewrite it", async t => {
+test("normal repricing updates both charts while preserving the original sale snapshot", async t => {
   const server = await setup(t);
+  const initialOrderTotal = (await server.summary()).dailyFinanceData[0].orderAmount;
   const created = await server.write("/api/orders/create", {
     date: today, plannedShipDate: today, siteId: "nanjing", source: "私域线上", customerId: "metric-customer",
     contactPersonnelId: "pricing-admin", paymentMethodId: "metric-cash", paymentChannel: "cash", shippingFeeMode: "prepaid",
@@ -111,7 +113,13 @@ test("new order stores the agreed gross sale at creation and later repricing can
   assert.deepEqual(order.salesAmountSnapshot, { amount: 175, capturedAt: order.salesAmountSnapshot.capturedAt, source: "created" });
   const updated = await server.write("/api/orders/update", { ...order, orderId: order.id, items: order.items.map(item => ({ ...item, price: 250 })), shippingFee: 90 }); ok(updated);
   assert.equal(updated.body.order.salesAmountSnapshot.amount, 175);
+  assert.equal(updated.body.order.salesAmountCurrent.amount, 335);
   const stored = (await server.readPersistedState()).orders.find(item => item.id === order.id);
   assert.deepEqual(updated.body.order.salesAmountSnapshot, stored.salesAmountSnapshot);
-  assert.equal((await server.summary()).salesMetricWarnings.details.legacyOrderAmount.some(item => item.orderId === order.id), false);
+  const summary = await server.summary();
+  assert.equal(summary.dailyFinanceData[0].orderAmount, initialOrderTotal + 335);
+  assert.equal(summary.dailySalespersonData[0].total, summary.dailyFinanceData[0].orderAmount);
+  const detail = summary.dailySalespersonData[0].breakdowns.flatMap(row => row.orders).find(row => row.orderId === order.id);
+  assert.equal(detail.amount, 335);
+  assert.equal(summary.salesMetricWarnings.details.legacyOrderAmount.some(item => item.orderId === order.id), false);
 });

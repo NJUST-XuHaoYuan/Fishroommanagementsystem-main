@@ -7,7 +7,6 @@ import {
   buildDashboardFocusOptions,
   buildDashboardLossSeries,
   buildDashboardSalespersonSeries,
-  indexShipmentsByOrder,
 } from "./dashboard-summary-aggregates.mjs";
 
 function dates(count) {
@@ -72,8 +71,7 @@ test("finance compatibility series uses original snapshots and registered receip
   assert.deepEqual(series, buildDashboardSalesMetrics(options).dailyFinanceData);
 });
 
-test("salesperson aggregation computes each valid order amount once", () => {
-  let amountCalls = 0;
+test("salesperson aggregation uses sale amounts instead of an injected current receivable", () => {
   const orders = [
     { id: "o1", date: "2026-08-19", contactPerson: "甲", items: [{ price: 10 }] },
     { id: "o2", date: "2026-08-19", contactPerson: "乙", items: [{ price: 20 }] },
@@ -81,11 +79,9 @@ test("salesperson aggregation computes each valid order amount once", () => {
   const result = buildDashboardSalespersonSeries({
     dates: ["2026-08-19"],
     orders,
-    shipmentsByOrderId: indexShipmentsByOrder([]),
-    amountForOrder: (order) => { amountCalls += 1; return order.items[0].price; },
-    isValidSalesOrder: () => true,
+    amountForOrder: () => { throw new Error("must not use current financial receivable"); },
+    isValidSalesOrder: () => { throw new Error("must not filter differently from the sales chart"); },
   });
-  assert.equal(amountCalls, orders.length);
   assert.deepEqual(result.salespersonOptions.map((item) => item.name), ["乙", "甲"]);
   assert.equal(result.dailySalespersonData[0].total, 30);
 });
@@ -95,13 +91,12 @@ test("salesperson ranking and totals count only orders inside the selected dates
     dates: ["2026-08-19", "2026-08-20"],
     personnel: [{ name: "甲" }, { name: "乙" }, { name: "未成交" }],
     orders: [
-      { id: "older", date: "2026-08-18", contactPerson: "甲", amount: 10000 },
-      { id: "first", date: "2026-08-19", contactPerson: "甲", amount: 10 },
-      { id: "last", date: "2026-08-20", contactPerson: "乙", amount: 20 },
-      { id: "newer", date: "2026-08-21", contactPerson: "甲", amount: 10000 },
-      { id: "outside-person", date: "2026-08-18", contactPerson: "范围外人员", amount: 50000 },
+      { id: "older", date: "2026-08-18", contactPerson: "甲", items: [{ price: 10000 }] },
+      { id: "first", date: "2026-08-19", contactPerson: "甲", items: [{ price: 10 }] },
+      { id: "last", date: "2026-08-20", contactPerson: "乙", items: [{ price: 20 }] },
+      { id: "newer", date: "2026-08-21", contactPerson: "甲", items: [{ price: 10000 }] },
+      { id: "outside-person", date: "2026-08-18", contactPerson: "范围外人员", items: [{ price: 50000 }] },
     ],
-    amountForOrder: (order) => order.amount,
   });
   assert.deepEqual(result.salespersonOptions, [
     { name: "乙", orderCount: 1, amount: 20 },
@@ -109,6 +104,43 @@ test("salesperson ranking and totals count only orders inside the selected dates
     { name: "未成交", orderCount: 0, amount: 0 },
   ]);
   assert.equal(result.dailySalespersonData.reduce((sum, day) => sum + day.total, 0), 30);
+});
+
+test("all salesperson totals equal daily order amounts after edits, cancellations, refunds and personnel departure", () => {
+  const dates = ["2026-11-28", "2026-11-29"];
+  const orders = [
+    { id: "expanded", orderNo: "SO-2026-3399", date: dates[0], contactPerson: "关辰杰", status: "confirmed",
+      salesAmountSnapshot: { source: "created", amount: 3000 },
+      salesAmountCurrent: { source: "order_edit", amount: 46810, revision: 1, legacy: false },
+      items: [{ price: 47710 }], discount: 900, actualShippingFee: 30 },
+    { id: "cancelled", date: dates[0], contactPerson: "甲", status: "cancelled", items: [],
+      salesAmountSnapshot: { source: "created", amount: 750 },
+      payments: [{ type: "refund", amount: 750, time: dates[0], refundStage: "before_shipment" }] },
+    { id: "former", date: dates[0], contactPerson: "已离职", status: "completed",
+      salesAmountSnapshot: { source: "created", amount: 100 } },
+    { id: "unassigned", date: dates[0], contactPerson: " ", items: [{ price: 120 }] },
+    { id: "damaged", date: dates[0], contactPerson: "乙", status: "damaged", items: [],
+      salesAmountSnapshot: { source: "created", amount: 400 }, refundAdjustment: 400,
+      payments: [{ type: "refund", amount: 400, time: dates[0], refundStage: "after_shipment" }] },
+    { id: "legacy", date: dates[1], contactPerson: "甲", items: [{ price: 50 }] },
+    { id: "outside", date: "2026-11-27", contactPerson: "范围外", items: [{ price: 99999 }] },
+  ];
+  const finance = buildDashboardSalesMetrics({ dates, orders });
+  const result = buildDashboardSalespersonSeries({ dates, orders,
+    personnel: [{ name: "关辰杰" }, { name: "已离职", resigned: true }, { name: "无成交离职", resigned: true }],
+    isPersonnelResigned: person => person.resigned === true,
+  });
+  assert.deepEqual(result.dailySalespersonData.map(day => day.total), finance.dailyFinanceData.map(day => day.orderAmount));
+  assert.deepEqual(result.dailySalespersonData.map(day => day.total), [48180, 50]);
+  assert.equal(result.dailySalespersonData[0].orderCount, 5);
+  assert.equal(result.salespersonOptions.find(person => person.name === "关辰杰").amount, 46810);
+  assert.equal(result.salespersonOptions.find(person => person.name === "已离职").amount, 100);
+  assert.equal(result.salespersonOptions.find(person => person.name === "未指定").amount, 120);
+  assert.equal(result.salespersonOptions.some(person => ["无成交离职", "范围外"].includes(person.name)), false);
+  const details = result.dailySalespersonData.flatMap(day => day.breakdowns.flatMap(person => person.orders));
+  assert.equal(details.find(order => order.orderId === "expanded").amountIsReference, false);
+  assert.equal(details.find(order => order.orderId === "legacy").amountIsReference, true);
+  assert.equal(orders[0].salesAmountSnapshot.amount, 3000, "reporting must preserve the original snapshot");
 });
 
 test("loss details preserve event site and scope after stock moves to another site", () => {

@@ -25,6 +25,8 @@ test("dashboard summary and focus routes project top-level keys instead of SELEC
   assert.match(focusRoute, /buildDashboardFocusDetail/);
 });
 
-test("salesperson summary retains damaged orders for adjusted attribution", () => {
-  assert.match(serverSource, /buildDashboardSalespersonSeries\([\s\S]*?isValidSalesOrder:\s*isValidDashboardSalespersonOrder/);
+test("salesperson summary cannot override the shared sales amount or order inclusion rules", () => {
+  const call = serverSource.match(/buildDashboardSalespersonSeries\(\{[\s\S]*?\}\)/)?.[0];
+  assert.ok(call, "summary must build salesperson series");
+  assert.doesNotMatch(call, /amountForOrder|isValidSalesOrder/);
 });

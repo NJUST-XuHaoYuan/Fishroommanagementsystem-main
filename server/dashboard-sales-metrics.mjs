@@ -1,4 +1,5 @@
 import { isShippingRefund, paymentShippingAmount } from "./shipping-settlement.mjs";
+import { effectiveOrderSalesAmount } from "./order-sales-snapshots.mjs";
 const ACTUALLY_SHIPPED_STATUSES = new Set(["shipped", "delivered", "damaged"]);
 const array = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -66,23 +67,9 @@ export function isUnshippedOrderRefund(payment = {}, orderShipments = []) {
   return payment?.type === "refund" && !isShippingRefund(payment) && dashboardRefundStage(payment, orderShipments).stage === "before_shipment";
 }
 
-/** Original sale totals are independent of later refunds, returns and freight reconciliation. */
+/** Both charts share revised sale totals; refunds, returns and freight reconciliation stay separate. */
 export function dashboardOrderSaleAmount(order = {}) {
-  const snapshot = order?.salesAmountSnapshot;
-  const amount = recordedAmount(snapshot?.amount);
-  if (amount != null && ["created", "legacy"].includes(snapshot?.source)) {
-    return { amount, legacy: snapshot.source === "legacy" };
-  }
-  const shippingMode = ["线下", "线下自提"].includes(text(order?.source))
-    ? "collect" : ["collect", "free"].includes(order?.shippingFeeMode) ? order.shippingFeeMode : "prepaid";
-  return {
-    amount: money(Math.max(0,
-      array(order?.items).reduce((sum, item) => sum + money(item?.price), 0) +
-      (shippingMode === "prepaid" ? Math.max(0, money(order?.shippingFee)) : 0) +
-      Math.max(0, money(order?.packagingFee)) - Math.max(0, money(order?.discount))
-    )),
-    legacy: true,
-  };
+  return effectiveOrderSalesAmount(order);
 }
 
 function possibleReceiptMatch(claim, payment) {

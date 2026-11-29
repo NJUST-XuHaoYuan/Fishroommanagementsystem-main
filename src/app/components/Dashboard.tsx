@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { configuredOrderPackagingFee, DEFAULT_FISH_LIST_FOOTER_TEXT, Customer, isPaymentVerified, isPersonnelResigned, Order, Personnel, Product, PurchaseBatch, Shipment, Species, StockItem, StockLossRecord, TankGroup, useStore } from "../store";
 import { Card } from "./ui/card";
 import { Button } from "./ui/button";
@@ -157,6 +157,7 @@ type DailySalespersonOrderDetail = {
   customerName: string;
   contactPerson: string;
   amount: number;
+  amountIsReference?: boolean;
   itemCount: number;
   status: string;
   notes: string;
@@ -178,6 +179,8 @@ type DailySalespersonPoint = {
   itemCount: number;
   breakdowns: DailySalespersonBreakdown[];
 };
+
+type SelectedDailySalespersonPoint = DailySalespersonPoint & { allTotal: number };
 
 type DashboardSummary = {
   siteId?: string;
@@ -985,7 +988,7 @@ function AdminDashboard() {
   const [dashboardSiteId, setDashboardSiteId] = useState<string>(activeSiteId);
   const [hoveredFinanceIndex, setHoveredFinanceIndex] = useState<number | null>(null);
   const [hoveredSalespersonIndex, setHoveredSalespersonIndex] = useState<number | null>(null);
-  const [selectedSalespersonPoint, setSelectedSalespersonPoint] = useState<DailySalespersonPoint | null>(null);
+  const [selectedSalespersonPoint, setSelectedSalespersonPoint] = useState<SelectedDailySalespersonPoint | null>(null);
   const [selectedSalespeople, setSelectedSalespeople] = useState<Set<string> | null>(null);
   const [hoveredLossIndex, setHoveredLossIndex] = useState<number | null>(null);
   const [selectedLossPoint, setSelectedLossPoint] = useState<DailyLossPoint | null>(null);
@@ -1189,7 +1192,7 @@ function AdminDashboard() {
   let dailyFinanceData: DailyFinancePoint[] = localSalesMetrics.dailyFinanceData;
   const salesWarnings: SalesMetricWarnings = summary?.salesMetricWarnings ?? localSalesMetrics.salesMetricWarnings;
   const salesWarningRows = [
-    { key: "legacyOrderAmount", count: salesWarnings?.legacyOrderAmountCount, text: "笔历史订单缺少下单金额快照，订单金额按现存资料估算，可能不含已移除商品" },
+    { key: "legacyOrderAmount", count: salesWarnings?.legacyOrderAmountCount, text: "笔订单缺少完整成交记录或存在历史改单待核对；按已留存资料统计，仅供参考" },
     { key: "possibleDuplicateReceipt", count: salesWarnings?.possibleDuplicateReceiptCount, text: "笔收款可能重复登记，请核对付款凭证与资金记录的关联；当前未擅自合并" },
     { key: "estimatedRefundStage", count: salesWarnings?.estimatedRefundStageCount, text: "笔历史退款按整单发货时间判断阶段，部分发货订单需核对" },
     { key: "correctedFulfillmentRefund", count: salesWarnings?.correctedFulfillmentRefundCount, text: "笔退款关联的履约记录已更正，仍按原登记阶段归类，请核对" },
@@ -1358,13 +1361,14 @@ function AdminDashboard() {
     : []);
   const selectedSalespersonNames = dashboardSalespersonSelection(salespersonOptions, selectedSalespeople);
   const selectedSalespersonSet = new Set(selectedSalespersonNames);
-  const dailySalespersonData: DailySalespersonPoint[] = (Array.isArray(summary?.dailySalespersonData)
+  const dailySalespersonData: SelectedDailySalespersonPoint[] = (Array.isArray(summary?.dailySalespersonData)
     ? summary.dailySalespersonData
     : []).map((point) => {
       const breakdowns = (Array.isArray(point.breakdowns) ? point.breakdowns : [])
         .filter((row) => selectedSalespersonSet.has(row.salesperson));
       return {
         ...point,
+        allTotal: Number(point.total || 0),
         total: Number(breakdowns.reduce((sum, row) => sum + Number(row.amount || 0), 0).toFixed(2)),
         orderCount: breakdowns.reduce((sum, row) => sum + Number(row.orderCount || 0), 0),
         itemCount: breakdowns.reduce((sum, row) => sum + Number(row.itemCount || 0), 0),
@@ -1389,6 +1393,7 @@ function AdminDashboard() {
       : "translateX(-50%)";
   const salespersonLabelStep = Math.max(1, Math.ceil(dailySalespersonData.length / 8));
   const salespersonRangeTotal = dailySalespersonData.reduce((sum, point) => sum + point.total, 0);
+  const allSalespeopleRangeTotal = dailySalespersonData.reduce((sum, point) => sum + point.allTotal, 0);
   const salespersonRangeOrders = dailySalespersonData.reduce((sum, point) => sum + point.orderCount, 0);
   const maxFinanceValue = Math.max(
     1,
@@ -2330,7 +2335,7 @@ function AdminDashboard() {
           </div>
           <details className="mb-4 text-xs leading-5 text-muted-foreground">
             <summary className="w-fit cursor-pointer rounded-sm font-medium text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">统计口径与日期</summary>
-            <p className="mt-2">订单金额按下单日计，含商品成交价、包装费和下单时约定的寄付运费，扣除折扣；退款、报损不冲减原成交额。实收与退款按订单登记的业务日期计，补发按登记补发的日期计。</p>
+            <p className="mt-2">订单金额按下单日计，含商品成交价、包装费和约定的寄付运费，扣除折扣；正常加鱼、改价同步更新成交额，取消、退货及报损不冲减成交额，实际退款另列。实收与退款按订单登记的业务日期计，补发按登记补发的日期计。</p>
             <p className="mt-1">实收不需要等待财务核验，已驳回的付款申报不计入；已关联的凭证与资金记录只计一次。退款只统计实际退款登记，报损时调减应收不算退款。补发按补发鱼当时的售价计，不计原鱼售价。</p>
           </details>
           {salesWarningRows.length > 0 && (
@@ -2511,12 +2516,15 @@ function AdminDashboard() {
             <div>
               <h3 className="text-base font-semibold">每日销售人员成交额</h3>
               <p className="text-xs text-muted-foreground">
-                {financeRangeLabel} · 按下单日期和对接人统计，与上方销售日期同步
+                {financeRangeLabel} · 按下单日期和订单负责人统计，与上方“订单金额”同口径
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
-                已选成交额 {formatMoney(salespersonRangeTotal)}
+                全体人员合计 {formatMoney(allSalespeopleRangeTotal)}
+              </span>
+              <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+                已选人员合计 {formatMoney(salespersonRangeTotal)}
               </span>
               <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
                 已选订单 {salespersonRangeOrders} 单
@@ -2539,18 +2547,21 @@ function AdminDashboard() {
           >
             {hoveredSalespersonPoint && (
               <div
-                className="pointer-events-none absolute top-2 z-10 min-w-64 rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg"
+                className="pointer-events-none absolute top-2 left-0 z-10 w-full rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg sm:left-[var(--salesperson-tooltip-left)] sm:w-auto sm:min-w-64 sm:[transform:var(--salesperson-tooltip-transform)]"
                 style={{
-                  left: `${(hoveredSalespersonX / 960) * 100}%`,
-                  transform: hoveredSalespersonTransform,
-                }}
+                  "--salesperson-tooltip-left": `${(hoveredSalespersonX / 960) * 100}%`,
+                  "--salesperson-tooltip-transform": hoveredSalespersonTransform,
+                } as CSSProperties}
               >
-                <div className="mb-1 flex items-center justify-between gap-4 font-semibold text-slate-900">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-semibold text-slate-900">
                   <span>{hoveredSalespersonPoint.date}</span>
-                  <span>{formatMoney(hoveredSalespersonPoint.total)}</span>
+                  <span>已选合计 {formatMoney(hoveredSalespersonPoint.total)}</span>
                 </div>
                 <div className="mb-1 text-muted-foreground">
-                  {hoveredSalespersonPoint.orderCount} 单 · {hoveredSalespersonPoint.itemCount} 条商品
+                  全体人员合计 {formatMoney(hoveredSalespersonPoint.allTotal)}
+                </div>
+                <div className="mb-1 text-muted-foreground">
+                  已选人员 {hoveredSalespersonPoint.orderCount} 单 · {hoveredSalespersonPoint.itemCount} 条商品
                 </div>
                 <div className="space-y-1">
                   {hoveredSalespersonPoint.breakdowns.slice(0, 6).map((row) => {
@@ -2569,7 +2580,7 @@ function AdminDashboard() {
                     <div className="text-muted-foreground">还有 {hoveredSalespersonPoint.breakdowns.length - 6} 人，点击日期查看全部</div>
                   )}
                   {hoveredSalespersonPoint.breakdowns.length === 0 && (
-                    <div className="text-muted-foreground">当天没有成交订单</div>
+                    <div className="text-muted-foreground">所选人员当天没有成交订单</div>
                   )}
                 </div>
               </div>
@@ -2654,14 +2665,14 @@ function AdminDashboard() {
                     onClick={() => setSelectedSalespersonPoint(point)}
                     cursor="pointer"
                   >
-                    <title>{`${point.date}\n成交 ${formatMoney(point.total)}\n订单 ${point.orderCount} 单`}</title>
+                    <title>{`${point.date}\n已选合计 ${formatMoney(point.total)}\n全体人员合计 ${formatMoney(point.allTotal)}\n已选订单 ${point.orderCount} 单`}</title>
                   </rect>
                 );
               })}
             </svg>
           </div>
           <div className="mt-2 text-xs text-muted-foreground">
-            统计有效订单的调整后应付金额；取消订单不计入，报损退款调整会从成交额中扣除。
+            全体人员合计与上方订单金额一致；折线与明细仅显示已选人员。退款另列，历史成交保留负责人归属。
           </div>
         </Card>
         <Card className="fishroom-card p-5 xl:col-span-2">
@@ -2885,9 +2896,10 @@ function AdminDashboard() {
               <DialogHeader>
                 <DialogTitle>{selectedSalespersonPoint.date} 销售人员成交明细</DialogTitle>
               </DialogHeader>
+              <p className="text-sm text-muted-foreground">全体人员合计 {formatMoney(selectedSalespersonPoint.allTotal)}；以下为已选人员明细。</p>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border bg-sky-50 px-3 py-2">
-                  <div className="text-xs text-sky-700">成交总额</div>
+                  <div className="text-xs text-sky-700">已选人员合计</div>
                   <div className="text-xl font-semibold text-sky-700">{formatMoney(selectedSalespersonPoint.total)}</div>
                 </div>
                 <div className="rounded-lg border bg-emerald-50 px-3 py-2">
@@ -2926,7 +2938,10 @@ function AdminDashboard() {
                                 {order.notes ? <div className="line-clamp-1 text-xs text-muted-foreground">备注：{order.notes}</div> : null}
                               </div>
                               <div className="text-muted-foreground">{order.itemCount} 条商品</div>
-                              <div className="text-right font-semibold text-sky-700">{formatMoney(order.amount)}</div>
+                              <div className="text-right">
+                                <div className="font-semibold text-sky-700">{formatMoney(order.amount)}</div>
+                                {order.amountIsReference && <div className="text-xs text-muted-foreground">参考金额</div>}
+                              </div>
                             </div>
                           ))}
                         </div>

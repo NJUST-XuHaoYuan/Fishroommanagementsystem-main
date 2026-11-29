@@ -1,4 +1,4 @@
-import { dashboardDatePart, buildDashboardSalesMetrics } from "./dashboard-sales-metrics.mjs";
+import { dashboardDatePart, dashboardOrderSaleAmount, buildDashboardSalesMetrics } from "./dashboard-sales-metrics.mjs";
 export { buildDashboardSalesMetrics } from "./dashboard-sales-metrics.mjs";
 import { lossPricingSnapshot } from "./stock-loss-price.mjs";
 import { isStockInTransfer } from "./stock-transfer-rules.mjs";
@@ -78,24 +78,18 @@ const ORDER_STATUS_TEXT = {
   damaged: "已报损",
 };
 
-/** Builds all salesperson options and daily drill-downs without D x orders. */
+/** Uses exactly the same order/date/amount basis as the sales chart, including historical owners. */
 export function buildDashboardSalespersonSeries({
   dates = [],
   orders = [],
-  shipmentsByOrderId = new Map(),
   personnel = [],
   customers = [],
-  amountForOrder = () => 0,
   isPlatformOrderSource = () => false,
   isPersonnelResigned = () => false,
-  isValidSalesOrder = () => true,
   platformOrderDisplayName = () => "",
 } = {}) {
   const dateSet = new Set(array(dates));
   const customerById = new Map(array(customers).map((customer) => [String(customer?.id ?? ""), customer]));
-  const resignedNames = new Set(array(personnel)
-    .filter(isPersonnelResigned)
-    .map((person) => normalizeSalespersonName(person?.name || person?.username)));
   const knownNames = new Set(array(personnel)
     .filter((person) => String(person?.name ?? "").trim() && !isPersonnelResigned(person))
     .map((person) => normalizeSalespersonName(person?.name)));
@@ -103,13 +97,11 @@ export function buildDashboardSalespersonSeries({
   const dailyRows = new Map(array(dates).map((date) => [date, new Map()]));
 
   for (const order of array(orders)) {
-    if (!isValidSalesOrder(order)) continue;
     const date = compactDate(order?.date);
     if (!dateSet.has(date)) continue;
     const salesperson = normalizeSalespersonName(order?.contactPerson);
-    if (resignedNames.has(salesperson)) continue;
-    const orderShipments = shipmentsByOrderId.get(String(order?.id ?? "")) ?? [];
-    const amount = money(amountForOrder(order, orderShipments));
+    const sale = dashboardOrderSaleAmount(order);
+    const amount = sale.amount;
     const option = optionByName.get(salesperson) ?? { name: salesperson, orderCount: 0, amount: 0 };
     option.orderCount += 1;
     option.amount = money(option.amount + amount);
@@ -138,6 +130,7 @@ export function buildDashboardSalespersonSeries({
       )),
       contactPerson: salesperson,
       amount,
+      amountIsReference: sale.legacy,
       itemCount,
       status: ORDER_STATUS_TEXT[order?.status] ?? String(order?.status ?? ""),
       notes: String(order?.notes ?? ""),

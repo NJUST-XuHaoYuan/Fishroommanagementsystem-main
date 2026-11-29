@@ -768,6 +768,21 @@ export type Order = {
   orderFormSchemaVersion?: 4;
   /** 下单原成交金额；旧单首次变更前留存当前原值，后续退款单列。 */
   salesAmountSnapshot?: { amount: number; capturedAt: string; source: "created" | "legacy" };
+  /** 当前成交额：正常加鱼/改价更新，售后退款单独统计。 */
+  salesAmountCurrent?: {
+    amount: number; revision: number; updatedAt: string;
+    source: "created" | "legacy" | "order_edit" | "historical_repair";
+    legacy: boolean;
+    itemPrices: Array<{ stockItemId: string; price: number }>;
+  };
+  salesAmountRevisions?: Array<{
+    revision: number; source: "order_edit" | "historical_repair"; changedAt: string; operator: string;
+    beforeAmount: number; afterAmount: number; delta: number; reason?: string; evidence?: unknown;
+    itemChanges?: Array<{ stockItemId: string; change: string; beforePrice: number | null; afterPrice: number | null; delta: number }>;
+    feeChanges?: Array<{ field: string; beforeAmount: number; afterAmount: number; delta: number }>;
+    unclampedDelta?: number;
+  }>;
+  salesAmountReview?: { status: "pending" | "resolved"; reason: string; checkedAt: string; evidenceHash?: string; resolvedAt?: string };
   customerId: string;
   date: string;
   source?: OrderSource | string;

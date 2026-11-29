@@ -137,6 +137,7 @@ test("historical start/end range is inclusive and salesperson totals ignore orde
   ]);
   assert.equal(summary.salespersonOptions.find((option) => option.name === "销售0")?.amount ?? 0, 0);
   assert.deepEqual(summary.dailySalespersonData.map((point) => point.total), [2100, 650]);
+  assert.deepEqual(summary.dailySalespersonData.map((point) => point.total), summary.dailyFinanceData.map((point) => point.orderAmount));
 });
 
 test("loss details preserve the loss event site and site filters use that historical site", async () => {

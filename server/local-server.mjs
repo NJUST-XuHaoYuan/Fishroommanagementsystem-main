@@ -150,6 +150,7 @@ import {
 } from "./shipment-damage-utils.mjs";
 import {
   captureOrderSalesAmount, preserveOrderSalesSnapshots, assertOrderSalesMetadataUnchanged,
+  applyOrderSalesAmountRevision, ORDER_SALES_METADATA_FIELDS,
   assertRefundMetadataUnchanged, refundMetadataSnapshot, refundMetadataForOrder,
 } from "./order-sales-snapshots.mjs";
 import {
@@ -2091,12 +2092,6 @@ function isValidDashboardSalesOrder(order = {}) {
   return order?.status !== "cancelled" && order?.status !== "damaged";
 }
 
-function isValidDashboardSalespersonOrder(order = {}) {
-  // A damaged order remains attributable to its salesperson; the amount
-  // helper already subtracts the damage refund/reship adjustment.
-  return order?.status !== "cancelled";
-}
-
 function isOfflinePickupDashboardOrder(order = {}, orderShipments = []) {
   const source = String(order?.source ?? "").trim();
   return source === "线下" ||
@@ -2169,10 +2164,8 @@ function buildDashboardSummary(state = {}, options = {}) {
     shipmentsByOrderId,
     personnel,
     customers,
-    amountForOrder: calcAmountDueForOrder,
     isPlatformOrderSource,
     isPersonnelResigned,
-    isValidSalesOrder: isValidDashboardSalespersonOrder,
     platformOrderDisplayName: (order) => `${orderSourceLabel(order?.source) || "平台"}订单${platformOrderNoForOrder(order) ? ` ${platformOrderNoForOrder(order)}` : ""}`,
   });
   const focusOptions = buildDashboardFocusOptions({ species, products, stock, outStockIds: shippedIds });
@@ -5893,7 +5886,9 @@ async function commissionStateForMutation(client, before, after) {
   // Routes also return their nextOrder object. Fill the same objects before
   // persisting so a response cannot immediately become a stale snapshot client.
   for (let index = 0; index < (after.orders ?? []).length; index += 1) {
-    if (captured.orders[index]?.salesAmountSnapshot) after.orders[index].salesAmountSnapshot = captured.orders[index].salesAmountSnapshot;
+    for (const key of ORDER_SALES_METADATA_FIELDS) {
+      if (captured.orders[index]?.[key] !== undefined) after.orders[index][key] = captured.orders[index][key];
+    }
   }
   after = closeEndedOrderOwnerAssignments(before, after);
   const { rows } = await client.query(
@@ -6682,6 +6677,9 @@ function validateOrderStatePatch(req, current = {}, next = {}, changedKeys = [])
     assertPaymentCorrectionsUnchanged(currentOrder, nextOrder);
     if (stableJson(currentOrder.payments ?? []) !== stableJson(nextOrder.payments ?? [])) throw httpError(409, "资金记录请通过财务专用登记、撤销或更正入口操作", "PAYMENT_CORRECTION_DEDICATED_REQUIRED");
     assertOrderSalesMetadataUnchanged(currentOrder, nextOrder, { partial: false });
+    if (["shippingFee", "shippingFeeMode", "packagingFee", "discount", "source"].some(key => stableJson(currentOrder[key]) !== stableJson(nextOrder[key]))) {
+      throw httpError(409, "订单成交金额相关字段必须通过订单编辑入口修改", "ORDER_SALES_EDIT_DEDICATED_REQUIRED");
+    }
     if (currentOrder.shippingSettlementTiming !== nextOrder.shippingSettlementTiming) throw httpError(409, "运费结算方式必须通过订单编辑入口修改", "SHIPPING_SETTLEMENT_DEDICATED_REQUIRED");
     const currentPaymentById = new Map((currentOrder.payments ?? []).map(payment => [String(payment.id), payment]));
     for (const payment of nextOrder.payments ?? []) assertShippingPaymentMetadataUnchanged(currentPaymentById.get(String(payment.id)) || {}, payment);
@@ -13543,7 +13541,7 @@ async function handleApi(req, res, url) {
         ...(currentOrder.shippingSettlementVersion === 1 || currentOrder.shippingSettlementTiming ? { shippingSettlementVersion: 1 } : {}),
       }, req.auth.account, body, { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = synchronizeUpdatedOrderWholesaleTag(currentOrder, ownerPlan.order, body, req.auth.account);
-      let nextOrder = { ...classifiedOrder, salesAmountSnapshot: captureOrderSalesAmount(currentOrder, nowDatetimeInChina()).salesAmountSnapshot };
+      let nextOrder = applyOrderSalesAmountRevision(currentOrder, classifiedOrder, { time: nowDatetimeInChina(), operator });
       let nextNotifications = ownerAssignmentNotifications(currentStationNotifications(state), nextOrder, { now: new Date().toISOString(), actor: req.auth.account, createId: () => uid("notice") });
       let creditApprovalCleared = false;
       const creditTermsChanged = creditApprovalSensitiveSnapshot(currentOrder) !== creditApprovalSensitiveSnapshot(nextOrder);

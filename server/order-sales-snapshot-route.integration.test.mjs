@@ -25,9 +25,15 @@ test("real create captures agreement and later edit cannot rewrite it or use act
   denied(await s.write("/api/orders/create", { ...input, salesAmountSnapshot: { amount: 1, source: "created", capturedAt: "1900" } }));
   const created = await s.write("/api/orders/create", input); ok(created);
   const order = created.body.order; assert.equal(order.salesAmountSnapshot.amount, 1035); assert.equal(order.salesAmountSnapshot.source, "created");
+  assert.equal(order.salesAmountCurrent.amount, 1035);
   ok(await s.write("/api/orders/update", { ...order, orderId: order.id, items: [{ ...order.items[0], price: 900 }], shippingFee: 40 }));
   const after = (await s.readPersistedState()).orders.find(item => item.id === order.id);
   assert.deepEqual(after.salesAmountSnapshot, order.salesAmountSnapshot);
+  assert.equal(after.salesAmountCurrent.amount, 945);
+  assert.equal(after.salesAmountCurrent.revision, 1);
+  assert.equal(after.salesAmountRevisions[0].delta, -90);
+  assert.ok(after.salesAmountRevisions[0].operator);
+  assert.ok(after.salesAmountRevisions[0].changedAt);
 });
 
 test("legacy edit and item return preserve the pre-edit agreement, including in route responses", async t => {
@@ -35,8 +41,48 @@ test("legacy edit and item return preserve the pre-edit agreement, including in 
   const old = (await s.readPersistedState()).orders[0];
   const edited = await s.write("/api/orders/update", { ...old, orderId: old.id, items: [{ ...old.items[0], price: 900 }] }); ok(edited);
   assert.equal(edited.body.order.salesAmountSnapshot.amount, 1000); assert.equal(edited.body.order.salesAmountSnapshot.source, "legacy");
+  assert.equal(edited.body.order.salesAmountCurrent.amount, 900);
   const returned = await s.write("/api/orders/return-item", { orderId: old.id, stockItemId: "proof-fish" }); ok(returned);
   assert.equal(returned.body.order.items.length, 0); assert.deepEqual(returned.body.order.salesAmountSnapshot, edited.body.order.salesAmountSnapshot);
+  assert.deepEqual(returned.body.order.salesAmountCurrent, edited.body.order.salesAmountCurrent);
+  assert.deepEqual(returned.body.order.salesAmountRevisions, edited.body.order.salesAmountRevisions);
+});
+
+test("real ordinary additions count in sales while subsequent returns, receipts and edits remain independent", async t => {
+  const s = await setup(t);
+  const old = (await s.readPersistedState()).orders[0];
+  const added = await s.write("/api/orders/update", { ...old, orderId: old.id, items: [...old.items, { stockItemId: "second-original", productId: "price-product", price: 200 }] }); ok(added);
+  assert.equal(added.body.order.salesAmountCurrent.amount, 1200);
+  const returned = await s.write("/api/orders/return-item", { orderId: old.id, stockItemId: "second-original" }); ok(returned);
+  assert.equal(returned.body.order.salesAmountCurrent.amount, 1200);
+  const repriced = await s.write("/api/orders/update", { ...returned.body.order, orderId: old.id, items: [{ ...returned.body.order.items[0], price: 1050 }] }); ok(repriced);
+  assert.equal(repriced.body.order.salesAmountCurrent.amount, 1250, "editing the remaining fish must not subtract the prior return");
+  const beforeReceipt = repriced.body.order;
+  const receipt = await s.write("/api/orders/payment", { orderId: old.id, action: "add", payment: { id: "sale-independent-receipt", type: "balance", amount: 100, time: "2026-11-18T11:00:00", paymentMethodId: "pm-wechat", channel: "wechat", account: "合成微信收款账户" } }); ok(receipt);
+  assert.deepEqual(receipt.body.order.salesAmountCurrent, beforeReceipt.salesAmountCurrent);
+  assert.deepEqual(receipt.body.order.salesAmountRevisions, beforeReceipt.salesAmountRevisions);
+});
+
+test("effective sale and full audit cannot be forged by create, edit or state patch, including stale full orders", async t => {
+  const s = await setup(t);
+  const old = (await s.readPersistedState()).orders[0];
+  denied(await s.write("/api/orders/create", { ...old, id: "forged-effective", items: [{ stockItemId: "new-order-fish", productId: "price-product", price: 1000 }], salesAmountCurrent: { amount: 1, source: "created" } }));
+  const updated = await s.write("/api/orders/update", { ...old, orderId: old.id, items: [{ ...old.items[0], price: 900 }] }); ok(updated);
+  const before = await s.readPersistedState();
+  for (const fields of [{ salesAmountCurrent: { ...updated.body.order.salesAmountCurrent, amount: 1 } }, { salesAmountRevisions: [] }]) {
+    const forged = { ...updated.body.order, ...fields };
+    denied(await s.write("/api/orders/update", { ...forged, orderId: old.id }));
+    denied(await s.write("/api/state/patch", { patch: { orders: [forged] }, basePatch: { orders: before.orders } }));
+  }
+  for (const fields of [{ shippingFee: 30 }, { shippingFeeMode: "free" }, { discount: 1 }, { packagingFee: 20 }]) {
+    denied(await s.write("/api/state/patch", { patch: { orders: [{ ...updated.body.order, ...fields }] }, basePatch: { orders: before.orders } }));
+  }
+  assert.deepEqual(await s.readPersistedState(), before, "rejected metadata and amount edits must be atomic");
+  const updatedAgain = await s.write("/api/orders/update", { ...updated.body.order, orderId: old.id, items: [{ ...old.items[0], price: 850 }] }); ok(updatedAgain);
+  denied(await s.write("/api/orders/update", { ...updated.body.order, orderId: old.id, notes: "stale client" }));
+  const persisted = await s.readPersistedState();
+  assert.equal(persisted.orders[0].salesAmountCurrent.amount, 850);
+  assert.equal(persisted.orders[0].salesAmountRevisions.length, 2);
 });
 
 test("refund stage and fish identity are server snapshots even for partial shipments and completed orders", async t => {
