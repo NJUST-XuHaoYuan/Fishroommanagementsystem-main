@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { assertReceivedProcurementUnchanged } from "./purchase-batch-receiving-rules.mjs";
+import { hasBatchReceived } from "./purchase-batch-edit-rules.mjs";
+import { procurementFinancialSnapshot, procurementCostsChanged, recalculateReceivedFishCosts } from "./purchase-batch-cost-revisions.mjs";
 import { preparePurchaseProcurement } from "./purchase-batch-costing-rules.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
@@ -8,7 +10,7 @@ const text = value => typeof value === "string" ? value.trim() : "";
 const fail = (message, statusCode = 400, code = "BATCH_COSTING_INVALID") => { throw Object.assign(new Error(message), { statusCode, code }); };
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const fields = ["batchNo", "supplier", "arrivalDate", "notes", "lossCount", "lossProof", "bioFee", "shippingFee"];
-const protectedFields = ["procurement", "costingRevision", "totalCost", "costingMutations", "receiving"];
+const protectedFields = ["procurement", "costingRevision", "totalCost", "costingMutations", "receiving", "costRevisions", "receivedEditAdminOnly"];
 function required(value, label, max = 120) {
   if (typeof value !== "string" || !value.trim() || value.trim().length > max) fail(`${label}不能为空，且不能超过 ${max} 字`);
   return value.trim();
@@ -29,18 +31,20 @@ function digest(value) {
     ? Object.fromEntries(Object.keys(v).sort().map(key => [key, canonical(v[key])])) : v;
   return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }
-export function assertPurchaseBatchCostingPatch(current, next, changedKeys = []) {
+export function assertPurchaseBatchCostingPatch(current, next, changedKeys = [], account = {}) {
   if (!changedKeys.includes("batches")) return;
   const before = new Map(list(current.batches).map(batch => [batch.id, batch]));
   const nextIds = new Set(list(next.batches).map(batch => batch.id));
+  if (account.accessRole !== "admin" && list(current.batches).some(batch => hasBatchReceived(batch, current) && !nextIds.has(batch.id))) fail("已入缸或登记损耗的批次仅管理员可修改或删除", 403, "BATCH_RECEIVED_ADMIN_REQUIRED");
   if (list(current.batches).some(batch => batch.receiving?.receipts?.length && !nextIds.has(batch.id))) fail("已有接收记录的批次不能删除", 409, "BATCH_RECEIVING_SOURCE_LOCKED");
   for (const batch of list(next.batches)) {
     const old = before.get(batch.id);
+    const strip = record => Object.fromEntries(Object.entries(record).filter(([key]) => changedKeys.includes("stock") && ["stockedCount", "lossCount", "arrivalLossCount"].includes(key) ? false : true));
+    if (old && account.accessRole !== "admin" && hasBatchReceived(old, current) && !isDeepStrictEqual(strip(old), strip(batch))) fail("已入缸或登记损耗的批次仅管理员可修改", 403, "BATCH_RECEIVED_ADMIN_REQUIRED");
     if (protectedFields.some(key => !isDeepStrictEqual(old?.[key], batch[key]))) fail("采购清单、装箱与分摊结果须通过采购批次专用页面保存，请刷新后重试", 409, "BATCH_COSTING_DEDICATED_REQUIRED");
     // Legacy rows also need the dedicated revision check. Otherwise an older
     // client can change a revision-0 batch behind an already-open editor and
     // that editor can silently overwrite it on its first dedicated save.
-    const strip = record => Object.fromEntries(Object.entries(record).filter(([key]) => changedKeys.includes("stock") && ["stockedCount", "lossCount", "arrivalLossCount"].includes(key) ? false : true));
     if (!old || !isDeepStrictEqual(strip(old), strip(batch))) fail("批次新增和资料修改须通过采购批次专用页面保存，请刷新后重试", 409, "BATCH_COSTING_DEDICATED_REQUIRED");
   }
 }
@@ -56,7 +60,7 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const raw = await readBody(req, 16 * 1024 * 1024);
       let input;
       try { input = JSON.parse(raw); } catch { fail("请求内容不是有效 JSON"); }
-      if (!input || Array.isArray(input) || typeof input !== "object" || Object.keys(input).some(key => !["siteId", "batchId", "expectedRevision", "expectedLossCount", "clientMutationId", "mode", "batch", "procurement"].includes(key))) fail("批次请求字段无效");
+      if (!input || Array.isArray(input) || typeof input !== "object" || Object.keys(input).some(key => !["siteId", "batchId", "expectedRevision", "expectedLossCount", "expectedReceivingRevision", "clientMutationId", "mode", "batch", "procurement"].includes(key))) fail("批次请求字段无效");
       const siteId = required(input.siteId, "场地"), batchId = required(input.batchId, "批次编号");
       const mutationId = required(input.clientMutationId, "提交编号");
       if (siteId === "all" || !/^[A-Za-z0-9_-]{8,120}$/.test(mutationId)) fail("请选择具体场地并重新打开批次编辑");
@@ -78,13 +82,14 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       client = await pool.connect();
       await client.query("BEGIN");
       const row = (await client.query(`SELECT data -> 'personnel' AS personnel, data -> 'sites' AS sites,
-        data -> 'batches' AS batches, data -> 'products' AS products,
+        data -> 'batches' AS batches, data -> 'products' AS products, data -> 'stock' AS stock,
+        data -> 'approvalRequests' AS "approvalRequests", data -> 'orders' AS orders,
         data -> 'operationLogs' AS "operationLogs",
         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',s->'id','batchId',s->'batchId','inDate',s->'inDate')), '[]'::jsonb)
           FROM jsonb_array_elements(COALESCE(data->'stock','[]'::jsonb)) s WHERE s->>'batchId'=$2) AS purchase_batch_stock
         FROM app_state WHERE id=$1 FOR UPDATE`, [stateId, batchId])).rows[0];
       if (!row) fail("系统数据暂不可用", 503);
-      const state = { personnel: list(row.personnel), sites: list(row.sites), batches: list(row.batches), products: list(row.products) };
+      const state = { personnel: list(row.personnel), sites: list(row.sites), batches: list(row.batches), products: list(row.products), stock: list(row.stock), approvalRequests: list(row.approvalRequests), orders: list(row.orders) };
       refreshAuth(req, state);
       requireSite(req, state, siteId);
       const matches = state.batches.filter(batch => text(batch.id) === batchId);
@@ -93,12 +98,17 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       if (current && normalizeSiteId(current.siteId) !== siteId) fail("批次不存在或不属于当前场地", 404, "BATCH_NOT_FOUND");
       requirePermission(req, "batches", current ? "update" : "create");
       const actor = req.auth.account.username;
+      const hasReceived = current ? hasBatchReceived(current, state) : false;
+      if (hasReceived && req.auth.account.accessRole !== "admin") fail("该批次已开始接收，采购资料仅管理员可修改；当前账号可以查看", 403, "BATCH_RECEIVED_ADMIN_REQUIRED");
       const replay = list(current?.costingMutations).find(entry => entry.id === mutationId);
       if (replay) {
         if (replay.digest !== requestDigest || replay.operator !== actor) fail("该提交编号已用于其他内容，请重新打开编辑", 409, "BATCH_COSTING_IDEMPOTENCY_CONFLICT");
-        await client.query("COMMIT"); sendJson(req, res, 200, { ok: true, batch: current, replayed: true }); return true;
+        const stockCostUpdates = hasReceived && req.auth.account.accessRole === "admin" ? state.stock.filter(item => item.batchId === batchId && item.procurementSource && item.procurementCostSnapshot).map(item => ({ id: item.id, batchId: item.batchId, siteId: item.siteId, procurementCostSnapshot: item.procurementCostSnapshot })) : [];
+        await client.query("COMMIT"); sendJson(req, res, 200, { ok: true, batch: current, replayed: true, stockCostUpdates }); return true;
       }
       const revision = Number(current?.costingRevision ?? 0);
+      if (current?.receiving?.schemaVersion === 1 && hasReceived && (!Number.isSafeInteger(input.expectedReceivingRevision) || input.expectedReceivingRevision !== Number(current.receiving.revision || 0))) fail("批次接收记录已变化，请重新打开采购资料后再确认分摊", 409, "BATCH_RECEIVING_VERSION_CONFLICT");
+      if (input.expectedReceivingRevision !== undefined && (!Number.isSafeInteger(input.expectedReceivingRevision) || input.expectedReceivingRevision < 0 || input.expectedReceivingRevision !== Number(current?.receiving?.revision || 0))) fail("批次接收记录已变化，请重新打开采购资料后再确认分摊", 409, "BATCH_RECEIVING_VERSION_CONFLICT");
       if (revision !== input.expectedRevision) fail("批次已被其他人修改，请重新打开后再保存", 409, "BATCH_COSTING_VERSION_CONFLICT");
       // Inventory losses update this derived counter independently of costing
       // revisions. Only an explicit, separately checked edit may replace it.
@@ -113,6 +123,7 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       if (current?.procurement?.status === "confirmed" && input.mode !== "confirm") fail("已确认的批次须保存并重新分摊，不能退回草稿", 409, "BATCH_COSTING_CONFIRMED_REQUIRED");
       const now = new Date().toISOString();
       const next = { ...(current ?? {}), id: batchId, siteId, batchNo, supplier, arrivalDate,
+        ...(hasReceived ? { receivedEditAdminOnly: true } : {}),
         notes: basic.notes ?? current?.notes ?? "", createdAt: current ? current.createdAt : now,
         ...(!current ? { receiving: { schemaVersion: 1, revision: 0, receipts: [] } } : {}),
         lossCount: basic.lossCount ?? current?.lossCount ?? 0,
@@ -137,17 +148,48 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       }
       assertReceivedProcurementUnchanged(current, next);
       if ((!current || current.receiving?.schemaVersion === 1) && own(basic, "lossCount") && basic.lossCount !== Number(current?.lossCount || 0)) fail("已接收批次的损耗数量由单鱼损耗记录计算，不能直接修改汇总数量", 409, "BATCH_RECEIVING_SOURCE_LOCKED");
+      const financialChanged = procurementCostsChanged(current, next) || Number(current?.totalCost || 0) !== Number(next.totalCost || 0);
+      const hasReceiptSources = list(current?.receiving?.receipts).length > 0;
+      let recalculation = { changes: [], updates: [], summary: { received: 0, updated: 0, deleted: 0 } };
+      if (hasReceiptSources && financialChanged) recalculation = recalculateReceivedFishCosts(current, next, state.stock);
+      // Legacy individual costs have no box/slot identity. Never infer them from
+      // current surviving fish or rewrite their sale prices.
+      const recalculationSummary = { ...recalculation.summary, updatedCount: recalculation.summary.updated,
+        unmappedLegacyCount: hasReceived && !hasReceiptSources ? state.stock.filter(item => item.batchId === batchId).length : 0,
+        legacyHistoryUnmapped: hasReceived && !hasReceiptSources,
+        status: hasReceiptSources ? (financialChanged ? "recalculated" : "unchanged") : hasReceived ? "unmapped_legacy" : "not_received" };
+      if (hasReceived) {
+        const basicAudit = batch => Object.fromEntries(["batchNo", "supplier", "arrivalDate", "notes", "bioFee", "shippingFee", "totalCost", "lossCount"].map(key => [key, key === "notes" ? batch?.notes ?? "" : batch?.[key]]));
+        const beforeBasic = basicAudit(current), afterBasic = basicAudit(next);
+        const changedBasicKeys = Object.keys(beforeBasic).filter(key => !isDeepStrictEqual(beforeBasic[key], afterBasic[key]));
+        // A note-only correction must not duplicate the complete packing and
+        // allocation history. Financial revisions keep the full authoritative
+        // before/after procurement, while basic changes store only their diff.
+        const compactBasic = value => Object.fromEntries(changedBasicKeys.map(key => [key, value[key] ?? null]));
+        const audit = { id: `batch-cost-revision-${randomUUID()}`, time: now, operator: actor, fromRevision: revision, toRevision: next.costingRevision,
+          before: { basic: compactBasic(beforeBasic), ...(financialChanged ? { procurement: procurementFinancialSnapshot(current.procurement) } : {}) },
+          after: { basic: compactBasic(afterBasic), ...(financialChanged ? { procurement: procurementFinancialSnapshot(next.procurement) } : {}) },
+          recalculation: recalculationSummary,
+          fishChanges: recalculation.changes.filter(change => !isDeepStrictEqual(change.before, change.after)),
+        };
+        if (financialChanged || changedBasicKeys.length) next.costRevisions = [...list(current.costRevisions), audit];
+      }
       next.costingMutations = [...list(current?.costingMutations), { id: mutationId, digest: requestDigest, operator: actor, revision: next.costingRevision, time: now }].slice(-50);
       const amount = batch => Number.isFinite(batch?.totalCost) ? batch.totalCost : Number(batch?.bioFee || 0) + Number(batch?.shippingFee || 0);
       const details = input.mode === "confirm" ? `采购 ${next.procurement.allocation.totals.quantity} 条，${next.procurement.boxes.length} 箱；采购成本 ¥${amount(current).toFixed(2)} → ¥${amount(next).toFixed(2)}；费用 ${JSON.stringify(next.procurement.fees)}；税金权重 ${next.procurement.lines.map(line => `${line.productName}(${line.id}) ${line.taxWeightPercent}%`).join("、")}`
         : input.mode === "draft" ? "保存采购与装箱草稿，原正式成本不变" : `修改批次资料，成本 ¥${amount(current).toFixed(2)} → ¥${amount(next).toFixed(2)}`;
       const operationLog = { id: `log-${randomUUID()}`, time: now, operator: actor, module: "采购批次", action: current ? "修改记录" : "新增记录",
-        detail: `批次「${batchNo}」第 ${next.costingRevision} 版：${details}` };
+        detail: `批次「${batchNo}」第 ${next.costingRevision} 版：${details}${hasReceiptSources && financialChanged ? `；同步更新采购成本 ${recalculation.summary.updated} 条，已删除记录 ${recalculation.summary.deleted} 条保留接收占位` : hasReceived && !hasReceiptSources ? "；历史鱼只缺少装箱来源，仅更新批次成本，未编造逐鱼成本" : ""}` };
       const batches = current ? state.batches.map(batch => batch.id === batchId ? next : batch) : [...state.batches, next];
       const logs = [operationLog, ...list(row.operationLogs)].slice(0, maxOperationLogs);
       await client.query("UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{batches}', $2::jsonb, true), '{operationLogs}', $3::jsonb, true), updated_at = now() WHERE id = $1", [stateId, JSON.stringify(batches), JSON.stringify(logs)]);
+      if (recalculation.updates.length) {
+        const byId = new Map(recalculation.updates.map(update => [update.id, update]));
+        const stock = state.stock.map(item => byId.has(item.id) ? { ...item, procurementCostSnapshot: byId.get(item.id).procurementCostSnapshot } : item);
+        await client.query("UPDATE app_state SET data=jsonb_set(data,'{stock}',$2::jsonb,true),updated_at=now() WHERE id=$1", [stateId, JSON.stringify(stock)]);
+      }
       await client.query("COMMIT");
-      sendJson(req, res, 200, { ok: true, batch: next, operationLog, replayed: false });
+      sendJson(req, res, 200, { ok: true, batch: next, operationLog, replayed: false, stockCostUpdates: recalculation.updates, recalculationSummary });
     } catch (error) {
       if (client) await client.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error.statusCode || 500, { ok: false, code: error.code || "BATCH_COSTING_UNAVAILABLE",

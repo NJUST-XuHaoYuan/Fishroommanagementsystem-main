@@ -853,6 +853,9 @@ function AdminApp() {
         if (keysStillCurrent.includes("stock") && responseData.inventoryProjection) {
           data.inventoryProjection = responseData.inventoryProjection;
         }
+        if (keysStillCurrent.includes("batches")) {
+          data.batchEditLocks = Array.isArray(responseData.batchEditLocks) ? responseData.batchEditLocks : [];
+        }
         const normalized = normalizePersistedState(
           { ...withoutUser(current), ...data },
           current.user

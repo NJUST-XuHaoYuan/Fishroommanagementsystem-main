@@ -24,6 +24,7 @@ import {
 import { normalizeLegacyDouyinOrderRequest } from "./order-source-compat.mjs";
 import { assertOrderBusinessMutationOwner, isOrderBusinessMutationOwner } from "./order-mutation-ownership.mjs";
 import { createPurchaseBatchHandler, assertPurchaseBatchCostingPatch } from "./purchase-batch-api.mjs";
+import { BATCH_RECEIVED_IDS_SQL, batchEditLocksForResponse } from "./purchase-batch-access-projection.mjs";
 import { createBatchReceivingHandler } from "./purchase-batch-receiving-api.mjs";
 import { preserveReceivingStockIdentity, assertGenericReceivingStockPatch } from "./purchase-batch-receiving-rules.mjs";
 import { refreshBatchStockCounts as calculateBatchStockCounts, batchStockCounts } from "./batch-stock-counts.mjs";
@@ -2402,6 +2403,8 @@ function personnelSensitiveRevision(person = {}) {
 function sanitizeStateForResponse(data = {}, req) {
   if (!data || typeof data !== "object") return data;
   const next = { ...siteVisibilityFilteredState(normalizePickupShipmentsForState(data), req?.auth?.account) };
+  if (Array.isArray(data.batches)) next.batchEditLocks = batchEditLocksForResponse(data, next.batches, data._batchReceivedIds);
+  delete next._batchReceivedIds;
   const sanitizedTransfers = sanitizeTransferCollectionsForAuth(next, req?.auth?.account, {
     stock: next.stock,
     bioRecords: next.bioRecords,
@@ -12276,15 +12279,17 @@ async function handleApi(req, res, url) {
         .map((key) => `data -> '${key}' AS "${key}"`)
         .join(",\n           ");
       const { rows } = await pool.query(
-        `SELECT revision::text AS version,\n           ${columns}\n         FROM app_state\n         WHERE id = $1`,
+        `SELECT revision::text AS version,\n           ${columns}${keys.includes("batches") ? `,\n           ${BATCH_RECEIVED_IDS_SQL}` : ""}\n         FROM app_state\n         WHERE id = $1`,
         [stateId]
       );
       const lite = new Set(String(url.searchParams.get("lite") ?? "").split(",").map((item) => item.trim()).filter(Boolean));
       const row = rows[0] ?? {};
       const projectedState = Object.fromEntries(plan.queryKeys.map((key) => [key, row[key] ?? null]));
+      if (keys.includes("batches")) projectedState._batchReceivedIds = row.batch_received_ids ?? [];
       const data = sanitizeStateForResponse(projectedState, req);
       const picked = pickState(data, plan.requestedKeys, { liteSpecies: lite.has("species") });
       if (keys.includes("stock")) picked.inventoryProjection = data.inventoryProjection;
+      if (keys.includes("batches")) picked.batchEditLocks = data.batchEditLocks;
       sendJson(req, res, 200, {
         data: picked,
         version: row.version ?? null,
@@ -15306,8 +15311,10 @@ async function handleApi(req, res, url) {
 	      client = await pool.connect();
 	      await client.query("BEGIN");
 	      const projectedKeys = planGenericStatePatchReadKeys(Object.keys(rawPatch));
-	      const projectedColumns = projectedKeys
-	        .map((key) => `data -> '${key}' AS "${key}"`)
+	      const batchEditEvidence = Object.hasOwn(rawPatch, "batches");
+	      const projectedColumns = [...projectedKeys
+	        .map((key) => `data -> '${key}' AS "${key}"`),
+            ...(batchEditEvidence ? [BATCH_RECEIVED_IDS_SQL] : [])]
 	        .join(",\n                 ");
 	      const { rows } = await client.query(
 	        `SELECT ${projectedColumns}
@@ -15319,6 +15326,7 @@ async function handleApi(req, res, url) {
 	      if (!rows[0]) throw new Error("系统状态不存在");
 	      const persistedCurrent = Object.fromEntries(projectedKeys.map((key) => [key, rows[0][key]]));
 	      const current = normalizePickupShipmentsForState(persistedCurrent);
+          if (batchEditEvidence) current.batchEditLocks = Array.isArray(rows[0].batch_received_ids) ? rows[0].batch_received_ids : [];
           if (Object.hasOwn(rawPatch, "orders") || Object.hasOwn(rawPatch, "shipments") || Object.hasOwn(rawPatch, "batches")) {
             refreshLockedOrderMutationAuth(req, current);
           }
@@ -15397,7 +15405,7 @@ async function handleApi(req, res, url) {
 	      validateStatePatchActions(req, current, validationState, Object.keys(rawPatch));
 	      validateOrderStatePatch(req, current, validationState, Object.keys(rawPatch));
 	      validateReferenceIntegrity(current, validationState, Object.keys(rawPatch));
-          assertPurchaseBatchCostingPatch(current, validationState, Object.keys(rawPatch));
+          assertPurchaseBatchCostingPatch(current, validationState, Object.keys(rawPatch), req.auth?.account);
           assertGenericReceivingStockPatch(current, validationState, Object.keys(rawPatch));
 	      validateGenericStatePatchSiteScope(req, current, validationState, Object.keys(rawPatch));
 	      const patch = await externalizeDataUrls(rawPatch);

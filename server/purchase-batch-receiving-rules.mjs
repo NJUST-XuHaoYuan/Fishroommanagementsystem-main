@@ -44,14 +44,10 @@ export function receivingSnapshot(state,batch,permissions) {
     availabilityKnown:!blockedReason, receipts:publicReceipts,permissions,blockedReason};
 }
 export function assertReceivedProcurementUnchanged(current,next) {
-  if(list(current?.receiving?.receipts).length) {
-    const financial = procurement => Object.fromEntries(['schemaVersion','currency','status','lines','boxes','fees','allocation'].map(key=>[key,procurement?.[key]]));
-    if(!isDeepStrictEqual(financial(current.procurement),financial(next.procurement))) fail('批次已开始接收，采购清单、装箱和费用已锁定，避免改变已接收鱼只成本；仍可修改备注等基本资料。',409,'BATCH_RECEIVING_COST_LOCKED');
-  }
   const consumed=receivingSources(current).filter(row=>row.stockedQuantity+row.lostQuantity>0), nextSources=receivingSources(next);
   for(const row of consumed) {
     const source=nextSources.find(item=>item.boxId===row.boxId&&item.itemId===row.itemId);
-    if(!source || source.lineId!==row.lineId || source.productId!==row.productId || source.boxNo!==row.boxNo || source.orderedQuantity < row.stockedQuantity+row.lostQuantity) fail('已接收的装箱来源不能删除、更换商品或减少至已接收数量以下；请保留原箱和采购行。',409,'BATCH_RECEIVING_SOURCE_LOCKED');
+    if(!source || source.lineId!==row.lineId || source.productId!==row.productId || source.orderedQuantity < row.stockedQuantity+row.lostQuantity) fail('已接收的装箱来源不能删除、更换商品或减少至已接收数量以下；请保留原箱和采购行。',409,'BATCH_RECEIVING_SOURCE_LOCKED');
   }
 }
 export function assertGenericReceivingStockPatch(current,next,changedKeys=[]) {
@@ -97,6 +93,18 @@ export function normalizeReceivingInput(input,today) {
   if(entries.some(e=>e.lostQuantity>0)&&!proofPhotos.length) fail('登记到货死亡必须上传照片，原因可以事后补充');
   return {...input,date,entries,proofPhotos,reason:text(input.reason),notes:text(input.notes)};
 }
+export function allocatedFishCostSnapshot(allocation, quantity, ordinal) {
+  if(!Number.isSafeInteger(quantity)||quantity<=0||!Number.isSafeInteger(ordinal)||ordinal<=0||ordinal>quantity) fail('采购数量或单鱼接收顺序无效',409,'BATCH_COST_SOURCE_CONFLICT');
+  const fields=['purchaseCents','internationalFreightCents','documentFeeCents','domesticFreightCents','miscFeeCents','importTaxCents'];
+  const result={};let total=0;
+  for(const field of fields) {
+    const amount=allocation?.[field];
+    if(!Number.isSafeInteger(amount)||amount<0)fail('采购分摊金额缺失或无效，请先核对批次',409,'BATCH_COST_SOURCE_CONFLICT');
+    const value=Math.floor(amount/quantity)+(ordinal<=amount%quantity?1:0);result[field]=value;total+=value;
+    if(!Number.isSafeInteger(total))fail('采购成本超出可准确计算的范围',409,'BATCH_COST_SOURCE_CONFLICT');
+  }
+  result.totalCents=total;return result;
+}
 export function planBatchReceiving({state,batch,input,operator,operatorId,now=new Date().toISOString()}) {
   const blocked=receivingBlockedReason(state,batch); if(blocked) fail(blocked,409,'BATCH_RECEIVING_BLOCKED');
   if(input.date<batch.arrivalDate) fail('接收日期不能早于批次到货日期');
@@ -117,8 +125,7 @@ export function planBatchReceiving({state,batch,input,operator,operatorId,now=ne
     for(let index=0;index<entry.stockedQuantity+entry.lostQuantity;index++) {
       const dead=index>=entry.stockedQuantity,stockId=`stock-${randomUUID()}`;
       const ordinal=(ordinals.get(key)??source.stockedQuantity+source.lostQuantity)+1;ordinals.set(key,ordinal);
-      const costSnapshot=allocation?Object.fromEntries(Object.entries(allocation).filter(([k])=>k.endsWith('Cents')).map(([k,v])=>[k,Math.floor(v/source.orderedQuantity)+(ordinal<=v%source.orderedQuantity?1:0)])):undefined;
-      if(costSnapshot) costSnapshot.totalCents=Object.entries(costSnapshot).reduce((sum,[key,value])=>key==='totalCents'?sum:sum+value,0);
+      const costSnapshot=allocatedFishCostSnapshot(allocation,source.orderedQuantity,ordinal);
       let item={id:stockId,siteId:input.siteId,batchId:batch.id,productId:source.productId,subTankId:dead?'':entry.subTankId,inDate:input.date,status:'healthy',sold:false,lost:dead,basePrice:Math.max(0,Number(product.defaultPrice)||0),priceMode:'product',priceOverridden:false,commissionRate:0,code:'',notes:input.notes,
         entryDisposition:dead?'arrival_dead':'stocked',neverEnteredTank:dead,procurementSource:{receiptId,lineId:source.lineId,boxId:source.boxId,itemId:source.itemId,ordinal},procurementCostSnapshot:costSnapshot,
         ...(dead?{lossDate:input.date,lossReason:input.reason,lossProof:input.proofPhotos}: {})};
@@ -133,7 +140,7 @@ export function planBatchReceiving({state,batch,input,operator,operatorId,now=ne
     entries.push(stored);
   }
   const receipt={id:receiptId,clientMutationId:input.clientMutationId,requestDigest:receivingDigest(input),operatorId,operator,date:input.date,createdAt:now,entries,proofPhotos:input.proofPhotos,reason:input.reason,notes:input.notes};
-  const nextBatch={...batch,receiving:{schemaVersion:1,revision:Number(batch.receiving?.revision||0)+1,receipts:[...list(batch.receiving?.receipts),receipt]}};
+  const nextBatch={...batch,receivedEditAdminOnly:true,receiving:{schemaVersion:1,revision:Number(batch.receiving?.revision||0)+1,receipts:[...list(batch.receiving?.receipts),receipt]}};
   const operationLog={id:`log-${randomUUID()}`,time:now,operator,module:'采购批次',action:'批次接收',detail:`批次「${batch.batchNo}」入缸${entries.reduce((n,e)=>n+e.stockedQuantity,0)}条，到货死亡${entries.reduce((n,e)=>n+e.lostQuantity,0)}条；接收记录${receiptId}`};
   return {batch:nextBatch,receipt,stockItems,lossRecords,bioRecords,operationLog};
 }

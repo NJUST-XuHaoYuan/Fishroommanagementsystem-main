@@ -53,12 +53,32 @@ test("multiple entries from one box use unique per-fish ordinals and deleting re
   assert.equal(receivingSources(next.batches[0]).find(row => row.boxId === "box-a").pendingQuantity, 0);
 });
 
-test("a source cannot be repriced after first receipt and its frozen cost cannot be replaced by ordinary stock edits", () => {
-  const state = receive(fixture(), [{ boxId: "box-a", itemId: "item-a", stockedQuantity: 1, lostQuantity: 0, subTankId: "tank" }]).state;
+test("received sources allow dedicated repricing while their identities, consumed quantities and ordinary stock costs stay protected", () => {
+  const state = receive(fixture(), [{ boxId: "box-a", itemId: "item-a", stockedQuantity: 1, lostQuantity: 1, subTankId: "tank" }]).state;
   const current = state.batches[0], changed = structuredClone(current);
+  changed.procurement.lines[0].unitPrice = 20;
   changed.procurement.fees.documentFee = 100;
   changed.procurement.allocation = calculatePurchaseBatchCosting(changed.procurement);
-  assert.throws(() => assertReceivedProcurementUnchanged(current, changed), error => error.code === "BATCH_RECEIVING_COST_LOCKED");
+  assert.doesNotThrow(() => assertReceivedProcurementUnchanged(current, changed));
+  assert.notEqual(changed.procurement.allocation.totals.totalCents, current.procurement.allocation.totals.totalCents);
+  assert.deepEqual(changed.receiving, current.receiving);
+  for (const mutate of [
+    batch => { batch.procurement.boxes[0].id = "different-box"; },
+    batch => { batch.procurement.boxes[0].items[0].id = "different-item"; },
+    batch => { batch.procurement.boxes[0].items[0].lineId = "different-line"; },
+    batch => { batch.procurement.lines[0].productId = "different-product"; },
+    batch => { batch.procurement.boxes.shift(); },
+    batch => { batch.procurement.boxes[0].items[0].quantity = 1; },
+  ]) {
+    const invalid = structuredClone(changed);
+    mutate(invalid);
+    assert.throws(() => assertReceivedProcurementUnchanged(current, invalid), error => error.code === "BATCH_RECEIVING_SOURCE_LOCKED");
+  }
+  const consumedMinimum = structuredClone(changed);
+  consumedMinimum.procurement.boxes[0].items[0].quantity = 2;
+  consumedMinimum.procurement.boxes[1].items[0].quantity = 5;
+  consumedMinimum.procurement.allocation = calculatePurchaseBatchCosting(consumedMinimum.procurement);
+  assert.doesNotThrow(() => assertReceivedProcurementUnchanged(current, consumedMinimum));
   const fish = state.stock[0];
   const saved = preserveReceivingStockIdentity({ ...fish, notes: "只改备注", procurementCostSnapshot: { totalCents: 1 } }, fish);
   assert.deepEqual(saved.procurementCostSnapshot, fish.procurementCostSnapshot);

@@ -48,10 +48,10 @@ test('permissions, tank/site, dates, aggregate overreceiving and missing death p
 });
 test('history batches are blocked; confirmed source cannot be deleted or relabeled after receipt',async t=>{
  const s=await setup(t);const old=await s.get('editor','nanjing','batch-n');ok(old);assert.match(old.body.blockedReason,/历史批次/);
- const historic={...s.create,batchId:'batch-n',expectedLossCount:0,clientMutationId:'historic-manifest',batch:{batchNo:'PRICE-N',supplier:'测试供应商',arrivalDate:'2026-09-01'}};ok(await s.request('/api/batches/save',{body:historic,token:s.tokens.editor}));
+ const historic={...s.create,batchId:'batch-n',expectedLossCount:0,clientMutationId:'historic-manifest',batch:{batchNo:'PRICE-N',supplier:'测试供应商',arrivalDate:'2026-09-01'}};ok(await s.request('/api/batches/save',{body:historic,token:s.tokens.admin}));
  assert.match((await s.get('editor','nanjing','batch-n')).body.blockedReason,/历史批次/);
  ok(await s.post(s.body()));const before=await s.readPersistedState();
- const changed={...s.create,expectedRevision:1,clientMutationId:'source-relabel-01',procurement:manifest()};changed.procurement.boxes[0].items[0].id='different-item';rejected(await s.request('/api/batches/save',{body:changed,token:s.tokens.editor}));
+ const changed={...s.create,expectedRevision:1,expectedReceivingRevision:1,clientMutationId:'source-relabel-01',procurement:manifest()};changed.procurement.boxes[0].items[0].id='different-item';rejected(await s.request('/api/batches/save',{body:changed,token:s.tokens.admin}));
  assert.deepEqual(await s.readPersistedState(),before);
  const removed=before.batches.filter(b=>b.id!=='receive-new');rejected(await s.request('/api/state/patch',{token:s.tokens.admin,body:{patch:{batches:removed},basePatch:{batches:before.batches}}}));
 });

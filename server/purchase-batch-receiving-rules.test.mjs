@@ -7,10 +7,12 @@ test('approved snapshots use canonical stockItemId so deleted or edited received
  assert.equal(receivingBlockedReason(state,batch),'');
  state.approvalRequests[0].stockDetails.items[0].stockItemId='historical-fish';assert.match(receivingBlockedReason(state,batch),/历史批次/);
 });
-test('first receipt locks cost and box configuration but accepts unchanged procurement and basic edits',()=>{
- assert.doesNotThrow(()=>assertReceivedProcurementUnchanged(batch,{...batch,notes:'updated',procurement:{...batch.procurement,updatedAt:'new date'}}));
- for(const alter of [p=>p.fees.internationalFreight++,p=>p.boxes[0].items[0].quantity++,p=>p.lines[0].productId='another']){
-  const next=structuredClone(batch);alter(next.procurement);assert.throws(()=>assertReceivedProcurementUnchanged(batch,next),{code:'BATCH_RECEIVING_COST_LOCKED'});
+test('received source guard allows recalculation and display changes but preserves consumed identities and minimum quantities',()=>{
+ for(const alter of [p=>p.fees.internationalFreight++,p=>p.boxes[0].items[0].quantity++,p=>p.boxes[0].boxNo='new label']){
+  const next=structuredClone(batch);alter(next.procurement);assert.doesNotThrow(()=>assertReceivedProcurementUnchanged(batch,next));
+ }
+ for(const alter of [p=>p.lines[0].productId='another',p=>p.boxes[0].items[0].id='another',p=>p.boxes[0].items[0].quantity=0,p=>p.boxes=[]]){
+  const next=structuredClone(batch);alter(next.procurement);assert.throws(()=>assertReceivedProcurementUnchanged(batch,next),{code:'BATCH_RECEIVING_SOURCE_LOCKED'});
  }
 });
 test('legacy batches without a server-issued receipt ledger remain blocked even when all original stock was removed',()=>{

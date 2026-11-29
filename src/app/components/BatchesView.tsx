@@ -25,6 +25,7 @@ import { BatchInfoSection } from "./BatchInfoSection";
 import { PurchaseBatchEditor, type PurchaseBatchEditorSave } from "./PurchaseBatchEditor";
 import { batchPurchaseTotal, purchaseBasicError } from "../utils/purchaseBatchDisplay";
 import { applyBatchApiResult } from "../utils/purchaseBatchApi";
+import { hasBatchReceived } from "../utils/purchaseBatchEditAccess";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { BatchValuationListSummary, BatchValuationScopeWarning, BatchValuationValue } from "./BatchStockValuationSection";
 import type { BatchStockValuation } from "../utils/batchStockValuation";
@@ -112,6 +113,9 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const receivingPermission = usePermission("stockIn");
   const [receivingBatchId, setReceivingBatchId] = useState("");
   const canReceive = receivingPermission.canCreate;
+  const received = (batch: PurchaseBatch) => hasBatchReceived(batch, state);
+  const canEditBatch = (batch: PurchaseBatch) => permission.isAdmin || !received(batch);
+  const legacyReadOnly = Boolean(editing && !canEditBatch(editing));
 
   const contextKey = `${activeSiteId}|${state.user?.username || ""}|${state.user?.role || ""}|${captureNewCustomerSession()?.key || ""}|${permission.canUpdate}|${permission.canCreate}`;
   const contextRef = useRef(contextKey);
@@ -242,13 +246,15 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
 
   const submitBatch = async (change: { batch: PurchaseBatch; procurement?: PurchaseBatchEditorSave["procurement"]; mode: "legacy" | "draft" | "confirm"; clientMutationId: string }) => {
     if (!permission.requirePermission(change.batch.id ? "update" : "create")) throw new Error("当前账号没有保存此批次的权限。");
+    const currentBatch = state.batches.find(item => item.id === change.batch.id) || change.batch;
+    if (!canEditBatch(currentBatch)) throw new Error("本批次已有鱼只接收记录，仅管理员可以修改。");
     const session = captureNewCustomerSession();
     const requestContext = contextRef.current;
     if (!isNewCustomerSessionCurrent(session, state.user)) throw new Error("登录状态已变化，请重新登录。");
     const { batch } = change;
     const response = await fetch("/api/batches/save", { method: "POST", headers: authJsonHeaders(), body: JSON.stringify({
       siteId: activeSiteId, batchId: batch.id || newBatchId.current, expectedRevision: batch.costingRevision ?? 0,
-      clientMutationId: change.clientMutationId, mode: change.mode,
+      clientMutationId: change.clientMutationId, mode: change.mode, expectedReceivingRevision: Number(batch.receiving?.revision || 0),
       ...(batch.lossCount !== baselineLossCount.current ? { expectedLossCount: baselineLossCount.current } : {}),
       batch: { batchNo: batch.batchNo, supplier: batch.supplier, arrivalDate: batch.arrivalDate, notes: batch.notes,
         ...(batch.lossCount !== baselineLossCount.current ? { lossCount: batch.lossCount } : {}), lossProof: batch.lossProof, ...(change.mode === "legacy" ? { bioFee: batch.bioFee, shippingFee: batch.shippingFee } : {}) },
@@ -262,7 +268,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   };
 
   const save = async () => {
-    if (!editing || saveBusy.current) return;
+    if (!editing || legacyReadOnly || saveBusy.current) return;
     const problem = purchaseBasicError(editing, today, maxArrivalDate);
     if (problem) { setSaveError(problem); return; }
     const key = JSON.stringify(editing);
@@ -426,13 +432,13 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           <div className="inline-flex min-w-30 flex-nowrap justify-end gap-2 whitespace-nowrap" onDoubleClick={(event) => event.stopPropagation()}>
             {canReceive && <Button size="sm" className="shrink-0" onClick={() => setReceivingBatchId(row.id)}>接收入库</Button>}
             <Button size="sm" variant="outline" className="shrink-0" onClick={() => openFishDetails({ batchId: row.id, siteId: activeSiteId })}>查看详情</Button>
-            {(permission.canUpdate || permission.canDelete) && <DropdownMenu>
+            {(permission.canUpdate || (permission.canDelete && canEditBatch(row))) && <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button size="sm" variant="ghost" className="size-8 shrink-0 p-0" aria-label={`更多批次操作 ${row.batchNo}`}><MoreHorizontal aria-hidden="true" className="size-4" /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {permission.canUpdate && <DropdownMenuItem className="min-h-10" onSelect={() => beginEdit(row)}>编辑批次</DropdownMenuItem>}
-                {permission.canDelete && <DropdownMenuItem className="min-h-10" variant="destructive" onSelect={() => setDel(row)}>删除批次</DropdownMenuItem>}
+                {permission.canUpdate && <DropdownMenuItem className="min-h-10" onSelect={() => beginEdit(row)}>{canEditBatch(row) ? "编辑批次" : "查看批次资料"}</DropdownMenuItem>}
+                {permission.canDelete && canEditBatch(row) && <DropdownMenuItem className="min-h-10" variant="destructive" onSelect={() => setDel(row)}>删除批次</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>}
           </div>
@@ -444,7 +450,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
 
       {receivingBatchId && <BatchReceivingDialog key={`${contextKey}:${receivingBatchId}`} initialBatchId={receivingBatchId} onClose={() => setReceivingBatchId("")} onSaved={() => setRevenueRetry(value => value + 1)} onEditBatch={permission.canUpdate ? id => { const batch = state.batches.find(item => item.id === id); if (batch) beginEdit(batch, true); } : undefined} />}
 
-      {purchaseEditing && <PurchaseBatchEditor key={`${contextKey}:${purchaseEditing.id || "new"}`} batch={purchaseEditing} products={state.products}
+      {purchaseEditing && <PurchaseBatchEditor key={`${contextKey}:${purchaseEditing.id || "new"}`} batch={purchaseEditing} products={state.products} isAdmin={permission.isAdmin} hasReceived={received(state.batches.find(item => item.id === purchaseEditing.id) || purchaseEditing)}
         arrivalDateMax={purchaseEditing.id && earliestStockInDate(purchaseEditing.id) && earliestStockInDate(purchaseEditing.id)! < today ? earliestStockInDate(purchaseEditing.id)! : today}
         arrivalDateUnavailable={Boolean(purchaseEditing.id) && (!revenueAvailable || revenueLoading || Boolean(revenueError))}
         onClose={() => setPurchaseEditing(null)} onSave={async change => { await submitBatch(change); setPurchaseEditing(null); toast.success(change.mode === "draft" ? "采购草稿已保存，正式成本未变" : "采购成本已确认并保存"); }} />}
@@ -454,9 +460,10 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => event.preventDefault()}
         >
-          <DialogHeader><DialogTitle>{editing?.id ? "编辑批次" : "新增批次"}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{legacyReadOnly ? "查看批次资料" : editing?.id ? "编辑批次" : "新增批次"}</DialogTitle></DialogHeader>
+          {legacyReadOnly && <p role="status" className="rounded-lg border bg-muted/30 p-3 text-sm">本批次已有鱼只接收记录，仅管理员可以修改。</p>}
           {editing && (
-            <fieldset disabled={saving} className="grid gap-4 py-2">
+            <fieldset disabled={saving || legacyReadOnly} className="grid gap-4 py-2">
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-2">
                   <Label>批次号</Label>
@@ -484,7 +491,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                     }}
                   />
                   {arrivalDateConstraintUnavailable && (
-                    <p className="text-xs text-muted-foreground">最早入库日期尚未加载，其他信息仍可正常修改。</p>
+                    <p className="text-xs text-muted-foreground">最早入库日期尚未加载，暂不能修改到货日期。</p>
                   )}
                 </div>
               </div>
@@ -515,7 +522,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                   <Input type="number" min="0" value={editing.lossCount} onChange={(e) => setEditing({ ...editing, lossCount: Math.max(0, Number(e.target.value)) })} />
                 </div>
               </div>
-              <div className="grid gap-2">
+              <div className={legacyReadOnly ? "hidden" : "grid gap-2"}>
                 <Label>报损凭证</Label>
                 <div className="flex flex-wrap gap-2">
                   {lossProofs(editing).map((url, i) => (
@@ -565,10 +572,11 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
               </div>
             </fieldset>
           )}
+          {legacyReadOnly && lossProofs(editing).length > 0 && <div className="space-y-2"><Label>报损凭证</Label><div className="flex flex-wrap gap-2">{lossProofs(editing).map((url, index) => <MediaPreviewTrigger key={`${url}:${index}`} src={url} mediaType="image" title={`报损凭证 ${index + 1}`} className="size-20 overflow-hidden rounded border"><ImageWithFallback src={url} alt={`报损凭证 ${index + 1}`} className="size-full object-cover" /></MediaPreviewTrigger>)}</div></div>}
           {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}
           <DialogFooter>
-            <Button variant="outline" disabled={saving} onClick={closeLegacy}>取消</Button>
-            <Button disabled={saving} onClick={save}>{saving ? "保存中…" : "保存资料"}</Button>
+            <Button variant="outline" disabled={saving} onClick={closeLegacy}>{legacyReadOnly ? "关闭" : "取消"}</Button>
+            {!legacyReadOnly && <Button disabled={saving} onClick={save}>{saving ? "保存中…" : "保存资料"}</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -584,6 +592,11 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
             <AlertDialogAction onClick={async () => {
               if (!del) return;
               if (!permission.requirePermission("delete")) return;
+              if (!canEditBatch(state.batches.find(batch => batch.id === del.id) || del)) {
+                setDel(null);
+                toast.error("本批次已有鱼只接收记录，仅管理员可以删除。");
+                return;
+              }
               if (!confirmWrite("删除", `将删除采购批次「${del.batchNo}」。`)) return;
               const deleteId = del.id;
               const ok = await saveStateTransform((latest) => ({ ...latest, batches: latest.batches.filter((b) => b.id !== deleteId) }));

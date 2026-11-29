@@ -86,13 +86,13 @@ test("confirmed costs split freight equally per box, use aggregate row weight an
 
 test("drafting a legacy batch preserves historical fees and counts until explicit confirmation; new drafts have zero official cost", async t => {
   const s = await setup(t); const original = clone(await s.batch("batch-n")); const before = await s.readPersistedState();
-  const draft = await s.post(await s.body({ id: "batch-n", mode: "draft", batch: { bioFee: 999999, shippingFee: 999999 } })); ok(draft);
+  const draft = await s.post(await s.body({ id: "batch-n", mode: "draft", batch: { bioFee: 999999, shippingFee: 999999 } }), "admin"); ok(draft);
   assert.equal(draft.body.batch.bioFee, original.bioFee); assert.equal(draft.body.batch.shippingFee, original.shippingFee);
   assert.equal(draft.body.batch.stockedCount, original.stockedCount); assert.equal(draft.body.batch.createdAt, original.createdAt);
   assert.equal(draft.body.batch.procurement.status, "draft"); assert.equal(draft.body.batch.costingRevision, 1);
   const fresh = await s.post(await s.body({ id: "new-draft", mode: "draft", batch: { batchNo: "PO-NEW-DRAFT", bioFee: 999, shippingFee: 999 } })); ok(fresh);
   assert.equal(fresh.body.batch.bioFee, 0); assert.equal(fresh.body.batch.shippingFee, 0); assert.equal(fresh.body.batch.totalCost ?? 0, 0);
-  const confirmed = await s.post(await s.body({ id: "batch-n", mode: "confirm" })); ok(confirmed);
+  const confirmed = await s.post(await s.body({ id: "batch-n", mode: "confirm" }), "admin"); ok(confirmed);
   assert.equal(confirmed.body.batch.totalCost, 840); assert.equal(confirmed.body.batch.costingRevision, 2);
   const locked = await s.readPersistedState();
   rejected(await s.post(await s.body({ id: "batch-n", mode: "draft" })));
@@ -111,7 +111,8 @@ test("authentication, batch create/update permissions and authoritative site are
   assert.deepEqual(await s.readPersistedState(), before);
   await s.patchTestPersonnel("pricing-editor", { permissions: { batches: { create: false, update: true, delete: false } } });
   forbidden(await s.post(create));
-  ok(await s.post(await s.body({ id: "batch-n", mode: "draft" })));
+  forbidden(await s.post(await s.body({ id: "batch-n", mode: "draft" })));
+  ok(await s.post(await s.body({ id: "batch-n", mode: "draft" }), "admin"));
   await s.patchTestPersonnel("pricing-editor", { permissions: { batches: { create: true, update: false, delete: false } } });
   const changed = await s.readPersistedState();
   forbidden(await s.post(await s.body({ id: "batch-n", mode: "confirm" })));
@@ -200,7 +201,7 @@ test("generic old-client patches cannot introduce, erase or silently change upgr
     rejected(await s.patch([{ ...old, ...extra }], [old]));
     assert.deepEqual(await s.batch("batch-n"), old);
   }
-  ok(await s.post(await s.body({ id: "batch-n" })));
+  ok(await s.post(await s.body({ id: "batch-n" }), "admin"));
   const upgraded = clone(await s.batch("batch-n")), before = await s.readPersistedState();
   const withoutCost = clone(upgraded); delete withoutCost.procurement; delete withoutCost.costingRevision; delete withoutCost.totalCost;
   for (const [incoming, base] of [
@@ -244,7 +245,7 @@ test("legacy batch generic edits and creation cannot bypass the dedicated versio
   const openEditorRequest = await s.body({ id: old.id, mode: "legacy", batch: { notes: "dedicated edit" } });
   for (const change of [{ notes: "old client notes" }, { bioFee: 0 }, { supplier: "old client supplier" }]) {
     const result = await s.patch([{ ...old, ...change }], [old]);
-    conflict(result); assert.equal(result.body.code, "BATCH_COSTING_DEDICATED_REQUIRED");
+    forbidden(result); assert.equal(result.body.code, "BATCH_RECEIVED_ADMIN_REQUIRED");
     assert.deepEqual(await s.readPersistedState(), before);
   }
   const created = { ...old, id: "generic-created-batch", batchNo: "GENERIC-CREATE-001", stockedCount: 0, lossCount: 0 };
@@ -253,10 +254,10 @@ test("legacy batch generic edits and creation cannot bypass the dedicated versio
   assert.deepEqual(await s.readPersistedState(), before);
   ok(await s.patch([old], [old]));
   assert.deepEqual(await s.readPersistedState(), before, "unchanged legacy rows remain harmless");
-  const saved = await s.post(openEditorRequest); ok(saved);
+  const saved = await s.post(openEditorRequest, "admin"); ok(saved);
   assert.equal(saved.body.batch.costingRevision, 1); assert.equal(saved.body.batch.notes, "dedicated edit");
   const stale = { ...openEditorRequest, clientMutationId: "legacy-stale-editor", batch: { ...openEditorRequest.batch, notes: "stale" } };
-  const failed = await s.post(stale); conflict(failed); assert.equal(failed.body.code, "BATCH_COSTING_VERSION_CONFLICT");
+  const failed = await s.post(stale, "admin"); conflict(failed); assert.equal(failed.body.code, "BATCH_COSTING_VERSION_CONFLICT");
   assert.equal((await s.batch(old.id)).notes, "dedicated edit");
 });
 
@@ -272,17 +273,17 @@ test("a concurrent inventory loss cannot be overwritten by an open cost editor",
   const current = afterLoss.batches.find(item => item.id === "batch-n");
   assert.notEqual(current.lossCount, stale.expectedLossCount);
   assert.equal(current.costingRevision ?? 0, stale.expectedRevision);
-  const failed = await s.post(stale); conflict(failed); assert.equal(failed.body.code, "BATCH_LOSS_COUNT_CONFLICT");
+  const failed = await s.post(stale, "admin"); conflict(failed); assert.equal(failed.body.code, "BATCH_LOSS_COUNT_CONFLICT");
   assert.deepEqual(await s.readPersistedState(), afterLoss);
   const omitted = clone(stale); omitted.clientMutationId = "costing-keep-latest-loss";
   delete omitted.batch.lossCount; delete omitted.expectedLossCount;
-  const saved = await s.post(omitted); ok(saved); assert.equal(saved.body.batch.lossCount, current.lossCount);
+  const saved = await s.post(omitted, "admin"); ok(saved); assert.equal(saved.body.batch.lossCount, current.lossCount);
   assert.equal(saved.body.batch.costingRevision, 1);
   const edit = await s.body({ id: "batch-n", mode: "draft", batch: { lossCount: current.lossCount + 1 } });
   const noExpectation = clone(edit); delete noExpectation.expectedLossCount;
-  conflict(await s.post(noExpectation));
-  const explicit = await s.post(edit); ok(explicit); assert.equal(explicit.body.batch.lossCount, current.lossCount + 1);
-  const replay = await s.post(edit); ok(replay); assert.equal(replay.body.replayed, true);
+  conflict(await s.post(noExpectation, "admin"));
+  const explicit = await s.post(edit, "admin"); ok(explicit); assert.equal(explicit.body.batch.lossCount, current.lossCount + 1);
+  const replay = await s.post(edit, "admin"); ok(replay); assert.equal(replay.body.replayed, true);
 });
 
 test("API rejects safe-cent totals that lose a cent when stored as a yuan number", async t => {

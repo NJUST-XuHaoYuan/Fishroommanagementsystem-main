@@ -169,6 +169,8 @@ export type PurchaseBatch = {
   /** 服务端确认的全费用采购成本；历史批次无此字段时沿用原两项费用。 */
   totalCost?: number;
   costingRevision?: number;
+  /** 接收后仅管理员修改采购资料；服务端接收或修订时记录。 */
+  receivedEditAdminOnly?: boolean;
   receiving?: { schemaVersion: 1; revision: number; receipts: import("./utils/batchReceiving").BatchReceipt[] };
   arrivalLossCount?: number;
   procurement?: import("./utils/purchaseBatchTypes").PurchaseProcurement;
@@ -1244,6 +1246,8 @@ export function configuredPaymentMethod(
 
 export type Store = {
   user: User;
+  /** 服务端生成的只读批次编辑限制，不属于持久化业务状态。 */
+  batchEditLocks?: string[];
   /** 服务端在权限裁剪前生成的只读库存履约投影，不属于可持久化业务状态。 */
   inventoryProjection?: {
     outStockIds: string[];
