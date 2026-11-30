@@ -7,7 +7,7 @@ import { orderBusinessContext } from "../utils/orderBusinessOwnership";
 import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
 import type { NewCustomerSession } from "../utils/newCustomerEvidence";
 import { OrderPaymentProofPanel, type PaymentProofOpenRequest } from "./OrderPaymentProofPanel";
-import { getShippingSettlementSummary } from "../utils/shippingSettlement";
+import { getRegisteredOrderCashSummary, getShippingSettlementSummary } from "../utils/shippingSettlement";
 import { OrderShippingSettlementPanel } from "./OrderShippingSettlementPanel";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { Badge } from "./ui/badge";
@@ -52,6 +52,8 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
   return <section aria-label="订单收银台" className="min-w-0 space-y-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0"><h3 className="flex items-center gap-2 text-base font-semibold"><Wallet className="size-4" aria-hidden="true" />收银台</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">按每笔实际收付登记金额、账户和凭证，财务事后核验；完成订单前需核验结清。</p></div>
+      <OrderAfterSalesRefundAction order={{ ...order, paymentClaims: proofDetail?.claims ?? order.paymentClaims }} shipments={shipments}
+        amountDue={amountDue} canUpdate={canUpdate} refundAvailable={refundAvailable} saving={refundSaving} onRefund={onRefund} />
     </div>
 
     <OrderCashierBalanceSummary order={order} shipments={shipments} amountDue={amountDue} netRecorded={totals.netRecorded}
@@ -96,6 +98,19 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
 
     {children && <details className="border-t pt-3"><summary className="cursor-pointer py-1 text-sm font-medium">订单应收明细</summary><div className="mt-3">{children}</div></details>}
   </section>;
+}
+
+/** Settled orders may still need after-sales refunds; this is not an outstanding payable. */
+export function OrderAfterSalesRefundAction({ order, shipments, amountDue, canUpdate, refundAvailable, saving = false, onRefund }: {
+  order: Order; shipments: Shipment[]; amountDue: number; canUpdate: boolean; refundAvailable: boolean; saving?: boolean; onRefund: () => void;
+}) {
+  const cash = getRegisteredOrderCashSummary(order);
+  const hasDelivered = order.status === "completed" || shipments.some(shipment => shipment.orderId === order.id && shipment.status === "delivered");
+  const hasPayableAction = Math.round(amountDue * 100) < Math.round(cash.netRecorded * 100);
+  if (!canUpdate || !refundAvailable || order.status === "cancelled" || !hasDelivered || cash.availableRefund <= 0 || cash.invalidRecordCount > 0 || hasPayableAction) return null;
+  return <Button type="button" variant="outline" className="min-h-11 shrink-0" disabled={saving} onClick={onRefund}>
+    <ArrowUpRight className="size-4" aria-hidden="true" />售后退款
+  </Button>;
 }
 
 function CashierEntryDetail({ entry, canViewProof }: { entry: CashierEntry; canViewProof: boolean }) {

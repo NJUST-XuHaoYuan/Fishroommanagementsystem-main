@@ -55,6 +55,44 @@ test("rejected and orphan approved claims cannot create a refundable balance", (
   }
 });
 
+const renderAfterSalesAction = (override = {}) => renderToStaticMarkup(createElement(cashier.OrderAfterSalesRefundAction, {
+  order, shipments, amountDue: 126, canUpdate: true, refundAvailable: true, onRefund() {}, ...override,
+}));
+
+test("delivered and completed orders retain an after-sales refund entry when their balance is zero", () => {
+  const delivered = renderAfterSalesAction();
+  assert.match(delivered, />售后退款<\/button>/);
+  assert.doesNotMatch(delivered, /disabled=/);
+  const completed = renderAfterSalesAction({ order: { ...order, status: "completed" }, shipments: [] });
+  assert.match(completed, />售后退款<\/button>/);
+  const balance = renderToStaticMarkup(createElement(cashier.OrderCashierBalanceSummary, {
+    order, shipments, amountDue: 126, netRecorded: 126, onRecordRefund() {},
+  }));
+  assert.match(balance, /无应收应付/);
+  assert.doesNotMatch(balance, /<button|应付金额/);
+});
+
+test("after-sales refund uses registered receipts before finance verification and retains available partial refunds", () => {
+  const partial = { ...order, payments: [{ id: "refund", type: "refund", amount: 26, verificationStatus: "pending" }] };
+  assert.match(renderAfterSalesAction({ order: partial, amountDue: 100 }), />售后退款<\/button>/);
+  for (const paymentClaims of [[], [{ ...order.paymentClaims[0], status: "rejected" }], [{ ...order.paymentClaims[0], status: "approved" }]]) {
+    assert.equal(renderAfterSalesAction({ order: { ...order, paymentClaims } }), "");
+  }
+  assert.equal(renderAfterSalesAction({ order: { ...order, payments: [{ id: "all-refund", type: "refund", amount: 126 }] } }), "");
+});
+
+test("after-sales entry respects order ownership, delivery scope and saving lock without duplicating a payable refund action", () => {
+  for (const override of [
+    { canUpdate: false }, { refundAvailable: false },
+    { order: { ...order, status: "cancelled" } },
+    { shipments: [{ ...shipments[0], status: "shipped" }] },
+    { shipments: [{ ...shipments[0], orderId: "another-order" }] },
+    { amountDue: 110 },
+  ]) assert.equal(renderAfterSalesAction(override), "", JSON.stringify(override));
+  assert.match(renderAfterSalesAction({ saving: true }), /disabled=""/);
+  assert.match(renderAfterSalesAction({ amountDue: 130 }), />售后退款<\/button>/, "unpaid remainder must not block refund registration");
+});
+
 test("refund controls retain difference selection and preserve any already open user draft", async () => {
   const shipping = await readFile(new URL("./OrderShippingSettlementPanel.tsx", import.meta.url), "utf8");
   const choice = await readFile(new URL("./OrderCashierPanel.tsx", import.meta.url), "utf8");

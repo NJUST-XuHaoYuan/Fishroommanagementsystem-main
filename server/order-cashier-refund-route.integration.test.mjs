@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
 import { paymentProofFixture, PRICING_TEST_PASSWORD } from "./test-support/payment-proof-fixture.mjs";
+import { captureOrderSalesAmount, effectiveOrderSalesAmount } from "./order-sales-snapshots.mjs";
+import { registeredOrderCashSummary } from "./shipping-settlement.mjs";
 
 const ok = r => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const denied = r => assert.ok(r.response.status >= 400 && r.response.status < 500, JSON.stringify(r.body));
@@ -31,11 +33,66 @@ for (const [shipMethod, status] of [["pickup", "delivered"], ["express", "shippe
     const after = await s.readPersistedState(); const payment = after.orders[0].payments.at(-1);
     assert.equal(payment.refundStage, "after_shipment"); assert.equal(payment.verificationStatus, "pending"); assert.equal(payment.recordedBy, "pricing-editor");
     assert.deepEqual(after.stock, before.stock); assert.deepEqual(after.shipments, before.shipments);
-    const { payments, salesAmountSnapshot, ...remaining } = after.orders[0];
+    const { payments, salesAmountSnapshot, salesAmountCurrent, salesAmountRevisions, ...remaining } = after.orders[0];
     assert.deepEqual(remaining, Object.fromEntries(Object.entries(before.orders[0]).filter(([key]) => key !== "payments")));
     assert.equal(salesAmountSnapshot.amount, 1000); assert.equal(payments.length, before.orders[0].payments.length + 1);
+    assert.equal(salesAmountCurrent.amount, 1000); assert.equal(salesAmountCurrent.revision, 0); assert.deepEqual(salesAmountRevisions, []);
     assert.equal(after.stockStatusHistory, before.stockStatusHistory);
   });
+}
+
+for (const shipMethod of ["express", "pickup"]) {
+  for (const orderStatus of ["shipped", "completed"]) {
+    test(`fully paid ${shipMethod}/delivered ${orderStatus} order permits partial and full refund after delivery without changing sale or fulfillment`, async t => {
+      const s = await setup(t, state => {
+        const order = state.orders[0];
+        Object.assign(order, { orderFormSchemaVersion: 4, shippingSettlementVersion: 1, status: orderStatus });
+        if (shipMethod === "pickup") order.source = "线下";
+        state.orders[0] = captureOrderSalesAmount(order, "2026-11-20T10:00:00+08:00", "created");
+        state.shipments = [{ id: "delivered-refund", orderId: order.id, siteId: "nanjing", shipMethod, status: "delivered",
+          itemStockIds: ["proof-fish"], shippedAt: "2026-11-20T10:00:00+08:00", deliveredAt: "2026-11-20T11:00:00+08:00",
+          actualShippingFee: 0, packingProof: ["one", "two"] }];
+      });
+      const before = await s.readPersistedState();
+      const originalOrder = before.orders[0];
+      assert.equal(registeredOrderCashSummary(originalOrder).availableRefund, 1000);
+      assert.equal(effectiveOrderSalesAmount(originalOrder).amount, 1000, "received amount exactly equals the order sale; there is no overpayment");
+      const otherToken = await s.login("other-owner", PRICING_TEST_PASSWORD);
+      const forbidden = await s.request("/api/orders/refund", { token: otherToken, body: { orderId: originalOrder.id, id: "other-owner-refund", amount: 200, paymentMethodId: "pm-wechat" } });
+      assert.equal(forbidden.response.status, 403, JSON.stringify(forbidden.body));
+      assert.deepEqual(await s.readPersistedState(), before);
+
+      const partial = await s.write({ id: "delivered-partial", amount: 200, paymentMethodId: "pm-wechat" }); ok(partial);
+      assert.equal(partial.body.order.payments.at(-1).verificationStatus, "pending");
+      assert.equal(partial.body.order.payments.at(-1).refundStage, "after_shipment");
+      assert.equal(registeredOrderCashSummary(partial.body.order).availableRefund, 800);
+      const full = await s.write({ id: "delivered-remaining", amount: 800, paymentMethodId: "pm-wechat" }); ok(full);
+      assert.equal(full.body.order.payments.at(-1).verificationStatus, "pending", "further refunds do not wait for finance to verify the first one");
+      assert.equal(registeredOrderCashSummary(full.body.order).availableRefund, 0);
+      const refunded = await s.readPersistedState();
+      denied(await s.write({ id: "delivered-partial", amount: 200, paymentMethodId: "pm-wechat" }));
+      const excess = await s.write({ id: "delivered-excess", amount: 0.01, paymentMethodId: "pm-wechat" }); denied(excess);
+      assert.equal(excess.body.code, "ORDER_REFUND_EXCEEDS_RECEIPTS");
+      assert.deepEqual(await s.readPersistedState(), refunded);
+
+      const financeToken = await s.login("finance-reviewer", PRICING_TEST_PASSWORD);
+      for (const paymentId of ["delivered-partial", "delivered-remaining"]) ok(await s.request("/api/orders/payment", {
+        token: financeToken, body: { orderId: originalOrder.id, action: "verify", paymentId },
+      }));
+      const verified = await s.readPersistedState();
+      const order = verified.orders[0];
+      assert.equal(order.status, orderStatus);
+      assert.deepEqual(order.items, originalOrder.items);
+      assert.deepEqual(order.salesAmountSnapshot, originalOrder.salesAmountSnapshot);
+      assert.deepEqual(order.salesAmountCurrent, originalOrder.salesAmountCurrent);
+      assert.deepEqual(order.salesAmountRevisions, originalOrder.salesAmountRevisions);
+      assert.equal(effectiveOrderSalesAmount(order).amount, 1000);
+      assert.deepEqual(order.payments.filter(payment => payment.type === "refund").map(payment => payment.verificationStatus), ["verified", "verified"]);
+      assert.deepEqual(verified.stock, before.stock);
+      assert.deepEqual(verified.shipments, before.shipments);
+      assert.equal(verified.stockStatusHistory, before.stockStatusHistory);
+    });
+  }
 }
 
 test("pending receipt permits business refund and its linked pending proof does not double the limit", async t => {
