@@ -93,6 +93,67 @@ test("after-sales entry respects order ownership, delivery scope and saving lock
   assert.match(renderAfterSalesAction({ amountDue: 130 }), />售后退款<\/button>/, "unpaid remainder must not block refund registration");
 });
 
+test("legacy orders without payment details choose a configured refund account without rewriting historical fields", () => {
+  const legacy = { ...order, source: undefined, shippingFeeMode: undefined, paymentChannel: undefined, paymentAccount: undefined };
+  const original = structuredClone(legacy);
+  const settings = { paymentMethods: [
+    { id: "alipay-current", channel: "alipay", name: "支付宝", account: "当前出账账户", enabled: true },
+    { id: "disabled", channel: "wechat", name: "停用微信", account: "停用账户", enabled: false },
+    { id: "no-account", channel: "cash", name: "现金", account: "", enabled: true },
+  ] };
+  const empty = orders.orderRefundPaymentContext(legacy, settings);
+  assert.equal(empty.selectMethod, true);
+  assert.equal(empty.channel, ""); assert.equal(empty.account, "");
+  assert.deepEqual(empty.options.map(method => method.id), ["alipay-current"]);
+  const selected = orders.orderRefundPaymentContext(legacy, settings, "alipay-current");
+  assert.equal(selected.channel, "alipay"); assert.equal(selected.account, "当前出账账户");
+  assert.deepEqual(legacy, original);
+});
+
+test("existing legacy refund channel and historical account remain compatible", () => {
+  const legacy = { ...order, paymentChannel: "alipay", paymentAccount: "原收款账户", paymentMethodName: "历史支付宝" };
+  const settings = { paymentMethods: [{ id: "new", channel: "alipay", name: "当前支付宝", account: "当前账户", enabled: true }] };
+  const context = orders.orderRefundPaymentContext(legacy, settings);
+  assert.equal(context.selectMethod, false);
+  assert.equal(context.channel, "alipay"); assert.equal(context.account, "原收款账户");
+  assert.equal(context.methodName, "历史支付宝");
+  assert.equal(orders.orderRefundPaymentContext({ ...legacy, paymentAccount: "", paymentChannel: undefined }, settings).selectMethod, true);
+  assert.equal(orders.orderRefundPaymentContext({ ...legacy, orderFormSchemaVersion: 4 }, settings).selectMethod, true);
+});
+
+test("legacy platform orders missing their recorded channel must select a method even when source implies a platform", () => {
+  const settings = { paymentMethods: [{ id: "douyin-current", channel: "douyin", name: "抖音", account: "平台出账账户", enabled: true }] };
+  for (const paymentAccount of [undefined, "历史平台账户"]) {
+    const legacy = { ...order, source: "平台下单", paymentChannel: undefined, paymentAccount };
+    const empty = orders.orderRefundPaymentContext(legacy, settings);
+    assert.equal(empty.selectMethod, true);
+    assert.equal(empty.channel, ""); assert.equal(empty.account, "");
+    assert.deepEqual(empty.options.map(method => method.id), ["douyin-current"]);
+    const selected = orders.orderRefundPaymentContext(legacy, settings, "douyin-current");
+    assert.equal(selected.selectMethod, true);
+    assert.equal(selected.selectedMethod.id, "douyin-current");
+    assert.equal(selected.channel, "douyin"); assert.equal(selected.account, "平台出账账户");
+    assert.equal(legacy.paymentChannel, undefined);
+    assert.equal(legacy.paymentAccount, paymentAccount);
+  }
+});
+
+test("the refund form payload omits an empty method id for valid legacy accounts but sends an explicit selection", () => {
+  const draft = { id: "refund-draft", paymentMethodId: "", amount: 20, time: "2026-11-30T16:00:00", proof: [], notes: "  已实际退款  " };
+  const legacy = { ...order, paymentChannel: "alipay", paymentAccount: "历史账户" };
+  const settings = { paymentMethods: [{ id: "alipay-current", channel: "alipay", name: "支付宝", account: "当前账户", enabled: true }] };
+  const validLegacyContext = orders.orderRefundPaymentContext(legacy, settings);
+  const legacyPayload = JSON.parse(JSON.stringify(orders.buildOrderRefundSubmission(draft, validLegacyContext.selectMethod, "refund-version")));
+  assert.equal(Object.hasOwn(legacyPayload, "paymentMethodId"), false, "legacy requests must not trigger explicit-method resolution with an empty id");
+  assert.deepEqual(legacyPayload, { id: "refund-draft", amount: 20, time: draft.time, proof: [], notes: "已实际退款", expectedVersion: "refund-version" });
+  const selection = { ...draft, paymentMethodId: "alipay-current" };
+  const missingChannelContext = orders.orderRefundPaymentContext({ ...legacy, paymentChannel: undefined }, settings, selection.paymentMethodId);
+  const selectedPayload = JSON.parse(JSON.stringify(orders.buildOrderRefundSubmission(selection, missingChannelContext.selectMethod)));
+  assert.equal(selectedPayload.paymentMethodId, "alipay-current");
+  assert.equal(draft.paymentMethodId, "");
+  assert.equal(draft.notes, "  已实际退款  ");
+});
+
 test("refund controls retain difference selection and preserve any already open user draft", async () => {
   const shipping = await readFile(new URL("./OrderShippingSettlementPanel.tsx", import.meta.url), "utf8");
   const choice = await readFile(new URL("./OrderCashierPanel.tsx", import.meta.url), "utf8");

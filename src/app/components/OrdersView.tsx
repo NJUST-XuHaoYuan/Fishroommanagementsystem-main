@@ -1874,6 +1874,32 @@ type OrderRefundDraft = {
   notes: string;
 };
 
+export function orderRefundPaymentContext(order: Order, settings: Store["systemSettings"], paymentMethodId = "") {
+  const options = paymentMethodsForOrderSource(configuredPaymentMethods(settings), order.source);
+  // Legacy submissions without a method id use the order's recorded channel on the server.
+  const originalChannel = order.paymentChannel || "";
+  const originalMethod = configuredPaymentMethod(settings, order.paymentMethodId || originalChannel);
+  const originalAccount = String(order.paymentAccount || originalMethod?.account || "").trim();
+  const selectMethod = order.orderFormSchemaVersion === 4 || !originalChannel || !originalAccount;
+  const selectedMethod = options.find(method => method.id === paymentMethodId);
+  const channel = (selectMethod ? selectedMethod?.channel || "" : originalChannel) as PaymentChannel | "";
+  return {
+    options, selectMethod, selectedMethod, channel,
+    account: selectMethod ? selectedMethod?.account || "" : originalAccount,
+    methodName: selectMethod ? selectedMethod?.name || "" : order.paymentMethodName || originalMethod?.name || (channel ? paymentChannelLabel(channel) : ""),
+  };
+}
+
+export function buildOrderRefundSubmission(draft: OrderRefundDraft, selectMethod: boolean, expectedVersion?: string): OrderRefundDraft {
+  const { paymentMethodId, ...fields } = draft;
+  return {
+    ...fields,
+    ...(selectMethod ? { paymentMethodId } : {}),
+    ...(expectedVersion ? { expectedVersion } : {}),
+    notes: draft.notes.trim(),
+  };
+}
+
 function OrderRefundDialog({
   order,
   open,
@@ -1936,14 +1962,8 @@ function OrderRefundDialog({
   }, [open, order?.id]);
 
   if (!order) return null;
-  const cashierFlow = order.orderFormSchemaVersion === 4;
-  const refundOptions = paymentMethodsForOrderSource(configuredPaymentMethods(state.systemSettings), order.source);
-  const selectedRefundMethod = refundOptions.find(method => method.id === draft.paymentMethodId);
-  const sourcePlatformChannel = platformPaymentChannelForOrderSource(order.source);
-  const refundChannel = (cashierFlow ? selectedRefundMethod?.channel || "" : sourcePlatformChannel || order.paymentChannel || "") as PaymentChannel | "";
-  const refundMethod = cashierFlow ? selectedRefundMethod : configuredPaymentMethod(state.systemSettings, order.paymentMethodId || refundChannel);
-  const refundAccount = cashierFlow ? refundMethod?.account || "" : order.paymentAccount || refundMethod?.account || "";
-  const refundMethodName = cashierFlow ? refundMethod?.name || "" : order.paymentMethodName || refundMethod?.name || (refundChannel ? paymentChannelLabel(refundChannel) : "");
+  const { options: refundOptions, selectMethod: selectRefundMethod, selectedMethod: selectedRefundMethod,
+    channel: refundChannel, account: refundAccount, methodName: refundMethodName } = orderRefundPaymentContext(order, state.systemSettings, draft.paymentMethodId);
   const platformRefund = isPlatformPaymentChannel(refundChannel);
   const snapshotLoading = needsRefundSnapshot && !currentRefundSnapshot && !refundSnapshotError;
   const busy = saving || proofUploading;
@@ -1957,7 +1977,7 @@ function OrderRefundDialog({
     if (registeredCash.invalidRecordCount) return setError("收退款记录金额存在异常，请先核对记录后再登记退款。");
     if (draft.amount > refundableAmount + 0.005) return setError(`本单最多可登记退款 ¥${refundableAmount.toFixed(2)}，请核对已登记收款和退款。`);
     if (!draft.time) return setError("请选择退款时间");
-    if (cashierFlow && !selectedRefundMethod) return setError("请选择本笔退款的出账方式和账户");
+    if (selectRefundMethod && !selectedRefundMethod) return setError("请选择本笔退款的出账方式和账户");
     if (!refundChannel || !refundAccount) return setError("该订单的付款方式尚未配置收款账户，请联系管理员处理");
     const confirmed = confirmWrite(
       "登记退款",
@@ -1967,7 +1987,7 @@ function OrderRefundDialog({
     );
     if (!confirmed) return;
     try {
-      if (await onConfirm({ ...draft, ...(currentRefundSnapshot ? { expectedVersion: currentRefundSnapshot.version } : {}), notes: draft.notes.trim() })) onOpenChange(false);
+      if (await onConfirm(buildOrderRefundSubmission(draft, selectRefundMethod, currentRefundSnapshot?.version))) onOpenChange(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "退款登记失败，请重试");
     }
@@ -2003,10 +2023,11 @@ function OrderRefundDialog({
           </div>
           <div className="grid gap-1.5">
             <Label>退款渠道<span className="ml-0.5 text-red-500">*</span></Label>
-            {cashierFlow ? <Select value={draft.paymentMethodId || ""} onValueChange={paymentMethodId => setDraft(current => ({ ...current, paymentMethodId }))}>
+            {selectRefundMethod ? <Select value={draft.paymentMethodId || ""} onValueChange={paymentMethodId => setDraft(current => ({ ...current, paymentMethodId }))}>
               <SelectTrigger aria-label="本笔退款方式"><SelectValue placeholder="选择本笔退款方式" /></SelectTrigger>
               <SelectContent>{refundOptions.map(method => <SelectItem key={method.id} value={method.id}>{paymentMethodDisplayLabel(method)} · {method.account}</SelectItem>)}</SelectContent>
             </Select> : <div className="flex h-10 items-center rounded-md border bg-muted/40 px-3 text-sm">{refundMethodName || "未配置"}</div>}
+            {selectRefundMethod && order.orderFormSchemaVersion !== 4 && <p className="text-xs leading-5 text-muted-foreground">历史订单收款方式不完整，请选择本次退款账户；不会改写原收款记录。</p>}
           </div>
           <div className="grid gap-1.5">
             <Label>{platformRefund ? "平台账户" : "退款账户"}<span className="ml-0.5 text-red-500">*</span></Label>

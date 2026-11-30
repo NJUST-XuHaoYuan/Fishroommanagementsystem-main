@@ -14123,13 +14123,17 @@ async function handleApi(req, res, url) {
         throw httpError(409, "订单收款、退款或运费已变化，请刷新核对后再登记退款", "SHIPPING_SETTLEMENT_CONFLICT");
       }
 
-      const refundMethod = usesOrderCashier(currentOrder)
+      // Historical orders may have no original payment channel/account. Let
+      // this refund choose a configured method without inventing or rewriting
+      // the old receipt. Old forms omit it or send an empty ID; both retain
+      // the valid legacy behavior. Cashier orders still require a selection.
+      const refundMethod = usesOrderCashier(currentOrder) || String(body.paymentMethodId ?? "").trim()
         ? resolveOrderCashierMethod(state.systemSettings, currentOrder, { paymentMethodId: body.paymentMethodId }) : null;
       const channel = refundMethod?.channel || normalizePaymentChannel(currentOrder.paymentChannel);
-      if (!channel) throw new Error("请选择退款渠道");
+      if (!channel) throw httpError(400, "历史订单未记录退款渠道，请为本次退款选择已配置的付款方式和账户", "ORDER_REFUND_METHOD_REQUIRED");
       const account = refundMethod?.account || String(currentOrder.paymentAccount ?? "").trim() ||
         configuredPaymentMethod(state.systemSettings, currentOrder.paymentMethodId || channel)?.account || "";
-      if (!account) throw new Error("该订单的付款方式尚未配置收款账户，请联系管理员处理");
+      if (!account) throw httpError(400, "历史订单未记录有效账户，请为本次退款选择已配置的付款方式和账户", "ORDER_REFUND_METHOD_REQUIRED");
       const amount = normalizeMoney(body.amount, "Refund amount");
       if (amount <= 0) throw new Error("退款金额必须大于 0");
       // Business registration does not wait for finance. Claims and payments
