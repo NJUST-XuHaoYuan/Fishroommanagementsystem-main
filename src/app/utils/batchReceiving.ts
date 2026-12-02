@@ -8,6 +8,7 @@ export type BatchReceivingSource = {
 export type BatchReceiptEntry = { boxId: string; itemId: string; stockedQuantity: number; lostQuantity: number; subTankId?: string; productName?: string; boxNo?: string; lineId?: string };
 export type BatchReceipt = { id: string; date: string; operator?: string; createdBy?: string; createdAt?: string; entries: BatchReceiptEntry[]; proofPhotos?: string[]; reason?: string; notes?: string; status?: string };
 export type BatchReceivingSnapshot = {
+  intakeMode?: "direct" | "manifest"; directIntakeAllowed?: boolean; directIntakeBlockedReason?: string;
   ok: true; batch: PurchaseBatch; revision: number; costingRevision: number;
   sources: BatchReceivingSource[];
   summary: { orderedQuantity: number; stockedQuantity: number; lostQuantity: number; pendingQuantity: number };

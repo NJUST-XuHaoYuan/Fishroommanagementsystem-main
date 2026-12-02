@@ -24,9 +24,9 @@ export function receivingSources(batch) {
     return {boxId:box.id,itemId:item.id,lineId:item.lineId,boxNo:box.boxNo,productId:line?.productId || '',productName:line?.productName || '',size:line?.size || '',origin:line?.origin || '',orderedQuantity:item.quantity,...count,pendingQuantity:item.quantity-count.stockedQuantity-count.lostQuantity};
   }));
 }
-export function receivingBlockedReason(state,batch) {
+export function receivingBlockedReason(state,batch,{allowPendingCost=false}={}) {
   if(batch?.receiving?.schemaVersion!==1) return '历史批次缺少完整接收来源，不能再次办理入缸；原库存、损耗和采购资料仍可查看和维护。新采购请先创建批次清单。';
-  if (batch?.procurement?.status !== 'confirmed') return '请先在批次资料中登记采购数量和装箱明细，并保存确认分摊，再办理入缸或到货死亡。';
+  if (!allowPendingCost && batch?.procurement?.status !== 'confirmed') return '请先在批次资料中登记采购数量和装箱明细，并保存确认分摊，再办理入缸或到货死亡。';
   const known = new Set(list(batch?.receiving?.receipts).flatMap(r=>list(r.entries).flatMap(e=>[...list(e.stockItemIds),...list(e.lossStockItemIds)])));
   const historical = list(state.stock).some(item=>item.batchId===batch.id && !known.has(item.id));
   const historicalDeleted = list(state.approvalRequests).some(request=>request.status==='approved' && list(request.stockDetails?.items).some(item=>[item.before,item.after].some(stock=>stock?.batchId===batch.id&&!stock.procurementSource&&!known.has(item.stockItemId || stock.stockItemId || stock.id))));
@@ -105,8 +105,8 @@ export function allocatedFishCostSnapshot(allocation, quantity, ordinal) {
   }
   result.totalCents=total;return result;
 }
-export function planBatchReceiving({state,batch,input,operator,operatorId,now=new Date().toISOString()}) {
-  const blocked=receivingBlockedReason(state,batch); if(blocked) fail(blocked,409,'BATCH_RECEIVING_BLOCKED');
+export function planBatchReceiving({state,batch,input,operator,operatorId,now=new Date().toISOString(),allowPendingCost=false}) {
+  const blocked=receivingBlockedReason(state,batch,{allowPendingCost}); if(blocked) fail(blocked,409,'BATCH_RECEIVING_BLOCKED');
   if(input.date<batch.arrivalDate) fail('接收日期不能早于批次到货日期');
   if(input.expectedRevision!==Number(batch.receiving?.revision||0)||input.expectedCostingRevision!==Number(batch.costingRevision||0)) fail('批次采购或接收数量已变化，请刷新后核对剩余数量',409,'BATCH_RECEIVING_VERSION_CONFLICT');
   const sources=receivingSources(batch), totals=new Map(), sourceMap=new Map(sources.map(s=>[keyFor(s.boxId,s.itemId),s]));
@@ -125,9 +125,9 @@ export function planBatchReceiving({state,batch,input,operator,operatorId,now=ne
     for(let index=0;index<entry.stockedQuantity+entry.lostQuantity;index++) {
       const dead=index>=entry.stockedQuantity,stockId=`stock-${randomUUID()}`;
       const ordinal=(ordinals.get(key)??source.stockedQuantity+source.lostQuantity)+1;ordinals.set(key,ordinal);
-      const costSnapshot=allocatedFishCostSnapshot(allocation,source.orderedQuantity,ordinal);
+      const costSnapshot=allowPendingCost ? undefined : allocatedFishCostSnapshot(allocation,source.orderedQuantity,ordinal);
       let item={id:stockId,siteId:input.siteId,batchId:batch.id,productId:source.productId,subTankId:dead?'':entry.subTankId,inDate:input.date,status:'healthy',sold:false,lost:dead,basePrice:Math.max(0,Number(product.defaultPrice)||0),priceMode:'product',priceOverridden:false,commissionRate:0,code:'',notes:input.notes,
-        entryDisposition:dead?'arrival_dead':'stocked',neverEnteredTank:dead,procurementSource:{receiptId,lineId:source.lineId,boxId:source.boxId,itemId:source.itemId,ordinal},procurementCostSnapshot:costSnapshot,
+        entryDisposition:dead?'arrival_dead':'stocked',neverEnteredTank:dead,procurementSource:{receiptId,lineId:source.lineId,boxId:source.boxId,itemId:source.itemId,ordinal},...(costSnapshot ? {procurementCostSnapshot:costSnapshot} : {}),
         ...(dead?{lossDate:input.date,lossReason:input.reason,lossProof:input.proofPhotos}: {})};
       if(!dead) item=preserveStockEntrySnapshot({item,tankGroups:state.tankGroups,sites:state.sites,operator,recordedAt:now});
       stockItems.push(item);stored[dead?'lossStockItemIds':'stockItemIds'].push(stockId);

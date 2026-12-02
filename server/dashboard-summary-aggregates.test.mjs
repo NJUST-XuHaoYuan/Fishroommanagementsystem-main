@@ -234,3 +234,16 @@ test("focus summary returns compact options and detail without raw collections",
   assert.equal(Object.prototype.hasOwnProperty.call(detail, "orders"), false);
   assert.equal(Object.prototype.hasOwnProperty.call(detail, "stock"), false);
 });
+
+
+test("uncosted direct batch remains pending in lightweight dashboard summaries", () => {
+  const result = buildDashboardLossSeries({ dates: ["2026-12-02"], batches: [
+    { id: "pending", arrivalDate: "2026-12-02", bioFee: 0, shippingFee: 0, intakeMode: "direct", procurement: {status:"draft"} },
+    { id: "old-draft", arrivalDate: "2026-12-02", bioFee: 100, shippingFee: 20, totalCost:120, procurement: {status:"draft"} },
+    { id: "free", arrivalDate: "2026-12-02", bioFee: 0, shippingFee: 0, totalCost:0, procurement: {status:"confirmed"} },
+  ]});
+  const [pending, oldDraft, free] = result[0].batchArrivals;
+  assert.equal(pending.costPending,true);assert.equal(pending.totalCost,undefined);
+  assert.equal(oldDraft.costPending,undefined);assert.equal(oldDraft.totalCost,120);
+  assert.equal(free.costPending,undefined);assert.equal(free.totalCost,0);
+});

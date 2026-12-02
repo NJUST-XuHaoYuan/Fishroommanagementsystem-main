@@ -38,6 +38,70 @@ test("freight splits equally across boxes then by aggregate species weight; othe
   assert.deepEqual(input, before); conservation(result);
 });
 
+test("weighted freight follows each box's kilograms, then its species weight share, without changing other fee rules", () => {
+  const input = fixture();
+  input.freightAllocationMode = "box_weight";
+  input.boxes[0].weightKg = 10;
+  input.boxes[1].weightKg = 30;
+  input.fees.internationalFreight = 100;
+  const before = structuredClone(input);
+  const result = calculatePurchaseBatchCosting(input);
+  assert.deepEqual(result.boxes.map(box => [box.boxId, box.weightKg, box.freightCents]), [["box-z", 10, 2500], ["box-a", 30, 7500]]);
+  assert.deepEqual(result.boxes.map(box => box.items.map(item => item.internationalFreightCents)), [[1000, 1500], [5250, 2250]]);
+  assert.deepEqual(result.lines.map(line => line.internationalFreightCents), [6250, 3750]);
+  assert.deepEqual(result.lines.map(line => [line.documentFeeCents, line.domesticFreightCents, line.miscFeeCents, line.importTaxCents]),
+    [[61, 122, 1, 600], [40, 81, 0, 2000]]);
+  conservation(result); assert.deepEqual(input, before);
+});
+
+test("weighted calculation conserves odd cents, accepts hundredth kilograms and is stable under reordered boxes", () => {
+  const input = fixture(); input.freightAllocationMode = "box_weight";
+  input.boxes[0].weightKg = "0.01"; input.boxes[1].weightKg = "0.03";
+  input.fees.internationalFreight = 0.07;
+  const first = calculatePurchaseBatchCosting(input);
+  assert.deepEqual(first.boxes.map(box => box.freightCents), [2, 5]);
+  input.boxes.reverse(); input.boxes.forEach(box => box.items.reverse()); input.lines.reverse();
+  const second = calculatePurchaseBatchCosting(input);
+  assert.deepEqual(second.totals, first.totals);
+  for (const box of first.boxes) {
+    const next = second.boxes.find(row => row.boxId === box.boxId);
+    assert.equal(next.freightCents, box.freightCents);
+    for (const item of box.items) assert.deepEqual(next.items.find(row => row.itemId === item.itemId), item);
+  }
+  conservation(first); conservation(second);
+});
+
+test("weights may be completed later but every weighted box needs a positive valid weight before cost confirmation", () => {
+  const input = fixture(); input.freightAllocationMode = "box_weight";
+  assert.equal(normalizePurchaseProcurement(input).boxes[0].weightKg, undefined);
+  rejected(input, "PURCHASE_COST_BOX_WEIGHT_REQUIRED");
+  input.boxes.forEach(box => { box.weightKg = 0; });
+  assert.equal(normalizePurchaseProcurement(input).boxes[0].weightKg, 0);
+  rejected(input, "PURCHASE_COST_BOX_WEIGHT_REQUIRED");
+  input.fees.internationalFreight = 0;
+  rejected(input, "PURCHASE_COST_BOX_WEIGHT_REQUIRED");
+  for (const value of ["", " ", null, false, NaN, Infinity, -1, "1e2", 0.001, "10.123", {}, [], PURCHASE_COST_LIMITS.boxWeightKg + 0.01]) {
+    const invalid = fixture(); invalid.freightAllocationMode = "box_weight";
+    invalid.boxes.forEach(box => { box.weightKg = 10; }); invalid.boxes[0].weightKg = value;
+    rejected(invalid, undefined, false); rejected(invalid);
+  }
+  rejected({ ...fixture(), freightAllocationMode: "equal_weight" }, "PURCHASE_COST_FREIGHT_MODE_INVALID", false);
+});
+
+test("historical equal-box costing remains unchanged until explicit switch to weighted allocation", () => {
+  const input = fixture(), expected = calculatePurchaseBatchCosting(input);
+  const normalized = normalizePurchaseProcurement(input, { confirmed: true });
+  assert.equal(Object.hasOwn(normalized, "freightAllocationMode"), false);
+  assert.equal(Object.hasOwn(normalized.boxes[0], "weightKg"), false);
+  assert.deepEqual(calculatePurchaseBatchCosting(normalized), expected);
+  input.boxes[0].weightKg = 10; input.boxes[1].weightKg = 30;
+  assert.deepEqual(calculatePurchaseBatchCosting(input).boxes.map(box => box.freightCents), [5000, 5001]);
+  input.freightAllocationMode = "equal_box";
+  assert.deepEqual(calculatePurchaseBatchCosting(input).boxes.map(box => box.freightCents), [5000, 5001]);
+  input.freightAllocationMode = "box_weight";
+  assert.deepEqual(calculatePurchaseBatchCosting(input).boxes.map(box => box.freightCents), [2500, 7501]);
+});
+
 test("tax percentage is a relative purchase-value weight, not a tax charge; zero tax and zero weights remain valid", () => {
   const input = fixture(); input.lines[0].quantity = 1; input.lines[1].quantity = 1;
   input.boxes = [{ id: "box", boxNo: "1", items: [{ id: "a", lineId: "a", quantity: 1, weightPercent: 50 }, { id: "b", lineId: "b", quantity: 1, weightPercent: 50 }] }];
@@ -85,6 +149,25 @@ test("drafts allow unfinished quantities and box lists without preserving forged
   rejected({ ...fixture(), boxes: [] }, "PURCHASE_COST_BOX_INCOMPLETE");
   input.lines[0].quantity = 1; input.lines[0].taxWeightPercent = undefined;
   assert.equal(normalizePurchaseProcurement(input).lines[0].taxWeightPercent, 100);
+});
+
+test("direct-intake placeholder price stays pending in drafts and cannot be silently confirmed as free", () => {
+  const input = fixture(); input.lines[0].unitPrice = 0; input.lines[0].unitPricePending = true;
+  const draft = normalizePurchaseProcurement(input);
+  assert.equal(draft.lines[0].unitPricePending, true);
+  assert.equal(draft.lines[0].unitPrice, 0);
+  rejected(draft, "PURCHASE_COST_UNIT_PRICE_REQUIRED");
+  input.lines[0].unitPrice = 200;
+  rejected(input, "PURCHASE_COST_UNIT_PRICE_REQUIRED");
+  delete input.lines[0].unitPricePending;
+  assert.equal(calculatePurchaseBatchCosting(input).lines[0].purchaseCents, 60000);
+  input.lines[0].unitPrice = 0; input.lines[0].unitPricePending = false;
+  const confirmed = normalizePurchaseProcurement(input, { confirmed: true });
+  assert.equal(Object.hasOwn(confirmed.lines[0], "unitPricePending"), false);
+  assert.equal(calculatePurchaseBatchCosting(confirmed).lines[0].purchaseCents, 0);
+  for (const invalid of ["true", "false", 0, 1, null]) {
+    input.lines[0].unitPricePending = invalid; rejected(input, undefined, false);
+  }
 });
 
 test("blank, NaN, infinity, negative and overprecision inputs never silently become zero", () => {

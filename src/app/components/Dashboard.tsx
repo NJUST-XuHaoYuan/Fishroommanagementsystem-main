@@ -1,3 +1,4 @@
+import { batchPurchaseTotal } from "../utils/purchaseBatchDisplay";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { configuredOrderPackagingFee, DEFAULT_FISH_LIST_FOOTER_TEXT, Customer, isPaymentVerified, isPersonnelResigned, Order, Personnel, Product, PurchaseBatch, Shipment, Species, StockItem, StockLossRecord, TankGroup, useStore } from "../store";
 import { Card } from "./ui/card";
@@ -136,6 +137,7 @@ type DailyBatchArrival = {
   bioFee: number;
   shippingFee: number;
   totalCost?: number;
+  costPending?: boolean;
 };
 
 type DailyLossPoint = {
@@ -1320,6 +1322,7 @@ function AdminDashboard() {
           ...(receivingCounts ? { arrivalLossCount: receivingCounts.arrivalLossCount } : {}),
           bioFee: Number(batch.bioFee || 0),
           shippingFee: Number(batch.shippingFee || 0),
+          ...(batch.procurement?.status === "draft" && !Number.isFinite(batch.totalCost) ? { costPending: true } : {}),
           ...(Number.isFinite(batch.totalCost) ? { totalCost: batch.totalCost } : {}),
         };
       });
@@ -3000,7 +3003,7 @@ function AdminDashboard() {
                           <span className="text-xs text-muted-foreground">{batch.arrivalDate}</span>
                         </div>
                         <div className="mt-1 text-xs text-muted-foreground">
-                          供应商：{batch.supplier || "未填写"} · 入库 {batch.stockedCount} 条 · 已损耗 {batch.lossCount} 条 · 费用 {formatMoney(batch.totalCost ?? (batch.bioFee + batch.shippingFee))}
+                          供应商：{batch.supplier || "未填写"} · 入库 {batch.stockedCount} 条 · 已损耗 {batch.lossCount} 条 · 费用 {batchPurchaseTotal(batch) === null ? "待核算" : formatMoney(batchPurchaseTotal(batch)!)}
                         </div>
                       </div>
                     ))}

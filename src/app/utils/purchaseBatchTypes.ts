@@ -14,10 +14,12 @@ export type PurchaseCostLine = {
   speciesId?: string;
   quantity: number;
   unitPrice: number;
+  /** Direct intake creates a placeholder price; an operator must explicitly enter the actual price. */
+  unitPricePending?: boolean;
   taxWeightPercent: number;
 };
 export type PurchaseBoxItem = { id: string; lineId: string; quantity: number; weightPercent: number };
-export type PurchaseBox = { id: string; boxNo: string; items: PurchaseBoxItem[] };
+export type PurchaseBox = { id: string; boxNo: string; weightKg?: number; items: PurchaseBoxItem[] };
 export type PurchaseAllocatedAmounts = {
   purchaseCents: number;
   internationalFreightCents: number;
@@ -30,13 +32,15 @@ export type PurchaseAllocatedAmounts = {
 export type PurchaseCostAllocation = {
   totals: PurchaseAllocatedAmounts & { quantity: number; lineCount: number; productCount: number; boxCount: number };
   lines: (PurchaseAllocatedAmounts & { lineId: string; quantity: number })[];
-  boxes: { boxId: string; boxNo: string; freightCents: number;
+  boxes: { boxId: string; boxNo: string; weightKg?: number; freightCents: number;
     items: (PurchaseAllocatedAmounts & { itemId: string; lineId: string; quantity: number; weightPercent: number })[] }[];
 };
 export type PurchaseProcurement = {
   schemaVersion: 1;
   currency: "CNY";
   status: "draft" | "confirmed";
+  /** Omitted on historical batches, whose original equal-box allocation is retained. */
+  freightAllocationMode?: "equal_box" | "box_weight";
   lines: PurchaseCostLine[];
   boxes: PurchaseBox[];
   fees: PurchaseCostFees;

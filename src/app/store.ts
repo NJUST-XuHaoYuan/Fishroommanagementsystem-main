@@ -157,6 +157,9 @@ export type TankGroup = {
 };
 
 export type PurchaseBatch = {
+  /** 新批次先登记到货，随后核算成本。 */
+  intakeMode?: "direct";
+  costPending?: boolean;
   id: string;
   siteId?: string;
   /** 服务端记录的批次创建时间，用于超时补录审批。 */

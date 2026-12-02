@@ -10,7 +10,7 @@ const text = value => typeof value === "string" ? value.trim() : "";
 const fail = (message, statusCode = 400, code = "BATCH_COSTING_INVALID") => { throw Object.assign(new Error(message), { statusCode, code }); };
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const fields = ["batchNo", "supplier", "arrivalDate", "notes", "lossCount", "lossProof", "bioFee", "shippingFee"];
-const protectedFields = ["procurement", "costingRevision", "totalCost", "costingMutations", "receiving", "costRevisions", "receivedEditAdminOnly"];
+const protectedFields = ["procurement", "costingRevision", "totalCost", "costingMutations", "receiving", "costRevisions", "receivedEditAdminOnly", "intakeMode"];
 function required(value, label, max = 120) {
   if (typeof value !== "string" || !value.trim() || value.trim().length > max) fail(`${label}不能为空，且不能超过 ${max} 字`);
   return value.trim();
@@ -121,10 +121,12 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       if (earliest && arrivalDate > earliest) fail("到货日期不能晚于该批次最早接收或入库日期");
       if (input.mode === "legacy" && (!current || current.procurement)) fail("采购明细批次须通过采购清单页面保存", 409);
       if (current?.procurement?.status === "confirmed" && input.mode !== "confirm") fail("已确认的批次须保存并重新分摊，不能退回草稿", 409, "BATCH_COSTING_CONFIRMED_REQUIRED");
+      const newDirect = !current && input.mode === "draft" && Array.isArray(input.procurement?.lines) && input.procurement.lines.length === 0 && Array.isArray(input.procurement?.boxes) && input.procurement.boxes.length === 0;
       const now = new Date().toISOString();
       const next = { ...(current ?? {}), id: batchId, siteId, batchNo, supplier, arrivalDate,
         ...(hasReceived ? { receivedEditAdminOnly: true } : {}),
         notes: basic.notes ?? current?.notes ?? "", createdAt: current ? current.createdAt : now,
+        ...(newDirect ? { intakeMode: 'direct' } : {}),
         ...(!current ? { receiving: { schemaVersion: 1, revision: 0, receipts: [] } } : {}),
         lossCount: basic.lossCount ?? current?.lossCount ?? 0,
         lossProof: own(basic, "lossProof") ? media.lossProof : current?.lossProof ?? [],
@@ -134,7 +136,7 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
         next.shippingFee = money(basic.shippingFee ?? current.shippingFee ?? 0, "运输费用");
         next.totalCost = Math.round((next.bioFee + next.shippingFee) * 100) / 100;
       } else {
-        next.procurement = preparePurchaseProcurement(input.procurement, { current: current?.procurement, products: state.products,
+        next.procurement = preparePurchaseProcurement(newDirect ? { ...input.procurement, freightAllocationMode: "box_weight" } : input.procurement, { current: current?.procurement, products: state.products,
           confirmed: input.mode === "confirm", operator: actor, now });
         if (input.mode === "confirm") {
           const totals = next.procurement.allocation.totals;
@@ -151,13 +153,13 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const financialChanged = procurementCostsChanged(current, next) || Number(current?.totalCost || 0) !== Number(next.totalCost || 0);
       const hasReceiptSources = list(current?.receiving?.receipts).length > 0;
       let recalculation = { changes: [], updates: [], summary: { received: 0, updated: 0, deleted: 0 } };
-      if (hasReceiptSources && financialChanged) recalculation = recalculateReceivedFishCosts(current, next, state.stock);
+      if (hasReceiptSources && financialChanged && next.procurement?.status === "confirmed") recalculation = recalculateReceivedFishCosts(current, next, state.stock);
       // Legacy individual costs have no box/slot identity. Never infer them from
       // current surviving fish or rewrite their sale prices.
       const recalculationSummary = { ...recalculation.summary, updatedCount: recalculation.summary.updated,
         unmappedLegacyCount: hasReceived && !hasReceiptSources ? state.stock.filter(item => item.batchId === batchId).length : 0,
         legacyHistoryUnmapped: hasReceived && !hasReceiptSources,
-        status: hasReceiptSources ? (financialChanged ? "recalculated" : "unchanged") : hasReceived ? "unmapped_legacy" : "not_received" };
+        status: hasReceiptSources ? (next.procurement?.status !== "confirmed" ? "pending_cost" : financialChanged ? "recalculated" : "unchanged") : hasReceived ? "unmapped_legacy" : "not_received" };
       if (hasReceived) {
         const basicAudit = batch => Object.fromEntries(["batchNo", "supplier", "arrivalDate", "notes", "bioFee", "shippingFee", "totalCost", "lossCount"].map(key => [key, key === "notes" ? batch?.notes ?? "" : batch?.[key]]));
         const beforeBasic = basicAudit(current), afterBasic = basicAudit(next);
@@ -179,7 +181,7 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const details = input.mode === "confirm" ? `采购 ${next.procurement.allocation.totals.quantity} 条，${next.procurement.boxes.length} 箱；采购成本 ¥${amount(current).toFixed(2)} → ¥${amount(next).toFixed(2)}；费用 ${JSON.stringify(next.procurement.fees)}；税金权重 ${next.procurement.lines.map(line => `${line.productName}(${line.id}) ${line.taxWeightPercent}%`).join("、")}`
         : input.mode === "draft" ? "保存采购与装箱草稿，原正式成本不变" : `修改批次资料，成本 ¥${amount(current).toFixed(2)} → ¥${amount(next).toFixed(2)}`;
       const operationLog = { id: `log-${randomUUID()}`, time: now, operator: actor, module: "采购批次", action: current ? "修改记录" : "新增记录",
-        detail: `批次「${batchNo}」第 ${next.costingRevision} 版：${details}${hasReceiptSources && financialChanged ? `；同步更新采购成本 ${recalculation.summary.updated} 条，已删除记录 ${recalculation.summary.deleted} 条保留接收占位` : hasReceived && !hasReceiptSources ? "；历史鱼只缺少装箱来源，仅更新批次成本，未编造逐鱼成本" : ""}` };
+        detail: `批次「${batchNo}」第 ${next.costingRevision} 版：${details}${hasReceiptSources && next.procurement?.status !== "confirmed" ? "；单鱼成本待核算，未写入零成本" : hasReceiptSources && financialChanged ? `；同步更新采购成本 ${recalculation.summary.updated} 条，已删除记录 ${recalculation.summary.deleted} 条保留接收占位` : hasReceived && !hasReceiptSources ? "；历史鱼只缺少装箱来源，仅更新批次成本，未编造逐鱼成本" : ""}` };
       const batches = current ? state.batches.map(batch => batch.id === batchId ? next : batch) : [...state.batches, next];
       const logs = [operationLog, ...list(row.operationLogs)].slice(0, maxOperationLogs);
       await client.query("UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{batches}', $2::jsonb, true), '{operationLogs}', $3::jsonb, true), updated_at = now() WHERE id = $1", [stateId, JSON.stringify(batches), JSON.stringify(logs)]);

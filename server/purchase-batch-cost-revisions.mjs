@@ -4,7 +4,7 @@ const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? '').trim();
 const key = (boxId, itemId) => JSON.stringify([boxId,itemId]);
 const fail = message => receivingFail(message,409,'BATCH_COST_SOURCE_CONFLICT');
-export const procurementFinancialSnapshot = procurement => procurement ? Object.fromEntries(['schemaVersion','currency','status','lines','boxes','fees','allocation'].map(field=>[field,procurement[field]])) : null;
+export const procurementFinancialSnapshot = procurement => procurement ? Object.fromEntries(['schemaVersion','currency','status','freightAllocationMode','lines','boxes','fees','allocation'].map(field=>[field,procurement[field]])) : null;
 export const procurementCostsChanged = (before,after) => !isDeepStrictEqual(procurementFinancialSnapshot(before?.procurement),procurementFinancialSnapshot(after?.procurement));
 const findAllocation = (batch, source) => list(list(batch.procurement?.allocation?.boxes).find(box=>box.boxId===source.boxId)?.items).find(item=>item.itemId===source.itemId);
 
@@ -27,7 +27,8 @@ export function recalculateReceivedFishCosts(current,next,stock=[]) {
         const expectedSource={receiptId:receipt.id,lineId:entry.lineId,boxId:entry.boxId,itemId:entry.itemId,ordinal};
         const existing=stockById.get(stockItemId);
         if(existing && (existing.batchId!==current.id || existing.productId!==entry.productId || !isDeepStrictEqual(existing.procurementSource,expectedSource))) fail('鱼只的批次、商品或接收顺序与原始接收记录不一致，无法安全重算成本');
-        const calculatedBefore=allocatedFishCostSnapshot(findAllocation(current,source),source.orderedQuantity,ordinal);
+        const pendingBefore=current.intakeMode==='direct' && current.procurement?.status==='draft' && !current.procurement?.allocation;
+        const calculatedBefore=pendingBefore ? null : allocatedFishCostSnapshot(findAllocation(current,source),source.orderedQuantity,ordinal);
         const after=allocatedFishCostSnapshot(findAllocation(next,nextSource),nextSource.orderedQuantity,ordinal);
         const before=existing?.procurementCostSnapshot ?? calculatedBefore;
         if(existing && !isDeepStrictEqual(before,calculatedBefore))fail('现存鱼只的采购成本与原始分摊不一致，请先核对后再调整');

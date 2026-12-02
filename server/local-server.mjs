@@ -2073,6 +2073,7 @@ function buildDailyLossData(state = {}, dates = [], productById = new Map(), spe
           bioFee: Number(batch?.bioFee || 0),
           shippingFee: Number(batch?.shippingFee || 0),
           ...(Number.isFinite(batch?.totalCost) ? { totalCost: batch.totalCost } : {}),
+          ...(batch?.procurement?.status === "draft" && !Number.isFinite(batch?.totalCost) ? { costPending: true } : {}),
         };
       });
     return {

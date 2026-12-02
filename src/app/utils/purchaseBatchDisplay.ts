@@ -2,14 +2,15 @@ import type { PurchaseBatch, Product } from "../store";
 import type { PurchaseCostLine, PurchaseProcurement, PurchaseBox } from "./purchaseBatchTypes";
 
 export const PURCHASE_FEE_LABELS = [
-  ["internationalFreight", "总运费", "各箱等额，再按箱内重量占比分摊"],
+  ["internationalFreight", "总运费", "按各箱重量，再按箱内重量占比分摊"],
   ["documentFee", "文件费", "按采购数量分摊"],
   ["domesticFreight", "国内运费", "按采购数量分摊"],
   ["miscFee", "杂费", "按采购数量分摊"],
   ["importTax", "进口税", "按采购金额 × 税金权重分摊"],
 ] as const;
 
-export function batchPurchaseTotal(batch: Pick<PurchaseBatch, "bioFee" | "shippingFee" | "totalCost" | "procurement">): number | null {
+export function batchPurchaseTotal(batch: Pick<PurchaseBatch, "bioFee" | "shippingFee" | "totalCost" | "procurement" | "costPending">): number | null {
+  if (batch.costPending) return null;
   if (typeof batch.totalCost === "number" && Number.isFinite(batch.totalCost)) return batch.totalCost;
   if (batch.procurement?.status === "draft") return null;
   return Number(batch.bioFee || 0) + Number(batch.shippingFee || 0);
@@ -29,7 +30,7 @@ export type BatchCostBreakdown = {
   rows: { key: typeof BATCH_COST_ROWS[number]["key"]; label: string; amount: number | null }[];
   total: number | null;
 };
-type BatchCostInput = Pick<PurchaseBatch, "bioFee" | "shippingFee" | "totalCost" | "procurement">;
+type BatchCostInput = Pick<PurchaseBatch, "bioFee" | "shippingFee" | "totalCost" | "procurement" | "costPending">;
 
 function validCostCents(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
@@ -68,7 +69,7 @@ export function batchCostBreakdown(batch: BatchCostInput): BatchCostBreakdown {
     const validDraft = procurement?.status === "draft";
     const lines = validDraft && Array.isArray(procurement.lines) ? procurement.lines : [];
     const purchaseCents = lines.length ? sumCostCents(lines.map(line => {
-      if (!line || !Number.isSafeInteger(line.quantity) || line.quantity <= 0) return null;
+      if (!line || line.unitPricePending || !Number.isSafeInteger(line.quantity) || line.quantity <= 0) return null;
       const unitCents = amountCents(line.unitPrice);
       return unitCents === null ? null : validCostCents(unitCents * line.quantity);
     })) : null;
@@ -92,7 +93,7 @@ export function batchCostBreakdown(batch: BatchCostInput): BatchCostBreakdown {
 }
 
 export function emptyPurchaseProcurement(): PurchaseProcurement {
-  return { schemaVersion: 1, currency: "CNY", status: "draft", lines: [], boxes: [], fees: {
+  return { schemaVersion: 1, currency: "CNY", status: "draft", freightAllocationMode: "box_weight", lines: [], boxes: [], fees: {
     internationalFreight: 0, documentFee: 0, domesticFreight: 0, miscFee: 0, importTax: 0,
   } };
 }
@@ -130,7 +131,7 @@ export function purchaseLineStepError(lines: PurchaseCostLine[]) {
   if (!lines.length) return "请先添加采购商品。";
   for (const line of lines) {
     if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0) return `${line.productName}：采购数量须为正整数。`;
-    if (!Number.isFinite(line.unitPrice) || line.unitPrice < 0 || Math.abs(line.unitPrice * 100 - Math.round(line.unitPrice * 100)) > 0.000001) return `${line.productName}：请填写有效采购单价，最多两位小数。`;
+    if (line.unitPricePending || !Number.isFinite(line.unitPrice) || line.unitPrice < 0 || Math.abs(line.unitPrice * 100 - Math.round(line.unitPrice * 100)) > 0.000001) return `${line.productName}：请填写有效采购单价，最多两位小数。`;
   }
   return "";
 }

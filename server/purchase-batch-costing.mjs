@@ -2,7 +2,7 @@
 // products of amounts and weights use BigInt so large valid inputs stay exact.
 export const PURCHASE_COST_LIMITS = Object.freeze({
   lines: 1000, boxes: 1000, boxItems: 10000,
-  quantity: 100000, totalQuantity: 1000000, money: 1000000000,
+  quantity: 100000, totalQuantity: 1000000, money: 1000000000, boxWeightKg: 100000,
 });
 const FEES = ["internationalFreight", "documentFee", "domesticFreight", "miscFee", "importTax"];
 const COMPONENTS = ["purchaseCents", ...FEES.map(key => `${key}Cents`)];
@@ -65,11 +65,21 @@ export function normalizePurchaseProcurement(input, { confirmed = false } = {}) 
   const raw = object(input, "采购明细");
   if (raw.schemaVersion !== undefined && raw.schemaVersion !== 1) fail("不支持的采购明细版本");
   if (raw.currency !== undefined && raw.currency !== "CNY") fail("采购成本仅支持人民币");
+  if (raw.freightAllocationMode !== undefined && !["equal_box", "box_weight"].includes(raw.freightAllocationMode)) {
+    fail("不支持的箱间运费分摊方式", "PURCHASE_COST_FREIGHT_MODE_INVALID");
+  }
+  // Missing mode belongs to the historical equal-box calculation. Never infer
+  // a new costing policy merely because an old record acquired a weight field.
+  const weightedFreight = raw.freightAllocationMode === "box_weight";
   const feesInput = raw.fees === undefined ? {} : object(raw.fees, "采购费用");
   const fees = Object.fromEntries(FEES.map(key => [key, decimalScaled(feesInput[key], "采购费用", PURCHASE_COST_LIMITS.money, 0) / 100]));
   const lineIds = new Set();
   const lines = collection(raw.lines, "采购品种", PURCHASE_COST_LIMITS.lines).map((entry, index) => {
     const line = object(entry, `采购品种 ${index + 1}`);
+    if (line.unitPricePending !== undefined && typeof line.unitPricePending !== "boolean") fail("采购单价待填写标记格式不正确");
+    if (confirmed && line.unitPricePending === true) {
+      fail(`商品「${line.productName || index + 1}」请填写实际采购单价；免费鱼只也需明确填写 0`, "PURCHASE_COST_UNIT_PRICE_REQUIRED");
+    }
     return {
       id: uniqueId(line.id, "采购明细编号", lineIds),
       productId: text(line.productId, "采购商品", 120, true),
@@ -78,6 +88,7 @@ export function normalizePurchaseProcurement(input, { confirmed = false } = {}) 
       ...(line.speciesId !== undefined ? { speciesId: text(line.speciesId, "物种编号", 120) } : {}),
       quantity: quantity(line.quantity, "原采购数量"),
       unitPrice: decimalScaled(line.unitPrice, "采购单价", PURCHASE_COST_LIMITS.money) / 100,
+      ...(line.unitPricePending === true ? { unitPricePending: true } : {}),
       taxWeightPercent: decimalScaled(line.taxWeightPercent, "税金分摊权重比例", 100, 100) / 100,
     };
   });
@@ -90,6 +101,10 @@ export function normalizePurchaseProcurement(input, { confirmed = false } = {}) 
     const box = object(entry, `箱单 ${index + 1}`);
     const id = uniqueId(box.id, "箱单编号", boxIds);
     const boxNo = text(box.boxNo, "箱号", 120, confirmed);
+    const weightKg = box.weightKg === undefined ? undefined : decimalScaled(box.weightKg, "箱子计费重量（kg）", PURCHASE_COST_LIMITS.boxWeightKg) / 100;
+    if (confirmed && weightedFreight && !(weightKg > 0)) {
+      fail(`箱「${boxNo || index + 1}」请填写大于 0 的计费重量（kg）`, "PURCHASE_COST_BOX_WEIGHT_REQUIRED");
+    }
     if (boxNo && boxNumbers.has(boxNo)) fail("箱号不能重复", "PURCHASE_COST_DUPLICATE_BOX_NUMBER");
     if (boxNo) boxNumbers.add(boxNo);
     const boxLineIds = new Set();
@@ -110,7 +125,7 @@ export function normalizePurchaseProcurement(input, { confirmed = false } = {}) 
     if (confirmed && items.reduce((sum, item) => sum + percent(item.weightPercent), 0) !== 10000) {
       fail(`箱「${boxNo}」的重量占比合计必须为 100%`, "PURCHASE_COST_BOX_WEIGHT_INVALID");
     }
-    return { id, boxNo, items };
+    return { id, boxNo, ...(weightKg !== undefined ? { weightKg } : {}), items };
   });
   if (confirmed) {
     if (!lines.length || lines.some(line => line.quantity === 0)) fail("至少填写一种商品，原采购数量必须大于 0", "PURCHASE_COST_LINES_INCOMPLETE");
@@ -124,7 +139,8 @@ export function normalizePurchaseProcurement(input, { confirmed = false } = {}) 
   // A partially filled draft must not become a vehicle for overflow either.
   const purchaseTotal = lines.reduce((sum, line) => sum + BigInt(cents(line.unitPrice)) * BigInt(line.quantity), 0n);
   safeNumber(purchaseTotal + FEES.reduce((sum, key) => sum + BigInt(cents(fees[key])), 0n));
-  return { schemaVersion: 1, currency: "CNY", status: confirmed ? "confirmed" : "draft", lines, boxes, fees };
+  return { schemaVersion: 1, currency: "CNY", status: confirmed ? "confirmed" : "draft",
+    ...(raw.freightAllocationMode !== undefined ? { freightAllocationMode: raw.freightAllocationMode } : {}), lines, boxes, fees };
 }
 
 const idCompare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -154,10 +170,11 @@ export function calculatePurchaseBatchCosting(input) {
   const { lines, boxes, fees } = procurement;
   const lineAmounts = lines.map(line => ({ ...emptyAmounts(), purchaseCents: safeNumber(BigInt(cents(line.unitPrice)) * BigInt(line.quantity)) }));
   const lineIndexes = new Map(lines.map((line, index) => [line.id, index]));
-  const boxFreight = allocate(cents(fees.internationalFreight), boxes.map(box => ({ key: box.id, weight: 1 })));
+  const boxFreight = allocate(cents(fees.internationalFreight), boxes.map(box => ({ key: box.id,
+    weight: procurement.freightAllocationMode === "box_weight" ? decimalScaled(box.weightKg, "箱子计费重量（kg）", PURCHASE_COST_LIMITS.boxWeightKg) : 1 })));
   const resultBoxes = boxes.map((box, boxIndex) => {
     const freights = allocate(boxFreight[boxIndex], box.items.map(item => ({ key: item.lineId, weight: percent(item.weightPercent) })));
-    return { boxId: box.id, boxNo: box.boxNo, freightCents: boxFreight[boxIndex], items: box.items.map((item, index) => {
+    return { boxId: box.id, boxNo: box.boxNo, ...(box.weightKg !== undefined ? { weightKg: box.weightKg } : {}), freightCents: boxFreight[boxIndex], items: box.items.map((item, index) => {
       const internationalFreightCents = freights[index];
       lineAmounts[lineIndexes.get(item.lineId)].internationalFreightCents += internationalFreightCents;
       return { itemId: item.id, lineId: item.lineId, quantity: item.quantity, weightPercent: item.weightPercent,
