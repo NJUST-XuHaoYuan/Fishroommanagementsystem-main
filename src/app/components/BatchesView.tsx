@@ -19,6 +19,7 @@ import { confirmWrite } from "../utils/writeConfirm";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { authJsonHeaders } from "../utils/authSession";
+import { BatchFishPackingDialog } from "./BatchFishPackingDialog";
 import { BatchCreateDialog } from "./BatchCreateDialog";
 import { BatchReceivingDialog } from "./BatchReceivingDialog";
 import { BatchDetailsView } from "./BatchDetailsView";
@@ -113,6 +114,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const permission = usePermission("batches");
   const receivingPermission = usePermission("stockIn");
   const [receivingBatchId, setReceivingBatchId] = useState("");
+  const [packingBatchId, setPackingBatchId] = useState("");
   const canReceive = receivingPermission.canCreate;
   const lossPermission = usePermission("lossRecords");
   const [receivingDisposition, setReceivingDisposition] = useState<"live" | "arrival_dead">("live");
@@ -124,7 +126,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const contextKey = `${activeSiteId}|${state.user?.username || ""}|${state.user?.role || ""}|${captureNewCustomerSession()?.key || ""}|${permission.canUpdate}|${permission.canCreate}`;
   const contextRef = useRef(contextKey);
   contextRef.current = contextKey;
-  useEffect(() => { setOpen(false); setEditing(null); setPurchaseEditing(null); setDel(null); setSaveError(""); setReceivingBatchId(""); }, [contextKey]);
+  useEffect(() => { setOpen(false); setEditing(null); setPurchaseEditing(null); setDel(null); setSaveError(""); setReceivingBatchId(""); setPackingBatchId(""); }, [contextKey]);
   const beginEdit = (batch: PurchaseBatch, procurement = false) => {
     newBatchId.current = batch.id || uid();
     baselineLossCount.current = batch.lossCount;
@@ -298,7 +300,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           loading={revenueLoading} error={revenueError} onRetry={() => setRevenueRetry(value => value + 1)}
           onEdit={permission.canUpdate ? () => beginEdit(selectedBatch) : undefined}
           onProcurement={permission.canUpdate ? () => beginEdit(selectedBatch, true) : undefined} />
-          {canReceive && <div className="mt-4 flex flex-wrap items-center gap-3"><Button onClick={() => openReceiving(selectedBatch.id)}>活鱼入库</Button>{lossPermission.canCreate && <Button variant="outline" onClick={() => openReceiving(selectedBatch.id, "arrival_dead")}>到货报损</Button>}<span className="text-sm text-muted-foreground">先登记实际到货，最后补齐装箱与费用核算成本。</span></div>}</>}
+          {(canReceive || selectedBatch.intakeMode === "direct") && <div className="mt-4 flex flex-wrap items-center gap-3">{canReceive && <Button onClick={() => openReceiving(selectedBatch.id)}>活鱼入库</Button>}{lossPermission.canCreate && <Button variant="outline" onClick={() => openReceiving(selectedBatch.id, "arrival_dead")}>到货报损</Button>}{selectedBatch.intakeMode === "direct" && <Button variant="outline" onClick={() => setPackingBatchId(selectedBatch.id)}>鱼只分箱</Button>}<span className="text-sm text-muted-foreground">先登记到货，再按具体鱼只分箱，最后核算成本。</span></div>}</>}
       /> : <>
       <div>
         <h2>采购批次管理</h2>
@@ -435,6 +437,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
         actions={(row) => (
           <div className="inline-flex min-w-30 flex-nowrap justify-end gap-2 whitespace-nowrap" onDoubleClick={(event) => event.stopPropagation()}>
             {canReceive && <Button size="sm" className="shrink-0" onClick={() => openReceiving(row.id)}>活鱼入库</Button>}
+            {row.intakeMode === "direct" && <Button size="sm" variant="outline" className="shrink-0" onClick={() => setPackingBatchId(row.id)}>鱼只分箱</Button>}
             <Button size="sm" variant="outline" className="shrink-0" onClick={() => openFishDetails({ batchId: row.id, siteId: activeSiteId })}>查看详情</Button>
             {(permission.canUpdate || (canReceive && lossPermission.canCreate) || (permission.canDelete && canEditBatch(row))) && <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -453,13 +456,15 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
 
       </>}
 
+      {packingBatchId && <BatchFishPackingDialog key={`${contextKey}:${packingBatchId}`} batchId={packingBatchId} onClose={() => setPackingBatchId("")} onSaved={() => setRevenueRetry(value => value + 1)} />}
+
       {receivingBatchId && <BatchReceivingDialog key={`${contextKey}:${receivingBatchId}`} initialBatchId={receivingBatchId} initialDisposition={receivingDisposition} onClose={() => setReceivingBatchId("")} onSaved={() => setRevenueRetry(value => value + 1)} onEditBatch={permission.canUpdate ? id => { const batch = state.batches.find(item => item.id === id); if (batch) beginEdit(batch, true); } : undefined} />}
 
       {purchaseEditing && !purchaseEditing.id && <BatchCreateDialog batch={purchaseEditing} onClose={() => setPurchaseEditing(null)} onSave={async change => { await submitBatch(change); setPurchaseEditing(null); toast.success("批次已创建，可直接入库活鱼或登记到货报损"); }} />}
       {purchaseEditing?.id && <PurchaseBatchEditor key={`${contextKey}:${purchaseEditing.id || "new"}`} batch={purchaseEditing} products={state.products} isAdmin={permission.isAdmin} hasReceived={received(state.batches.find(item => item.id === purchaseEditing.id) || purchaseEditing)}
         arrivalDateMax={purchaseEditing.id && earliestStockInDate(purchaseEditing.id) && earliestStockInDate(purchaseEditing.id)! < today ? earliestStockInDate(purchaseEditing.id)! : today}
         arrivalDateUnavailable={Boolean(purchaseEditing.id) && (!revenueAvailable || revenueLoading || Boolean(revenueError))}
-        onClose={() => setPurchaseEditing(null)} onSave={async change => { await submitBatch(change); setPurchaseEditing(null); toast.success(change.mode === "draft" ? "采购草稿已保存，正式成本未变" : "采购成本已确认并保存"); }} />}
+        onClose={() => setPurchaseEditing(null)} onOpenPacking={purchaseEditing.intakeMode === "direct" ? () => { setPackingBatchId(purchaseEditing.id); setPurchaseEditing(null); } : undefined} onSave={async change => { await submitBatch(change); setPurchaseEditing(null); toast.success(change.mode === "draft" ? "采购草稿已保存，正式成本未变" : "采购成本已确认并保存"); }} />}
 
       <Dialog open={open} onOpenChange={value => !value && closeLegacy()}>
         <DialogContent

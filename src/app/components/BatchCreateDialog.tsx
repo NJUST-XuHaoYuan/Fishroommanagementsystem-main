@@ -33,7 +33,7 @@ export function BatchCreateDialog({ batch, onClose, onSave }: { batch: PurchaseB
       <div className="space-y-2"><Label htmlFor="new-batch-arrival">到货日期 *</Label><Input id="new-batch-arrival" type="date" max={nowDatetimeLocal().slice(0, 10)} value={draft.arrivalDate} onChange={e => setDraft({ ...draft, arrivalDate: e.target.value })} /></div>
       <div className="space-y-2"><Label htmlFor="new-batch-notes">备注（选填）</Label><Textarea id="new-batch-notes" rows={2} maxLength={6000} value={draft.notes} onChange={e => setDraft({ ...draft, notes: e.target.value })} /></div>
     </fieldset>
-    <p className="rounded-lg border bg-muted/30 p-3 text-sm leading-6">先按实际到货登记鱼只和来源箱号。采购单价、每箱重量、箱内占比和费用稍后在“核算成本”中补齐。</p>
+    <p className="rounded-lg border bg-muted/30 p-3 text-sm leading-6">先按实际到货登记活鱼或到货死亡。入库时不用填箱号，之后在“鱼只分箱”选择具体鱼只归入哪个箱，再补齐采购价格和费用。</p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <DialogFooter><Button variant="outline" disabled={busy} onClick={close}>取消</Button><Button disabled={busy} onClick={save}>{busy ? "正在创建…" : "创建批次"}</Button></DialogFooter>
   </DialogContent></Dialog>;

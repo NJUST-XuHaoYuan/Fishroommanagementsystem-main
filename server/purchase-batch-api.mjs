@@ -1,3 +1,4 @@
+import { assertPackingManifest } from './purchase-batch-packing-rules.mjs';
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { assertReceivedProcurementUnchanged } from "./purchase-batch-receiving-rules.mjs";
@@ -148,6 +149,7 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
           else delete next.totalCost;
         }
       }
+      if (current) assertPackingManifest(current, next.procurement, { confirmed: input.mode === "confirm" });
       assertReceivedProcurementUnchanged(current, next);
       if ((!current || current.receiving?.schemaVersion === 1) && own(basic, "lossCount") && basic.lossCount !== Number(current?.lossCount || 0)) fail("已接收批次的损耗数量由单鱼损耗记录计算，不能直接修改汇总数量", 409, "BATCH_RECEIVING_SOURCE_LOCKED");
       const financialChanged = procurementCostsChanged(current, next) || Number(current?.totalCost || 0) !== Number(next.totalCost || 0);

@@ -1,3 +1,4 @@
+import { effectivePackingSlots, packingSummary, receiptSlots } from './purchase-batch-packing-rules.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeMaintenanceMedia } from './daily-log-save-rules.mjs';
@@ -15,9 +16,10 @@ export function receivingDigest(value) {
 export function receivingSources(batch) {
   const lines = new Map(list(batch?.procurement?.lines).map(line=>[line.id,line]));
   const consumed = new Map();
-  for (const receipt of list(batch?.receiving?.receipts)) for (const entry of list(receipt.entries)) {
-    const key = keyFor(entry.boxId,entry.itemId), old = consumed.get(key) || { stockedQuantity:0,lostQuantity:0 };
-    old.stockedQuantity += Number(entry.stockedQuantity || 0); old.lostQuantity += Number(entry.lostQuantity || 0); consumed.set(key,old);
+  if(batch?.receiving?.packingSchemaVersion!==1){for(const receipt of list(batch?.receiving?.receipts))for(const entry of list(receipt.entries)){const key=keyFor(entry.boxId,entry.itemId),old=consumed.get(key)||{stockedQuantity:0,lostQuantity:0};old.stockedQuantity+=Number(entry.stockedQuantity||0);old.lostQuantity+=Number(entry.lostQuantity||0);consumed.set(key,old);}}
+  else for (const slot of effectivePackingSlots(batch || {})) {
+    if(!slot.boxId)continue;const key=keyFor(slot.boxId,slot.itemId),old=consumed.get(key)||{stockedQuantity:0,lostQuantity:0};
+    old[slot.entryDisposition==='arrival_dead'?'lostQuantity':'stockedQuantity']++;consumed.set(key,old);
   }
   return list(batch?.procurement?.boxes).flatMap(box=>list(box.items).map(item=>{
     const line = lines.get(item.lineId), count = consumed.get(keyFor(box.id,item.id)) || {stockedQuantity:0,lostQuantity:0};
@@ -40,7 +42,7 @@ export function receivingSnapshot(state,batch,permissions) {
   const sources=receivingSources(batch), blockedReason=receivingBlockedReason(state,batch);
   const publicReceipts=list(batch.receiving?.receipts).map(({requestDigest,operatorId,clientMutationId,...receipt})=>receipt);
   return {ok:true,batchId:batch.id,batch,revision:Number(batch.receiving?.revision || 0),costingRevision:Number(batch.costingRevision || 0),sources,
-    summary:sources.reduce((sum,row)=>{ for (const k of ['orderedQuantity','stockedQuantity','lostQuantity','pendingQuantity']) sum[k]+=row[k]; return sum; },{orderedQuantity:0,stockedQuantity:0,lostQuantity:0,pendingQuantity:0}),
+    summary:(()=>{const summary=sources.reduce((sum,row)=>{for(const k of ['orderedQuantity','stockedQuantity','lostQuantity','pendingQuantity'])sum[k]+=row[k];return sum;},{orderedQuantity:0,stockedQuantity:0,lostQuantity:0,pendingQuantity:0});for(const slot of batch.receiving?.packingSchemaVersion===1?effectivePackingSlots(batch):[])if(!slot.boxId){summary.orderedQuantity++;summary[slot.entryDisposition==='arrival_dead'?'lostQuantity':'stockedQuantity']++;}return summary;})(),
     availabilityKnown:!blockedReason, receipts:publicReceipts,permissions,blockedReason};
 }
 export function assertReceivedProcurementUnchanged(current,next) {
@@ -111,7 +113,8 @@ export function planBatchReceiving({state,batch,input,operator,operatorId,now=ne
   if(input.expectedRevision!==Number(batch.receiving?.revision||0)||input.expectedCostingRevision!==Number(batch.costingRevision||0)) fail('批次采购或接收数量已变化，请刷新后核对剩余数量',409,'BATCH_RECEIVING_VERSION_CONFLICT');
   const sources=receivingSources(batch), totals=new Map(), sourceMap=new Map(sources.map(s=>[keyFor(s.boxId,s.itemId),s]));
   for(const entry of input.entries) {const k=keyFor(entry.boxId,entry.itemId),source=sourceMap.get(k); if(!source) fail('所选装箱品种已不存在，请刷新后重试',409);totals.set(k,(totals.get(k)||0)+entry.stockedQuantity+entry.lostQuantity);if(totals.get(k)>source.pendingQuantity) fail(`第${source.boxNo}箱「${source.productName}」仅剩${source.pendingQuantity}条待接收`,409,'BATCH_RECEIVING_QUANTITY_EXCEEDED');}
-  const receiptId=`receipt-${randomUUID()}`, stockItems=[], lossRecords=[], bioRecords=[], entries=[], ordinals=new Map();
+  const receiptId=`receipt-${randomUUID()}`, stockItems=[], lossRecords=[], bioRecords=[], entries=[], ordinals=new Map(), originalOrdinals=new Map();
+  for(const slot of receiptSlots(batch)){if(slot.originalSource.boxId){const key=keyFor(slot.originalSource.boxId,slot.originalSource.itemId);originalOrdinals.set(key,Math.max(originalOrdinals.get(key)||0,slot.originalSource.ordinal));}}
   const products=new Map(list(state.products).map(p=>[p.id,p]));
   if(products.size!==list(state.products).length) fail('商品编号重复，请先核对商品档案',409);
   for(const entry of input.entries) {
@@ -119,15 +122,16 @@ export function planBatchReceiving({state,batch,input,operator,operatorId,now=ne
     if(!product) fail('采购商品已不存在，请先恢复商品档案',409);
     const groups=list(state.tankGroups).filter(g=>(g.siteId||'nanjing')===input.siteId).flatMap(g=>list(g.subTanks).filter(t=>t.id===entry.subTankId));
     if(entry.stockedQuantity && groups.length!==1) fail('入缸目标不存在、重复或不属于当前场地',409);
-    const stored={...entry,lineId:source.lineId,productId:source.productId,stockItemIds:[],lossStockItemIds:[]};
+    const stored={...entry,lineId:source.lineId,productId:source.productId,stockItemIds:[],lossStockItemIds:[],ordinalStart:Math.max(originalOrdinals.get(keyFor(entry.boxId,entry.itemId))||0,ordinals.get(keyFor(entry.boxId,entry.itemId))??source.stockedQuantity+source.lostQuantity)};
     const allocation=list(batch.procurement.allocation?.boxes).find(b=>b.boxId===entry.boxId)?.items?.find(i=>i.itemId===entry.itemId);
-    const key=keyFor(entry.boxId,entry.itemId);
+    const key=keyFor(entry.boxId,entry.itemId);originalOrdinals.set(key,stored.ordinalStart);
     for(let index=0;index<entry.stockedQuantity+entry.lostQuantity;index++) {
       const dead=index>=entry.stockedQuantity,stockId=`stock-${randomUUID()}`;
       const ordinal=(ordinals.get(key)??source.stockedQuantity+source.lostQuantity)+1;ordinals.set(key,ordinal);
+      const originalOrdinal=(originalOrdinals.get(key)||0)+1;originalOrdinals.set(key,originalOrdinal);
       const costSnapshot=allowPendingCost ? undefined : allocatedFishCostSnapshot(allocation,source.orderedQuantity,ordinal);
       let item={id:stockId,siteId:input.siteId,batchId:batch.id,productId:source.productId,subTankId:dead?'':entry.subTankId,inDate:input.date,status:'healthy',sold:false,lost:dead,basePrice:Math.max(0,Number(product.defaultPrice)||0),priceMode:'product',priceOverridden:false,commissionRate:0,code:'',notes:input.notes,
-        entryDisposition:dead?'arrival_dead':'stocked',neverEnteredTank:dead,procurementSource:{receiptId,lineId:source.lineId,boxId:source.boxId,itemId:source.itemId,ordinal},...(costSnapshot ? {procurementCostSnapshot:costSnapshot} : {}),
+        entryDisposition:dead?'arrival_dead':'stocked',neverEnteredTank:dead,procurementSource:{receiptId,lineId:source.lineId,boxId:source.boxId,itemId:source.itemId,ordinal:originalOrdinal},...(costSnapshot ? {procurementCostSnapshot:costSnapshot} : {}),
         ...(dead?{lossDate:input.date,lossReason:input.reason,lossProof:input.proofPhotos}: {})};
       if(!dead) item=preserveStockEntrySnapshot({item,tankGroups:state.tankGroups,sites:state.sites,operator,recordedAt:now});
       stockItems.push(item);stored[dead?'lossStockItemIds':'stockItemIds'].push(stockId);
@@ -140,7 +144,8 @@ export function planBatchReceiving({state,batch,input,operator,operatorId,now=ne
     entries.push(stored);
   }
   const receipt={id:receiptId,clientMutationId:input.clientMutationId,requestDigest:receivingDigest(input),operatorId,operator,date:input.date,createdAt:now,entries,proofPhotos:input.proofPhotos,reason:input.reason,notes:input.notes};
-  const nextBatch={...batch,receivedEditAdminOnly:true,receiving:{schemaVersion:1,revision:Number(batch.receiving?.revision||0)+1,receipts:[...list(batch.receiving?.receipts),receipt]}};
+  const nextBatch={...batch,receivedEditAdminOnly:true,receiving:{...batch.receiving,schemaVersion:1,revision:Number(batch.receiving?.revision||0)+1,receipts:[...list(batch.receiving?.receipts),receipt]}};
+  if(nextBatch.receiving.packingSchemaVersion===1)nextBatch.receiving.packingSummary=packingSummary(nextBatch);
   const operationLog={id:`log-${randomUUID()}`,time:now,operator,module:'采购批次',action:'批次接收',detail:`批次「${batch.batchNo}」入缸${entries.reduce((n,e)=>n+e.stockedQuantity,0)}条，到货死亡${entries.reduce((n,e)=>n+e.lostQuantity,0)}条；接收记录${receiptId}`};
   return {batch:nextBatch,receipt,stockItems,lossRecords,bioRecords,operationLog};
 }

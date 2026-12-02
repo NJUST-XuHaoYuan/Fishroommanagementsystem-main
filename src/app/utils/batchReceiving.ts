@@ -5,7 +5,7 @@ export type BatchReceivingSource = {
   productId: string; productName: string; size: string; origin: string;
   orderedQuantity: number; stockedQuantity: number; lostQuantity: number; pendingQuantity: number;
 };
-export type BatchReceiptEntry = { boxId: string; itemId: string; stockedQuantity: number; lostQuantity: number; subTankId?: string; productName?: string; boxNo?: string; lineId?: string };
+export type BatchReceiptEntry = { boxId: string; itemId: string; stockedQuantity: number; lostQuantity: number; subTankId?: string; stockItemIds?: string[]; lossStockItemIds?: string[]; productName?: string; boxNo?: string; lineId?: string };
 export type BatchReceipt = { id: string; date: string; operator?: string; createdBy?: string; createdAt?: string; entries: BatchReceiptEntry[]; proofPhotos?: string[]; reason?: string; notes?: string; status?: string };
 export type BatchReceivingSnapshot = {
   intakeMode?: "direct" | "manifest"; directIntakeAllowed?: boolean; directIntakeBlockedReason?: string;

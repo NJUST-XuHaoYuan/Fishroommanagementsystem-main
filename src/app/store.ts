@@ -174,7 +174,7 @@ export type PurchaseBatch = {
   costingRevision?: number;
   /** 接收后仅管理员修改采购资料；服务端接收或修订时记录。 */
   receivedEditAdminOnly?: boolean;
-  receiving?: { schemaVersion: 1; revision: number; receipts: import("./utils/batchReceiving").BatchReceipt[] };
+  receiving?: { schemaVersion: 1; revision: number; receipts: import("./utils/batchReceiving").BatchReceipt[]; packingSchemaVersion?: 1; packingSummary?: { total: number; assigned: number; unassigned: number }; packingAssignments?: Record<string, { boxId: string; itemId: string }> };
   arrivalLossCount?: number;
   procurement?: import("./utils/purchaseBatchTypes").PurchaseProcurement;
   stockedCount: number;

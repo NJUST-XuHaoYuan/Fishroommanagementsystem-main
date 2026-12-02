@@ -1,7 +1,7 @@
 export type DirectIntakeDisposition = "live" | "arrival_dead";
-export type DirectIntakeDraft = { key: string; productId: string; quantity: string; boxNo: string; groupId: string; subTankId: string };
+export type DirectIntakeDraft = { key: string; productId: string; quantity: string; groupId: string; subTankId: string };
 export function directIntakeEntries(rows: DirectIntakeDraft[], disposition: DirectIntakeDisposition) {
-  return rows.map(row => ({ productId: row.productId, quantity: Number(row.quantity), boxNo: row.boxNo.trim(), ...(disposition === "live" ? { subTankId: row.subTankId } : {}) }));
+  return rows.map(row => ({ productId: row.productId, quantity: Number(row.quantity), ...(disposition === "live" ? { subTankId: row.subTankId } : {}) }));
 }
 export function validateDirectIntake(rows: DirectIntakeDraft[], disposition: DirectIntakeDisposition, photos: string[], permissions: { canStock: boolean; canLoss: boolean }) {
   if (disposition === "live" ? !permissions.canStock : !permissions.canLoss) return "当前账号没有此操作权限。";
@@ -10,7 +10,6 @@ export function validateDirectIntake(rows: DirectIntakeDraft[], disposition: Dir
   for (const [index, row] of rows.entries()) {
     if (!row.productId) return `第 ${index + 1} 行：请选择商品。`;
     if (!/^\d+$/.test(row.quantity.trim()) || !Number.isSafeInteger(Number(row.quantity)) || Number(row.quantity) <= 0) return `第 ${index + 1} 行：数量须为正整数。`;
-    if (!row.boxNo.trim() || row.boxNo.trim().length > 120) return `第 ${index + 1} 行：请填写来源箱号（最多 120 字）。`;
     if (disposition === "live" && !row.subTankId) return `第 ${index + 1} 行：请选择入库缸位。`;
     total += Number(row.quantity);
   }
