@@ -36,6 +36,7 @@ import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
 import { isInheritedMaintenanceHistory, maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
 import { StockTransferDialog, StockTransferPoolButton, notifyStockTransfersChanged, stockTransferRecordLabel, type StockTransferTarget } from "./StockTransferDialog";
+import { RecordMediaPasteArea } from "./RecordMediaPasteArea";
 import { useRecordMediaUpload } from "../utils/useRecordMediaUpload";
 import { bioRecordFromDraft, hasBioRecordDraftContent } from "../utils/bioRecordDraft";
 import {
@@ -80,7 +81,7 @@ type DailyViewProps = {
 };
 
 export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewProps = {}) {
-  const { state, setState, saveBioRecordChange, saveDailyLog, saveMaintenanceAction } = useStore();
+  const { state, activeSiteId, setState, saveBioRecordChange, saveDailyLog, saveMaintenanceAction } = useStore();
   const permission = usePermission("daily");
   const lossPermission = usePermission("lossRecords");
   const [q, setQ] = useState("");
@@ -113,22 +114,23 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     photos: [],
     videos: [],
   });
+  const [recordActionSaving, setRecordActionSaving] = useState(false);
+  const newRecordIdRef = useRef(uid());
   const {
     dropZoneProps: recordMediaDropZoneProps,
     isDragging: recordMediaDragging,
-    isUploading: recordMediaUploading,
+    isBusy: recordMediaUploading,
     uploadStatus: recordMediaUploadStatus,
     pasteFiles: pasteRecordMedia,
+    pasteFromClipboard: pasteRecordFromClipboard,
     uploadImages: uploadRecordPhotos,
     uploadVideos: uploadRecordVideos,
-  } = useRecordMediaUpload(setNewRecord, permission.canCreate);
+  } = useRecordMediaUpload(setNewRecord, permission.canCreate && bioOpen && !recordActionSaving, `daily-fish:${activeSiteId}:${bioItemId}:${bioOpen}:${newRecordIdRef.current}`);
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [editingRecordTime, setEditingRecordTime] = useState("");
   const [confirmTimeChangeOpen, setConfirmTimeChangeOpen] = useState(false);
   const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null);
-  const [recordActionSaving, setRecordActionSaving] = useState(false);
   const [downloadingMediaKey, setDownloadingMediaKey] = useState("");
-  const newRecordIdRef = useRef(uid());
   const photoRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLInputElement>(null);
 
@@ -156,8 +158,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     videos: [],
   });
   const [batchRecordSaving, setBatchRecordSaving] = useState(false);
-  const [batchMediaUploading, setBatchMediaUploading] = useState(false);
-  const [batchMediaUploadStatus, setBatchMediaUploadStatus] = useState("");
+  const batchRecordSession = useRef(uid());
+  const { isBusy: batchMediaUploading, uploadStatus: batchMediaUploadStatus, uploadImages: handleBatchPhotoUpload, uploadVideos: handleBatchVideoUpload,
+    pasteFromClipboard: pasteBatchFromClipboard, pasteFiles: pasteBatchMedia, dropZoneProps: batchMediaDropZoneProps, isDragging: batchMediaDragging,
+  } = useRecordMediaUpload(setBatchRecord, permission.canCreate && batchRecordOpen && !batchRecordSaving, `daily-batch:${activeSiteId}:${batchRecordOpen}:${batchRecordSession.current}:${batchRecordItemIds.join(",")}`);
   const batchPhotoRef = useRef<HTMLInputElement>(null);
   const batchVideoRef = useRef<HTMLInputElement>(null);
 
@@ -619,55 +623,12 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       return item && isPhysicallyInTank(item, shippedOutStockIds);
     });
     if (validIds.length === 0) return toast.error("请选择要维护记录的鱼");
+    batchRecordSession.current = uid();
     setBatchRecordItemIds(validIds);
     setBatchRecord({ date: nowDatetimeLocal(), text: "", photos: [], videos: [] });
     maintenanceTicketRef.current = null;
     setBioOpen(false);
     setBatchRecordOpen(true);
-  };
-
-  const handleBatchPhotoUpload = async (files: FileList | null) => {
-    if (!files) return;
-    setBatchMediaUploading(true);
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) { toast.error("请选择图片文件"); continue; }
-      try {
-        toast.info("照片原图上传中…");
-        const url = await uploadOriginalMedia(file, {
-          onProgress: ({ phase, percent }) => setBatchMediaUploadStatus(
-            phase === "processing" ? "图片保存中…" : `图片上传 ${percent}%`
-          ),
-        });
-        setBatchRecord((prev) => ({ ...prev, photos: [...prev.photos, url] }));
-        toast.success("照片已上传");
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "照片上传失败，请重试");
-      }
-    }
-    setBatchMediaUploading(false);
-    setBatchMediaUploadStatus("");
-  };
-
-  const handleBatchVideoUpload = async (files: FileList | null) => {
-    if (!files) return;
-    setBatchMediaUploading(true);
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith("video/")) { toast.error("请选择视频文件"); continue; }
-      try {
-        toast.info("视频原文件上传中…");
-        const url = await uploadOriginalMedia(file, {
-          onProgress: ({ phase, percent }) => setBatchMediaUploadStatus(
-            phase === "processing" ? "视频处理中…" : `视频上传 ${percent}%`
-          ),
-        });
-        setBatchRecord((prev) => ({ ...prev, videos: [...prev.videos, url] }));
-        toast.success("视频已上传");
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "视频上传失败，请重试");
-      }
-    }
-    setBatchMediaUploading(false);
-    setBatchMediaUploadStatus("");
   };
 
   const submitBatchRecord = async () => {
@@ -2101,7 +2062,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                       variant="outline"
                       size="sm"
                       className="flex-1"
-                      disabled={recordMediaUploading}
+                      disabled={recordMediaUploading || recordActionSaving}
                       title="也可直接粘贴剪贴板中的图片"
                       onClick={() => photoRef.current?.click()}
                     >
@@ -2125,7 +2086,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                      variant="outline"
 	                      size="sm"
 	                      className="flex-1"
-	                      disabled={recordMediaUploading}
+	                      disabled={recordMediaUploading || recordActionSaving}
 	                      title="也可直接粘贴剪贴板中的视频"
 	                      onClick={() => videoRef.current?.click()}
 	                    >
@@ -2135,6 +2096,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                  {recordMediaUploading && <p className="text-xs text-muted-foreground">{recordMediaUploadStatus || "媒体上传中…"}</p>}
 	                </div>
               </div>
+              <RecordMediaPasteArea onPaste={pasteRecordMedia} onPasteUpload={pasteRecordFromClipboard} dropZoneProps={recordMediaDropZoneProps} disabled={recordActionSaving} busy={recordMediaUploading} status={recordMediaUploadStatus} dragging={recordMediaDragging} />
               {newRecord.photos.length > 0 && (
                 <div className="flex flex-wrap gap-2">
                   {newRecord.photos.map((src, i) => (
@@ -2289,8 +2251,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       </AlertDialog>
 
 	      {/* ── 批量观察/治疗 Dialog ── */}
-	      <Dialog open={batchRecordOpen} onOpenChange={setBatchRecordOpen}>
-	        <DialogContent aria-describedby={undefined} className="max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+	      <Dialog open={batchRecordOpen} onOpenChange={value => { if (!value && (batchRecordSaving || batchMediaUploading)) return toast.info("请等待当前上传或保存完成"); setBatchRecordOpen(value); }}>
+	        <DialogContent aria-describedby={undefined} className="max-w-2xl max-h-[90vh] flex flex-col overflow-hidden" {...batchMediaDropZoneProps} onPaste={pasteBatchMedia}>
 	          <DialogHeader>
 	            <DialogTitle>批量维护</DialogTitle>
 	          </DialogHeader>
@@ -2332,7 +2294,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                    className="hidden"
 	                    onChange={(e) => { void handleBatchPhotoUpload(e.target.files); e.target.value = ""; }}
 	                  />
-	                  <Button type="button" variant="outline" size="sm" disabled={batchMediaUploading} onClick={() => batchPhotoRef.current?.click()}>
+	                  <Button type="button" variant="outline" size="sm" disabled={batchMediaUploading || batchRecordSaving} onClick={() => batchPhotoRef.current?.click()}>
 	                    <Camera className="size-4" /> 上传照片
 	                  </Button>
 		                  <input
@@ -2343,14 +2305,15 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 		                    className="hidden"
 	                    onChange={(e) => { void handleBatchVideoUpload(e.target.files); e.target.value = ""; }}
 	                  />
-	                  <Button type="button" variant="outline" size="sm" disabled={batchMediaUploading} onClick={() => batchVideoRef.current?.click()}>
+	                  <Button type="button" variant="outline" size="sm" disabled={batchMediaUploading || batchRecordSaving} onClick={() => batchVideoRef.current?.click()}>
 	                    <Video className="size-4" /> 上传视频
 	                  </Button>
 	                </div>
 	                {batchMediaUploading && <p className="text-xs text-muted-foreground">{batchMediaUploadStatus || "媒体上传中…"}</p>}
 		              </div>
 	            </div>
-	            {batchRecord.photos.length > 0 && (
+	            <RecordMediaPasteArea onPaste={pasteBatchMedia} onPasteUpload={pasteBatchFromClipboard} dropZoneProps={batchMediaDropZoneProps} disabled={batchRecordSaving || !permission.canCreate} busy={batchMediaUploading} status={batchMediaUploadStatus} dragging={batchMediaDragging} />
+            {batchRecord.photos.length > 0 && (
 	              <div className="flex flex-wrap gap-2">
 	                {batchRecord.photos.map((src, i) => (
 	                  <div key={i} className="relative size-14 rounded border overflow-hidden">
