@@ -17,8 +17,8 @@ import { Badge } from "./ui/badge";
 
 const currency = (amount: number) => `¥${Number(amount || 0).toFixed(2)}`;
 const initialTime = () => new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 16);
-export type PaymentProofOpenRequest = { key: number; purpose: "order" | "shipping_fee" };
-type Draft = { purpose: "order" | "shipping_fee"; claimId: string; expectedVersion?: number; amount: string; time: string; paymentMethodId: string; externalTransactionNo: string; notes: string; attachments: NewCustomerEvidenceAttachment[] };
+export type PaymentProofOpenRequest = { key: number; purpose: "order" | "shipping_fee"; paymentId?: string };
+type Draft = { purpose: "order" | "shipping_fee"; matchingPaymentId?: string; claimId: string; expectedVersion?: number; amount: string; time: string; paymentMethodId: string; externalTransactionNo: string; notes: string; attachments: NewCustomerEvidenceAttachment[] };
 const blankDraft = (): Draft => ({ purpose: "order", claimId: "", amount: "", time: initialTime(), paymentMethodId: "", externalTransactionNo: "", notes: "", attachments: [] });
 
 export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false, allowSubmit = true, openRequest, presentation = "default", selectedClaimId, onDetailChange }: {
@@ -123,11 +123,17 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
     if (formOpen) {
       formRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
       fieldRefs.current.amount?.focus({ preventScroll: true });
-      if (draft.purpose !== openRequest.purpose) setError("请先提交或取消当前付款凭证，再登记另一笔收款。");
+      if (draft.purpose !== openRequest.purpose || (draft.matchingPaymentId || "") !== (openRequest.paymentId || "")) setError("请先提交或取消当前付款凭证，再登记另一笔收款。");
       return;
     }
+    const receipt = openRequest.paymentId ? detail.receiptCandidates?.find(payment => payment.id === openRequest.paymentId) : null;
+    if (openRequest.paymentId && !receipt) { setError("原收款已变化或已关联凭证，请刷新后核对。"); return; }
     const summary = order ? getShippingSettlementSummary(order, state.shipments) : detail.shippingSettlement;
-    setDraft({ ...blankDraft(), purpose: openRequest.purpose, amount: openRequest.purpose === "shipping_fee" && summary?.toCollect > 0 ? String(summary.toCollect) : "", paymentMethodId: cashierOrder ? "" : detail.paymentMethods[0]?.id || "" });
+    setDraft(receipt ? {
+      ...blankDraft(), matchingPaymentId: receipt.id, purpose: receipt.type === "shipping_fee" ? "shipping_fee" : "order",
+      amount: String(receipt.amount), time: String(receipt.time || ""),
+      paymentMethodId: `existing-payment:${receipt.id}`, externalTransactionNo: receipt.externalTransactionNo || "",
+    } : { ...blankDraft(), purpose: openRequest.purpose, amount: openRequest.purpose === "shipping_fee" && summary?.toCollect > 0 ? String(summary.toCollect) : "", paymentMethodId: cashierOrder ? "" : detail.paymentMethods[0]?.id || "" });
     setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null);
   }, [openRequest?.key, detail, loading, busy, uploading, reviewOnly, canSubmit]);
 
@@ -143,21 +149,24 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
 
   let draftAllocation: { purpose: string; shippingAmount: number; goodsAmount: number } | null = null;
   let allocationError = "";
-  const draftMethod = detail?.paymentMethods.find(method => method.id === draft.paymentMethodId);
+  const selectedReceipt = draft.matchingPaymentId ? detail?.receiptCandidates?.find(payment => payment.id === draft.matchingPaymentId) : null;
+  const paymentMethods = selectedReceipt ? [{ id: `existing-payment:${selectedReceipt.id}`, name: selectedReceipt.paymentMethodName || selectedReceipt.channel || "原收款", channel: selectedReceipt.channel, account: selectedReceipt.account }, ...(detail?.paymentMethods || [])] : detail?.paymentMethods || [];
+  const draftMethod = paymentMethods.find(method => method.id === draft.paymentMethodId);
   const receiptCandidates = (detail?.receiptCandidates || []).filter(payment => Math.abs(Number(payment.amount) - Number(draft.amount)) < 0.005 && payment.channel === draftMethod?.channel && payment.account === draftMethod?.account);
-  const matchingReceipt = receiptCandidates.length === 1 ? receiptCandidates[0] : null;
+  const matchingReceipt = selectedReceipt || (receiptCandidates.length === 1 ? receiptCandidates[0] : null);
+  if (draft.matchingPaymentId && !selectedReceipt && !loading) allocationError = "原收款已变化或已关联凭证，请刷新后核对。";
   if (newShippingFlow && order && Number(draft.amount) > 0) {
-    try { draftAllocation = paymentProofDraftAllocation(order, state.shipments, Number(draft.amount), draft.purpose, draft.claimId, matchingReceipt); }
+    try { draftAllocation = selectedReceipt ? { purpose: draft.purpose, shippingAmount: Number(selectedReceipt.shippingAmount || 0), goodsAmount: Number(selectedReceipt.amount) - Number(selectedReceipt.shippingAmount || 0) } : paymentProofDraftAllocation(order, state.shipments, Number(draft.amount), draft.purpose, draft.claimId, matchingReceipt); }
     catch (cause) { allocationError = cause instanceof Error ? cause.message : "请核对付款金额与待收金额。"; }
   }
 
   const submit = () => {
     if (busy || uploading || lock.current || !canSubmit) return;
-    const issues = validatePaymentProofDraft(draft, detail?.paymentMethods.map(method => method.id) || [], allocationError);
+    const issues = validatePaymentProofDraft(draft, paymentMethods.map(method => method.id), allocationError);
     setError(""); setFieldIssues(issues);
     if (issues.length) { focusField(issues[0].field); return; }
     const amount = Number(draft.amount);
-    void write("submit", { orderId, ...(draft.claimId ? { claimId: draft.claimId, expectedVersion: draft.expectedVersion } : {}), amount, ...(newShippingFlow ? { purpose: draft.purpose, shippingAmount: draftAllocation?.shippingAmount ?? 0 } : {}), time: draft.time, paymentMethodId: draft.paymentMethodId, externalTransactionNo: draft.externalTransactionNo, notes: draft.notes, evidenceIds: draft.attachments.map(attachment => attachment.id) });
+    void write("submit", { orderId, ...(draft.matchingPaymentId ? { matchingPaymentId: draft.matchingPaymentId } : {}), ...(draft.claimId ? { claimId: draft.claimId, expectedVersion: draft.expectedVersion } : {}), amount, ...(newShippingFlow ? { purpose: draft.purpose, shippingAmount: draftAllocation?.shippingAmount ?? 0 } : {}), time: draft.time, paymentMethodId: draft.paymentMethodId, externalTransactionNo: draft.externalTransactionNo, notes: draft.notes, evidenceIds: draft.attachments.map(attachment => attachment.id) });
   };
   const focusField = (field: PaymentProofDraftField) => {
     const element = fieldRefs.current[field];
@@ -198,12 +207,12 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
           <NewCustomerEvidenceGallery payment orderId={orderId} attachments={claim.evidenceAttachments || []} />
           {claim.status === "rejected" && <p className="break-words text-sm text-destructive">驳回原因：{claim.rejectionReason || "请联系财务核对"}</p>}
           {claim.reviewedBy && <p className="text-xs text-muted-foreground">核验人：{claim.reviewedBy} · {String(claim.reviewedAt || "").replace("T", " ")}</p>}
-          {claim.status === "rejected" && canSubmit && <Button type="button" variant="outline" className="min-h-11" disabled={busy || uploading} onClick={() => { setDraft({ purpose: claim.purpose || "order", claimId: claim.id, expectedVersion: claim.version, amount: String(claim.amount), time: claim.time.slice(0, 16), paymentMethodId: claim.paymentMethodId, externalTransactionNo: claim.externalTransactionNo || "", notes: claim.notes || "", attachments: [] }); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null); }}>补充正确凭证并重提</Button>}
+          {claim.status === "rejected" && canSubmit && <Button type="button" variant="outline" className="min-h-11" disabled={busy || uploading} onClick={() => { setDraft({ purpose: claim.purpose || "order", matchingPaymentId: claim.matchingPaymentId, claimId: claim.id, expectedVersion: claim.version, amount: String(claim.amount), time: claim.time.slice(0, 16), paymentMethodId: claim.matchingPaymentId ? `existing-payment:${claim.matchingPaymentId}` : claim.paymentMethodId, externalTransactionNo: claim.externalTransactionNo || "", notes: claim.notes || "", attachments: [] }); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null); }}>补充正确凭证并重提</Button>}
           {claim.status === "pending" && detail.canReview && financePermission.canUpdate && <div className="space-y-3 border-t pt-3">
             {choice.mode === "new" && <p className="rounded-md bg-muted/40 p-3 text-sm leading-6"><strong className="block font-medium">核验通过后自动生成收款流水</strong><span className="text-muted-foreground">本笔尚无对应流水，核验后确认到账 {currency(claim.amount)}。</span></p>}
             {choice.mode === "existing" && <div className="rounded-md bg-muted/40 p-3 text-sm leading-6"><p className="font-medium">已匹配现有收款，核验后不会重复入账</p><p className="break-words text-xs text-muted-foreground">{String(eligible[0].time).replace("T", " ")} · {currency(eligible[0].amount)} · {eligible[0].externalTransactionNo || eligible[0].id} · {eligible[0].verificationStatus === "pending" ? "待核验" : "已核验"}</p></div>}
             {choice.mode === "unavailable" && <p role="alert" className="text-sm text-destructive">原收款流水已变化，请刷新凭证后重新核对。</p>}
-            {choice.mode === "choose" && <label className="grid gap-1.5 text-sm"><span>找到多笔同金额流水，请选择对应的一笔</span><select aria-label={`核验流水 ${claim.id}`} value={choice.value} disabled={busy || uploading} className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm" onChange={event => setReviewChoice(current => ({ ...current, [claim.id]: event.target.value }))}><option value="">请选择对应流水</option>{eligible.map(payment => <option key={payment.id} value={payment.id}>{payment.time} · {currency(payment.amount)} · {payment.externalTransactionNo || payment.id} · {payment.verificationStatus === "pending" ? "待核验" : "已核验"}</option>)}</select><span className="text-xs text-muted-foreground">关联原流水，避免同一笔到账重复计收。</span></label>}
+            {choice.mode === "choose" && <label className="grid gap-1.5 text-sm"><span>找到多笔同金额流水，请选择对应的一笔</span><select aria-label={`核验流水 ${claim.id}`} value={choice.value} disabled={busy || uploading || Boolean(draft.matchingPaymentId)} className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm" onChange={event => setReviewChoice(current => ({ ...current, [claim.id]: event.target.value }))}><option value="">请选择对应流水</option>{eligible.map(payment => <option key={payment.id} value={payment.id}>{payment.time} · {currency(payment.amount)} · {payment.externalTransactionNo || payment.id} · {payment.verificationStatus === "pending" ? "待核验" : "已核验"}</option>)}</select><span className="text-xs text-muted-foreground">关联原流水，避免同一笔到账重复计收。</span></label>}
             <label className="grid gap-1.5 text-sm"><span>核验说明／驳回原因</span><Textarea aria-label={`核验说明 ${claim.id}`} rows={2} disabled={busy} value={reasons[claim.id] || ""} onChange={event => setReasons(current => ({ ...current, [claim.id]: event.target.value }))} placeholder="驳回时必填；通过前请核对图片与真实到账" /></label>
             <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={busy || uploading} onClick={() => review(claim, "reject")}><X className="size-4" />驳回凭证</Button><Button type="button" className="min-h-11" disabled={busy || uploading || choice.mode === "unavailable" || (choice.mode === "choose" && !choice.value)} onClick={() => review(claim, "approve")}><FileCheck2 className="size-4" />核验通过</Button></div>
           </div>}
@@ -211,13 +220,14 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
       })}</div>
       {presentation !== "cashier" && canSubmit && !formOpen && <Button type="button" variant="outline" className="min-h-11 w-full sm:w-auto" onClick={() => { setDraft(current => current.claimId ? { ...blankDraft(), paymentMethodId: cashierOrder ? "" : detail.paymentMethods[0]?.id || "" } : { ...current, paymentMethodId: current.paymentMethodId || (cashierOrder ? "" : detail.paymentMethods[0]?.id || "") }); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null); }}><Plus className="size-4" />上传本次付款凭证</Button>}
       {formOpen && canSubmit && <div ref={formRef} className="space-y-4 rounded-md border bg-muted/15 p-3">
-        <h4 className="text-sm font-semibold">{draft.claimId ? "补充凭证并重新提交" : draft.purpose === "shipping_fee" ? "登记运费收款" : "登记本次付款"}</h4>
+        <h4 className="text-sm font-semibold">{draft.matchingPaymentId ? "补传已登记收款的付款凭证" : draft.claimId ? "补充凭证并重新提交" : draft.purpose === "shipping_fee" ? "登记运费收款" : "登记本次付款"}</h4>
+        {draft.matchingPaymentId && <p className="text-sm leading-6 text-muted-foreground">正在给原收款补充图片，不新增收款、不修改原金额和账户；提交后由财务核验。</p>}
         {newShippingFlow && draft.purpose === "shipping_fee" && <p className="text-sm text-muted-foreground">本笔为历史运费收款，保留原收款用途。</p>}
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-          <label className="grid min-w-0 gap-1.5 text-sm">本次付款金额（元，必填）<Input ref={element => { fieldRefs.current.amount = element; }} aria-label="本次付款金额" required aria-invalid={Boolean(fieldError("amount"))} aria-describedby={fieldError("amount") ? fieldErrorId("amount") : undefined} aria-errormessage={fieldError("amount") ? fieldErrorId("amount") : undefined} type="number" min="0.01" max="100000000" step="0.01" className="min-h-11" disabled={busy || uploading} value={draft.amount} onChange={event => changeDraft({ amount: event.target.value }, "amount")} />{fieldError("amount") && <span id={fieldErrorId("amount")} className="text-xs text-destructive">{fieldError("amount")}</span>}</label>
-          <label className="grid min-w-0 gap-1.5 text-sm">付款时间（必填）<Input ref={element => { fieldRefs.current.time = element; }} aria-label="付款时间" required aria-invalid={Boolean(fieldError("time"))} aria-describedby={fieldError("time") ? fieldErrorId("time") : undefined} aria-errormessage={fieldError("time") ? fieldErrorId("time") : undefined} type="datetime-local" className="min-h-11 min-w-0" disabled={busy || uploading} value={draft.time} onChange={event => changeDraft({ time: event.target.value }, "time")} />{fieldError("time") && <span id={fieldErrorId("time")} className="text-xs text-destructive">{fieldError("time")}</span>}</label>
-          <label className="grid min-w-0 gap-1.5 text-sm sm:col-span-2">付款方式与收款账户（必填）<select ref={element => { fieldRefs.current.paymentMethodId = element; }} aria-label="付款方式与收款账户" required aria-invalid={Boolean(fieldError("paymentMethodId"))} aria-describedby={fieldError("paymentMethodId") ? fieldErrorId("paymentMethodId") : undefined} aria-errormessage={fieldError("paymentMethodId") ? fieldErrorId("paymentMethodId") : undefined} disabled={busy || uploading} className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm" value={draft.paymentMethodId} onChange={event => changeDraft({ paymentMethodId: event.target.value }, "paymentMethodId")}><option value="">请选择付款方式</option>{detail.paymentMethods.map(method => <option key={method.id} value={method.id}>{method.name} · {method.account}</option>)}</select>{fieldError("paymentMethodId") && <span id={fieldErrorId("paymentMethodId")} className="text-xs text-destructive">{fieldError("paymentMethodId")}</span>}</label>
-          <label className="grid min-w-0 gap-1.5 text-sm sm:col-span-2">外部流水号（选填）<Input aria-label="付款流水号" disabled={busy || uploading} value={draft.externalTransactionNo} onChange={event => changeDraft({ externalTransactionNo: event.target.value })} /></label>
+          <label className="grid min-w-0 gap-1.5 text-sm">本次付款金额（元，必填）<Input amount ref={element => { fieldRefs.current.amount = element; }} aria-label="本次付款金额" required aria-invalid={Boolean(fieldError("amount"))} aria-describedby={fieldError("amount") ? fieldErrorId("amount") : undefined} aria-errormessage={fieldError("amount") ? fieldErrorId("amount") : undefined} type="number" min="0.01" max="100000000" step="0.01" className="min-h-11" disabled={busy || uploading || Boolean(draft.matchingPaymentId)} value={draft.amount} onChange={event => changeDraft({ amount: event.target.value }, "amount")} />{fieldError("amount") && <span id={fieldErrorId("amount")} className="text-xs text-destructive">{fieldError("amount")}</span>}</label>
+          <label className="grid min-w-0 gap-1.5 text-sm">{draft.matchingPaymentId ? "原收款时间" : "付款时间（必填）"}<Input ref={element => { fieldRefs.current.time = element; }} aria-label="付款时间" required aria-invalid={Boolean(fieldError("time"))} aria-describedby={fieldError("time") ? fieldErrorId("time") : undefined} aria-errormessage={fieldError("time") ? fieldErrorId("time") : undefined} type={draft.matchingPaymentId ? "text" : "datetime-local"} className="min-h-11 min-w-0" disabled={busy || uploading || Boolean(draft.matchingPaymentId)} value={draft.matchingPaymentId ? draft.time.replace("T", " ") || "原流水未记录" : draft.time} onChange={event => changeDraft({ time: event.target.value }, "time")} />{fieldError("time") && <span id={fieldErrorId("time")} className="text-xs text-destructive">{fieldError("time")}</span>}</label>
+          <label className="grid min-w-0 gap-1.5 text-sm sm:col-span-2">付款方式与收款账户（必填）<select ref={element => { fieldRefs.current.paymentMethodId = element; }} aria-label="付款方式与收款账户" required aria-invalid={Boolean(fieldError("paymentMethodId"))} aria-describedby={fieldError("paymentMethodId") ? fieldErrorId("paymentMethodId") : undefined} aria-errormessage={fieldError("paymentMethodId") ? fieldErrorId("paymentMethodId") : undefined} disabled={busy || uploading || Boolean(draft.matchingPaymentId)} className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm" value={draft.paymentMethodId} onChange={event => changeDraft({ paymentMethodId: event.target.value }, "paymentMethodId")}><option value="">请选择付款方式</option>{paymentMethods.map(method => <option key={method.id} value={method.id}>{method.name} · {method.account}</option>)}</select>{fieldError("paymentMethodId") && <span id={fieldErrorId("paymentMethodId")} className="text-xs text-destructive">{fieldError("paymentMethodId")}</span>}</label>
+          <label className="grid min-w-0 gap-1.5 text-sm sm:col-span-2">外部流水号（选填）<Input aria-label="付款流水号" disabled={busy || uploading || Boolean(draft.matchingPaymentId)} value={draft.externalTransactionNo} onChange={event => changeDraft({ externalTransactionNo: event.target.value })} /></label>
           <label className="grid min-w-0 gap-1.5 text-sm sm:col-span-2">备注（选填）<Textarea aria-label="付款备注" rows={2} disabled={busy || uploading} value={draft.notes} onChange={event => changeDraft({ notes: event.target.value })} /></label>
         </div>
         {newShippingFlow && <p className="text-xs leading-5 text-muted-foreground">{draft.purpose === "shipping_fee" ? "本笔全部登记为运费，不计商品提成。" : "订单收款先覆盖商品及包装，剩余部分计入运费。"} {draftAllocation && `本次：商品及包装 ${currency(draftAllocation.goodsAmount)}，运费 ${currency(draftAllocation.shippingAmount)}。`}</p>}
@@ -225,7 +235,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
         {allocationError && !fieldError("amount") && <p role="alert" className="text-sm text-destructive">{allocationError}</p>}
         {draft.claimId && <p className="text-xs text-muted-foreground">请重新上传正确的图片，原被驳回的凭证保留在审核记录中。</p>}
         <div ref={element => { fieldRefs.current.attachments = element; }} tabIndex={-1} role="group" aria-label="付款图片凭证（必填）" aria-invalid={Boolean(fieldError("attachments"))} aria-describedby={fieldError("attachments") ? fieldErrorId("attachments") : undefined} className="rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4">
-          <NewCustomerEvidenceUploader key={`${orderId}:${draft.claimId || "new"}`} payment orderId={orderId} attachments={draft.attachments} disabled={busy} onBusyChange={onBusyChange} onChange={attachments => changeDraft({ attachments }, "attachments")} />
+          <NewCustomerEvidenceUploader key={`${orderId}:${draft.claimId || draft.matchingPaymentId || "new"}`} payment orderId={orderId} attachments={draft.attachments} disabled={busy} onBusyChange={onBusyChange} onChange={attachments => changeDraft({ attachments }, "attachments")} />
           {fieldError("attachments") && <p id={fieldErrorId("attachments")} className="mt-2 text-sm text-destructive">{fieldError("attachments")}</p>}
         </div>
         <PaymentProofSubmissionFeedback issues={fieldIssues} error={error} onFocusField={focusField} />

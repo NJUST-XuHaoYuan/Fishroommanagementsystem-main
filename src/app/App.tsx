@@ -2243,7 +2243,7 @@ function AdminApp() {
         />
       );
       case "catalogManagement": return <CatalogManagementView />;
-      case "finance":    return <FinanceView />;
+      case "finance":    return <FinanceView onOpenOrder={requestOpenOrder} />;
       case "paymentMethods": return <PaymentMethodsView />;
       case "shippingCarriers": return <ShippingCarriersView />;
       case "waterQualitySettings": return <WaterQualitySettingsView />;

@@ -790,6 +790,7 @@ export function ProductsView() {
               <div className="grid gap-2">
                 <Label>销售默认价(¥)<span className="text-red-500 ml-0.5">*</span></Label>
                 <Input
+                  amount
                   type="number"
                   value={priceStr}
                   onChange={(e) => setPriceStr(e.target.value)}
@@ -802,6 +803,7 @@ export function ProductsView() {
               <div className="grid gap-2">
                 <Label>最低回厂价格(¥)</Label>
                 <Input
+                  amount
                   type="number"
                   min={0}
                   step={0.01}

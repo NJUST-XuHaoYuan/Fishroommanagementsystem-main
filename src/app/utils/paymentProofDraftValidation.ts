@@ -3,6 +3,7 @@ export type PaymentProofDraftIssue = { field: PaymentProofDraftField; message: s
 
 export function validatePaymentProofDraft(draft: {
   amount: string;
+  matchingPaymentId?: string;
   time: string;
   paymentMethodId: string;
   attachments: readonly unknown[];
@@ -15,7 +16,7 @@ export function validatePaymentProofDraft(draft: {
   } else if (allocationError) {
     issues.push({ field: "amount", message: allocationError });
   }
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(draft.time) || !Number.isFinite(Date.parse(draft.time))) {
+  if (!draft.matchingPaymentId && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(draft.time) || !Number.isFinite(Date.parse(draft.time)))) {
     issues.push({ field: "time", message: "请填写有效的付款时间。" });
   }
   if (!draft.paymentMethodId || !paymentMethodIds.includes(draft.paymentMethodId)) {

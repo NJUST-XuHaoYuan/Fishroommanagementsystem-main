@@ -1,3 +1,4 @@
+import { claimHasReceiptImages, receiptPaymentProofState } from "./order-completion-finance.mjs";
 import { createHash } from "node:crypto";
 import { usesOrderCashier, orderCashierPaymentMethods, resolveOrderCashierMethod } from "./order-cashier-rules.mjs";
 import { hasShippingSettlement, shippingSettlementSummary, allocateShippingProof, paymentShippingAmount, registeredOrderCashSummary } from "./shipping-settlement.mjs";
@@ -40,9 +41,9 @@ export function assertPaymentClaimsUnchanged(before, after) {
 }
 
 export function eligiblePaymentProofPayments(order) {
-  const claimed = new Set(paymentClaims(order).filter(claim => claim.status === "approved").map(claim => text(claim.paymentId)));
+  const claimed = new Set(paymentClaims(order).filter(claim => claim.status === "approved" && claimHasReceiptImages(claim) && list(order.payments).some(payment => payment.id === claim.paymentId && money(payment.amount) === money(claim.amount) && payment.channel === claim.channel && text(payment.account) === text(claim.account))).map(claim => text(claim.paymentId)));
   return list(order.payments).filter(payment => payment.type !== "refund" && !claimed.has(text(payment.id)))
-    .map(payment => Object.fromEntries(["id", "time", "type", "amount", "channel", "account", "verificationStatus", "recordSource", "externalTransactionNo", "statementId", "shippingAmount"].map(key => [key, payment[key]])));
+    .map(payment => Object.fromEntries(["id", "time", "type", "amount", "channel", "account", "paymentMethodId", "paymentMethodName", "notes", "verificationStatus", "recordSource", "externalTransactionNo", "statementId", "shippingAmount"].map(key => [key, payment[key]])));
 }
 
 export function linkablePaymentProofPayments(order) {
@@ -61,7 +62,7 @@ export function paymentProofDetail(state, order, account, amountDue, canReview) 
     paymentMethods: orderCashierPaymentMethods(state.systemSettings, order),
     eligiblePayments: canReview ? eligiblePaymentProofPayments(order) : [],
     receiptCandidates: canSubmitPaymentProof(state, order, account) ? eligiblePaymentProofPayments(order)
-      .map(payment => Object.fromEntries(["id", "type", "amount", "shippingAmount", "channel", "account"].map(key => [key, payment[key]]))) : [],
+      .map(payment => ({ ...Object.fromEntries(["id", "time", "type", "amount", "shippingAmount", "channel", "account", "paymentMethodId", "paymentMethodName", "externalTransactionNo", "notes"].map(key => [key, payment[key]])), receiptProofState: receiptPaymentProofState(order, list(order.payments).find(item => item.id === payment.id)) })) : [],
     linkableProofPayments: canReview ? linkablePaymentProofPayments(order) : [],
     summary: paymentProofSummary(order, amountDue), shippingSettlement: shippingSettlementSummary(order, state.shipments, amountDue), reviewToken: paymentProofReviewToken(order) };
 }
@@ -70,8 +71,12 @@ export function planPaymentProofSubmission(state, order, account, body, { amount
   if (!canSubmitPaymentProof(state, order, account)) fail("仅当前订单负责人或管理员可以提交本单付款凭证", "PAYMENT_PROOF_OWNER_REQUIRED", 403);
   const amount = Number(body.amount);
   if (!Number.isFinite(amount) || amount <= 0 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7 || amount > 100000000) fail("付款金额必须为正数，最多保留两位小数", "PAYMENT_PROOF_AMOUNT", 400);
-  const time = text(body.time);
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(time) || !Number.isFinite(Date.parse(time))) fail("请填写有效付款时间", "PAYMENT_PROOF_TIME", 400);
+  const requestedMatchId = text(body.matchingPaymentId);
+  const requestedMatches = requestedMatchId ? eligiblePaymentProofPayments(order).filter(payment => payment.id === requestedMatchId) : [];
+  if (requestedMatchId && (requestedMatches.length !== 1 || money(requestedMatches[0].amount) !== money(amount))) fail("待补凭证的原收款不存在、已关联凭证或金额已变化，请刷新核对", "PAYMENT_PROOF_PAYMENT_MISMATCH");
+  const requestedMatch = requestedMatches[0];
+  const time = requestedMatch ? text(requestedMatch.time) : text(body.time);
+  if (!requestedMatch && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(time) || !Number.isFinite(Date.parse(time)))) fail("请填写有效付款时间", "PAYMENT_PROOF_TIME", 400);
   const ids = normalizePaymentEvidenceIds(body.evidenceIds);
   if (!ids.length) fail("请至少上传一张付款凭证图片", "PAYMENT_PROOF_EVIDENCE_REQUIRED", 400);
   const evidence = resolveEvidenceForSubmission(state.paymentEvidenceAttachments, ids, order, account);
@@ -87,19 +92,23 @@ export function planPaymentProofSubmission(state, order, account, body, { amount
   const activePrints = new Set(list(state.paymentEvidenceAttachments).filter(record => activeIds.has(record.id)).map(record => record.sha256).filter(Boolean));
   if (evidence.some(record => activeIds.has(record.id) || activePrints.has(record.sha256))) fail("同一张付款凭证已提交，请勿重复登记", "PAYMENT_PROOF_DUPLICATE");
   const usesSettlement = hasShippingSettlement(order);
-  if (!usesSettlement) {
+  if (!usesSettlement && !requestedMatch) {
     if (body.purpose === "shipping_fee" || Number(body.shippingAmount || 0) !== 0) fail("历史订单请使用原收款流程", "PAYMENT_PROOF_LEGACY_PURPOSE", 400);
   }
-  const method = usesOrderCashier(order)
+  const method = requestedMatch ? {
+    paymentMethodId: requestedMatch.paymentMethodId || "", paymentMethodName: requestedMatch.paymentMethodName || requestedMatch.channel,
+    channel: requestedMatch.channel, account: text(requestedMatch.account),
+  } : usesOrderCashier(order)
     ? resolveOrderCashierMethod(state.systemSettings, order, { paymentMethodId: body.paymentMethodId })
     : resolvePaymentMethodSnapshot(state.systemSettings, { paymentMethodId: body.paymentMethodId, channel: order.paymentChannel }, {});
-  if (!usesOrderCashier(order) && (method.channel !== order.paymentChannel || method.account !== order.paymentAccount)) fail("付款方式或收款账户与订单不一致，请核对订单", "PAYMENT_PROOF_METHOD");
+  if (!requestedMatch && !usesOrderCashier(order) && (method.channel !== order.paymentChannel || method.account !== order.paymentAccount)) fail("付款方式或收款账户与订单不一致，请核对订单", "PAYMENT_PROOF_METHOD");
   const externalTransactionNo = text(body.externalTransactionNo).slice(0, 200);
   if (externalTransactionNo && list(state.orders).some(other => paymentClaims(other).some(claim => claim.status !== "rejected" && claim.id !== existing?.id &&
-    text(claim.externalTransactionNo) === externalTransactionNo && claim.channel === method.channel && claim.account === method.account))) fail("该支付流水号已在付款凭证中登记，请核对", "PAYMENT_PROOF_DUPLICATE");
+    text(claim.externalTransactionNo) === externalTransactionNo && (!requestedMatch || claim.paymentId !== requestedMatch.id) && claim.channel === method.channel && claim.account === method.account))) fail("该支付流水号已在付款凭证中登记，请核对", "PAYMENT_PROOF_DUPLICATE");
   const candidates = eligiblePaymentProofPayments(order).filter(payment => money(payment.amount) === money(amount) && payment.channel === method.channel && text(payment.account) === method.account);
-  const matchedPayment = candidates.length === 1 ? candidates[0] : null;
-  if (matchedPayment && otherClaims.some(claim => claim.matchingPaymentId === matchedPayment.id || claim.paymentId === matchedPayment.id)) fail("该收款已有凭证待核验，请勿重复提交", "PAYMENT_PROOF_DUPLICATE");
+  if (!requestedMatch && candidates.length > 1) fail("存在多笔相同金额的原收款，请选择本次补传凭证对应的流水", "PAYMENT_PROOF_PAYMENT_AMBIGUOUS");
+  const matchedPayment = requestedMatch || (candidates.length === 1 ? candidates[0] : null);
+  if (matchedPayment && otherClaims.some(claim => claimHasReceiptImages(claim) && (claim.status === "pending" || money(claim.amount) === money(matchedPayment.amount) && claim.channel === matchedPayment.channel && text(claim.account) === text(matchedPayment.account)) && (claim.matchingPaymentId === matchedPayment.id || claim.paymentId === matchedPayment.id))) fail("该收款已有凭证待核验，请勿重复提交", "PAYMENT_PROOF_DUPLICATE");
   const context = { ...order, payments: list(order.payments).filter(payment => payment.id !== matchedPayment?.id), paymentClaims: claims.filter(claim => claim.id !== existing?.id) };
   const registered = registeredOrderCashSummary(context);
   if (!matchedPayment && registered.netRecorded + amount - amountDue > 0.005) fail("本次申报与已登记收退款净额合计超过当前订单应收", "PAYMENT_PROOF_OVERPAID");
@@ -107,7 +116,7 @@ export function planPaymentProofSubmission(state, order, account, body, { amount
   if (usesSettlement) {
     if (body.purpose != null && !["order", "shipping_fee"].includes(body.purpose)) fail("请选择有效收款用途", "PAYMENT_PROOF_PURPOSE", 400);
     const summary = shippingSettlementSummary(context, state.shipments);
-    const split = matchedPayment && (matchedPayment.shippingAmount != null || matchedPayment.type === "shipping_fee")
+    const split = matchedPayment
       ? { purpose: matchedPayment.type === "shipping_fee" ? "shipping_fee" : "order", shippingAmount: paymentShippingAmount(matchedPayment), goodsAmount: money(amount - paymentShippingAmount(matchedPayment)) }
       : allocateShippingProof(context, state.shipments, amount, body.purpose || "order");
     if (body.shippingAmount != null && (!Number.isFinite(Number(body.shippingAmount)) || Math.abs(Number(body.shippingAmount) - split.shippingAmount) > 0.005)) fail("货款与运费分配已变化，请刷新后核对", "PAYMENT_PROOF_ALLOCATION_STALE");
@@ -115,7 +124,7 @@ export function planPaymentProofSubmission(state, order, account, body, { amount
     allocation = { ...split, shippingDueAtSubmission: Math.max(summary.shippingDue, matchedPayment ? split.shippingAmount : 0), ...(matchedPayment ? { matchingPaymentId: matchedPayment.id } : {}) };
   }
   const claim = { id: existing?.id || createId(), version: Number(existing?.version || 0) + 1, status: "pending", amount: money(amount), time,
-    ...(allocation || {}), ...(!usesSettlement && matchedPayment ? { matchingPaymentId: matchedPayment.id } : {}), ...method, externalTransactionNo, notes: text(body.notes).slice(0, 1000), evidenceAttachments: evidence.map(paymentEvidenceMetadata),
+    ...(allocation || {}), ...(requestedMatch ? { supplementOnly: true } : {}), ...(!usesSettlement && matchedPayment ? { matchingPaymentId: matchedPayment.id } : {}), ...method, externalTransactionNo, notes: text(body.notes).slice(0, 1000), evidenceAttachments: evidence.map(paymentEvidenceMetadata),
     submittedBy: account.username, submittedByPersonnelId: account.id, submittedAt: now,
     reviewedBy: "", reviewedAt: "", rejectionReason: "", paymentId: "",
     ...(existing ? { previousReviews: [...list(existing.previousReviews), Object.fromEntries(Object.entries(existing).filter(([key]) => key !== "previousReviews"))] } : {}) };
@@ -134,12 +143,13 @@ export function planPaymentProofReview(order, account, body, { now, createPaymen
   const reason = text(body.reason);
   if (body.decision === "reject" && (!reason || reason.length > 1000)) fail("驳回时请填写原因（最多1000字）", "PAYMENT_PROOF_REASON", 400);
   if (body.decision === "approve") {
+    if (!claimHasReceiptImages(claim)) fail("请先上传收款图片凭证，不能核验无图申报", "PAYMENT_PROOF_EVIDENCE_REQUIRED", 400);
     const eligible = eligiblePaymentProofPayments(order);
     const same = eligible.filter(payment => money(payment.amount) === claim.amount && payment.channel === claim.channel && text(payment.account) === claim.account);
     const selected = text(body.existingPaymentId) ? same.find(payment => payment.id === body.existingPaymentId) : null;
     if (claim.matchingPaymentId && text(body.existingPaymentId) !== claim.matchingPaymentId) fail("此凭证对应已有收款，请选择对应流水，不能重复新记收款", "PAYMENT_PROOF_EXISTING_PAYMENT_REQUIRED");
     const settlementClaim = hasShippingSettlement(order) && ["order", "shipping_fee"].includes(claim.purpose) && Number.isFinite(Number(claim.shippingAmount));
-    const allocationFields = settlementClaim ? { shippingAmount: claim.shippingAmount, ...(claim.purpose === "shipping_fee" ? { type: "shipping_fee" } : {}) } : {};
+    const allocationFields = settlementClaim && !claim.supplementOnly ? { shippingAmount: claim.shippingAmount, ...(claim.purpose === "shipping_fee" ? { type: "shipping_fee" } : {}) } : {};
     if (text(body.existingPaymentId) && !selected) fail("所选收款记录的金额、渠道或账户不一致，或已被其他凭证核验，请重新选择", "PAYMENT_PROOF_PAYMENT_MISMATCH");
     if (!selected && same.length) fail("订单已有同金额收款记录，请选择对应记录核验，避免重复入账", "PAYMENT_PROOF_EXISTING_PAYMENT_REQUIRED");
     if (selected) {

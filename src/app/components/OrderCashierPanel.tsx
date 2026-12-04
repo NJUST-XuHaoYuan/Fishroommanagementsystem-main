@@ -1,3 +1,4 @@
+import { receiptPaymentProofState } from "../../../server/order-completion-finance.mjs";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Wallet } from "lucide-react";
 import { useStore, type Order, type Shipment, type Store } from "../store";
@@ -47,6 +48,8 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
   const selected = entries.find(entry => entry.id === selectedId);
   const visibleEntries = entries.filter(entry => direction === "all" || entry.direction === direction);
   const canRecord = canUpdate && proofDetail?.canSubmit === true;
+  const proofOrder = { ...order, paymentClaims: proofDetail?.claims ?? order.paymentClaims };
+  const missingProofPayments = order.payments.filter(payment => receiptPaymentProofState(proofOrder, payment) === "missing");
   const requestPayment = () => setOpenRequest({ key: Date.now(), purpose: "order" });
 
   return <section aria-label="订单收银台" className="min-w-0 space-y-5">
@@ -59,6 +62,9 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
     <OrderCashierBalanceSummary order={order} shipments={shipments} amountDue={amountDue} netRecorded={totals.netRecorded}
       onRecordPayment={canUpdate ? requestPayment : undefined} canRecordPayment={canRecord}
       onRecordRefund={refundAvailable ? () => freight.toRefund > 0 ? setRefundChoiceOpen(true) : onRefund() : undefined} refundSaving={refundSaving} />
+
+    <MissingReceiptProofNotice payments={missingProofPayments} canUpload={canRecord}
+      onUpload={paymentId => setOpenRequest({ key: Date.now(), purpose: "order", paymentId })} />
 
     <dl className="grid grid-cols-1 gap-3 border-y py-4 sm:grid-cols-3 sm:gap-6">
       <div><dt className="text-xs text-muted-foreground">已登记收款</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{currency(totals.received)}</dd><p className="mt-1 text-xs text-muted-foreground">财务已确认 {currency(totals.confirmedReceived)}</p></div>
@@ -163,5 +169,20 @@ export function OrderCashierBalanceSummary({ order, shipments, amountDue, netRec
       </>}
       <p className="mt-1 text-xs leading-5 text-muted-foreground">余额按已登记收退款计算，包含待核验款项；财务核验进度见下方记录。</p>
     </div>
+  </section>;
+}
+
+/** Existing receipts need evidence without creating another cash entry. */
+export function MissingReceiptProofNotice({ payments, canUpload, onUpload }: {
+  payments: Order["payments"]; canUpload: boolean; onUpload: (paymentId: string) => void;
+}) {
+  if (!payments.length) return null;
+  return <section aria-label="待补传付款凭证" className="rounded-lg border border-amber-300 bg-amber-50/50 p-4">
+    <h4 className="text-sm font-semibold">还有 {payments.length} 笔收款缺少付款图片</h4>
+    <p className="mt-1 text-xs leading-5 text-muted-foreground">补传并经财务核验后才能完成订单。补图关联原收款，不会重复记账。</p>
+    <ul className="mt-2 divide-y">{payments.map(payment => <li key={payment.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+      <div className="min-w-0 text-sm"><strong className="tabular-nums">{currency(payment.amount)}</strong><span className="ml-2">{payment.paymentMethodName || payment.channel || "原收款"}</span><p className="mt-1 break-words text-xs text-muted-foreground">{timeLabel(payment.time)} · {payment.account || "原账户未记录"}{payment.externalTransactionNo ? ` · 流水 ${payment.externalTransactionNo}` : ""}</p></div>
+      {canUpload ? <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => onUpload(payment.id)}>补传付款凭证</Button> : <span className="text-xs text-muted-foreground">由订单负责人或管理员补传</span>}
+    </li>)}</ul>
   </section>;
 }

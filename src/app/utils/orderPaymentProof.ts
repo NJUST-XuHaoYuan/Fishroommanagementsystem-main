@@ -17,7 +17,7 @@ export type PaymentProofDetail = {
   paymentMethods: { id: string; name: string; channel: PaymentChannel; account: string }[];
   eligiblePayments: PaymentRecord[]; summary: PaymentProofSummary; reviewToken: string;
   linkableProofPayments?: PaymentRecord[];
-  receiptCandidates?: Pick<PaymentRecord, "id" | "type" | "amount" | "shippingAmount" | "channel" | "account">[];
+  receiptCandidates?: Pick<PaymentRecord, "id" | "type" | "amount" | "shippingAmount" | "channel" | "account" | "time" | "paymentMethodId" | "paymentMethodName" | "externalTransactionNo" | "notes">[];
   shippingSettlement?: import("./shippingSettlement").ShippingSettlementSummary;
 };
 

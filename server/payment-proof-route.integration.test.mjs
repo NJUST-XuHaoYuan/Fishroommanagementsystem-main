@@ -103,7 +103,7 @@ for (const refundStatus of ["pending", "verified"]) {
       const order = state.orders[0];
       order.orderFormSchemaVersion = 4; order.source = "线下";
       order.payments = [
-        { id: "original-receipt", type: "balance", amount: 1000, verificationStatus: "verified", channel: "wechat", account: "合成微信收款账户", paymentProofClaimId: "original-claim" },
+        { id: "original-receipt", type: "balance", amount: 1000, verificationStatus: "verified", channel: "wechat", account: "合成微信收款账户", paymentProofClaimId: "original-claim", proof: ["/uploads/legacy-receipt.png"] },
         { id: "actual-refund", type: "refund", amount: 100, verificationStatus: refundStatus, channel: "wechat", account: "合成微信收款账户" },
       ];
       order.paymentClaims = [{ id: "original-claim", status: "approved", amount: 1000, paymentId: "original-receipt" }];
@@ -278,7 +278,7 @@ test("new verified receipts cannot overlap already recorded money; fully paid le
   ok(await s.submit(100)); const claim = pendingClaim(await s.readPersistedState());
   // A receipt imported/recorded after submission must still be checked at review.
   ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: {
-    id: "already-received", type: "balance", amount: 50, time: "2026-11-18T11:00:00+08:00", paymentMethodId: "pm-wechat",
+    id: "already-received", proof: [`data:image/png;base64,${evidencePng().toString("base64")}`], type: "balance", amount: 50, time: "2026-11-18T11:00:00+08:00", paymentMethodId: "pm-wechat",
   } }, "finance-reviewer"));
   const before = await s.readPersistedState();
   const overlap = await s.review(claim); denied(overlap); assert.match(overlap.body.error, /超过|重叠|已有|应收/);

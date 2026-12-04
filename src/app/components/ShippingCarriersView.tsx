@@ -122,6 +122,7 @@ export function ShippingCarriersView() {
               <div className="mt-3 flex max-w-xs items-center gap-2">
                 <span className="text-sm text-muted-foreground">¥</span>
                 <Input
+                  amount
                   type="number"
                   min={0}
                   step={0.01}

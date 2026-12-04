@@ -2005,7 +2005,7 @@ function OrderRefundDialog({
             <Label htmlFor="order-refund-amount">退款金额（元）<span className="ml-0.5 text-red-500">*</span></Label>
             <Input
               id="order-refund-amount"
-              type="number"
+              type="number" amount
               min={0}
               max={refundableAmount}
               step={0.01}
@@ -2180,7 +2180,7 @@ export function ShipmentActualShippingFeeFields({
         <Input
           id="shipment-actual-shipping-fee"
           className="min-h-11 min-w-0"
-          type="number" inputMode="decimal" min={allowZero ? 0 : 0.01} max={MAX_ACTUAL_SHIPPING_FEE} step={0.01}
+          type="number" amount inputMode="decimal" min={allowZero ? 0 : 0.01} max={MAX_ACTUAL_SHIPPING_FEE} step={0.01}
           value={value === 0 && !pending && allowZero ? "0" : value || ""}
           placeholder="费用确定后填写"
           disabled={disabled}
@@ -2765,7 +2765,7 @@ function ReportDamageDialog({
                         <div className="grid gap-1">
                           <div className="text-right text-xs text-muted-foreground">本次退款</div>
                           <Input
-                            type="number"
+                            type="number" amount
                             min={0}
                             max={item.price}
                             step={0.01}
@@ -4752,8 +4752,8 @@ function OrderDetailDialog({
         : order && orderShippingFeeMode(order) === "collect" ? "自提或到付无需补录实际运费。" : undefined,
     },
     {
-      id: "finance", label: "收退款已核验并结清", complete: completionFinancial.canComplete, target: "cashier",
-      detail: completionFinancial.canComplete ? "财务已核验净收款与最终应收一致。" : completionFinancial.reasons.map((reason) => reason.message).join("；"),
+      id: "finance", label: "收款凭证齐全、收退款已核验并结清", complete: completionFinancial.canComplete, target: "cashier",
+      detail: completionFinancial.canComplete ? "付款凭证齐全，财务已核验净收款与最终应收一致。" : completionFinancial.reasons.map((reason) => reason.message).join("；"),
     },
   ];
   const canShip = !!order && shippableUnshippedItems.length > 0
@@ -5051,7 +5051,7 @@ function OrderDetailDialog({
                   {!isPickupOrderSource(editForm.source) && editForm.shippingFeeMode !== "collect" && !displayDeferred && (
                     <div className="grid gap-1.5">
                       <Label className="text-xs">预计运费（¥）</Label>
-                      <Input disabled={!!(order.shippingSettlementTiming || order.shippingSettlementVersion === 1) && shippingModeLocked} type="number" min={0} step={0.01} value={editForm.shippingFee || ""} placeholder="0" className="h-8 text-sm"
+                      <Input disabled={!!(order.shippingSettlementTiming || order.shippingSettlementVersion === 1) && shippingModeLocked} type="number" amount min={0} step={0.01} value={editForm.shippingFee || ""} placeholder="0" className="h-8 text-sm"
                         onChange={(e) => setEditForm((f) => f ? { ...f, shippingFee: Number(e.target.value) } : f)} />
                       <p className="text-xs text-muted-foreground">这里只填写预估金额。实际运费在出库后独立补录；不影响签收，完成订单前需补齐。</p>
                     </div>
@@ -5063,7 +5063,7 @@ function OrderDetailDialog({
                   </div>
                   <div className="grid gap-1.5">
                     <Label className="text-xs">折扣/优惠（¥）</Label>
-                    <Input type="number" min={0} step={0.01} value={editForm.discount || ""} placeholder="0"
+                    <Input type="number" amount min={0} step={0.01} value={editForm.discount || ""} placeholder="0"
                       className={`h-8 text-sm${displayAmountDue < 0 ? " border-red-500 focus-visible:ring-red-500" : ""}`}
                       onChange={(e) => setEditForm((f) => f ? { ...f, discount: Number(e.target.value) } : f)} />
                     {displayAmountDue < 0 && <p className="text-xs text-red-500">折扣导致订单应收为负 ¥{Math.abs(displayAmountDue).toFixed(2)}</p>}
@@ -5403,7 +5403,7 @@ function OrderDetailDialog({
                               <td className="px-4 py-2 text-sm text-muted-foreground">{s?.tankTransfer?.status === "in_transit" ? "移缸在途" : s?.tankTransfer?.status === "dispatched"
                                 ? `在途直接出库 · ${s.tankTransfer.dispatchSiteName || s.tankTransfer.dispatchSiteId || "—"}` : s ? subTankName(s.subTankId) : "—"}</td>
                               <td className="px-4 py-2 text-sm text-right">
-                                <Input type="number" min={0} value={item.price}
+                                <Input type="number" amount min={0} value={item.price}
                                   onChange={(e) => setEditItemPrice(item.stockItemId, Number(e.target.value))}
                                   disabled={isLost}
                                   className="h-7 w-24 text-sm text-right ml-auto" />
@@ -5568,7 +5568,7 @@ function OrderDetailDialog({
                               <td className="px-4 py-2 text-sm text-muted-foreground">{s?.tankTransfer?.status === "in_transit" ? "移缸在途" : s?.tankTransfer?.status === "dispatched"
                                 ? `在途直接出库 · ${s.tankTransfer.dispatchSiteName || s.tankTransfer.dispatchSiteId || "—"}` : s ? subTankName(s.subTankId) : "—"}</td>
                               <td className="px-4 py-2 text-sm text-right">
-                                <Input type="number" min={0} value={item.price}
+                                <Input type="number" amount min={0} value={item.price}
                                   onChange={(e) => setEditItemPrice(item.stockItemId, Number(e.target.value))}
                                   disabled={isLost}
                                   className="h-7 w-24 text-sm text-right ml-auto" />
@@ -6867,7 +6867,7 @@ function NewOrderDialog({
                             <div className="grid gap-1">
                               <Label className="text-xs">售价（¥）</Label>
                               <Input
-                                type="number"
+                                type="number" amount
                                 min={0}
                                 value={draftItem.price}
                                 onChange={(e) => setItemPrice(stockItemId, Number(e.target.value))}
@@ -6919,7 +6919,7 @@ function NewOrderDialog({
                             <td className="px-4 py-2.5 text-sm text-muted-foreground">{subTankName(stockItem.subTankId)}</td>
                             <td className="px-4 py-2.5">
                               <Input
-                                type="number" min={0}
+                                type="number" amount min={0}
                                 value={draftItem.price}
                                 onChange={(e) => setItemPrice(stockItemId, Number(e.target.value))}
                                 className="h-7 w-28 text-sm"
@@ -6961,7 +6961,7 @@ function NewOrderDialog({
                   <aside aria-label="商品金额" className="min-w-0 space-y-4 border-t pt-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
                     <h3 className="text-base font-semibold">商品金额</h3>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">商品小计</span><span>¥{itemsTotal.toFixed(2)}</span></div>
-                    <div className="grid gap-1.5"><Label htmlFor="new-order-discount">折扣 / 优惠（¥）</Label><Input id="new-order-discount" type="number" min={0} step={0.01} aria-label="折扣优惠" value={discount || ""} onChange={event => setDiscount(Number(event.target.value))} placeholder="0" /></div>
+                    <div className="grid gap-1.5"><Label htmlFor="new-order-discount">折扣 / 优惠（¥）</Label><Input id="new-order-discount" type="number" amount min={0} step={0.01} aria-label="折扣优惠" value={discount || ""} onChange={event => setDiscount(Number(event.target.value))} placeholder="0" /></div>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{minimumReturnTotal.toFixed(2)}</span></div>
                     {belowMinimumReturn && <p className="text-xs text-red-700">商品折后金额必须高于最低回厂价合计。</p>}
                     <div className="flex justify-between border-t pt-3 font-semibold"><span>商品成交金额</span><span className="tabular-nums">¥{goodsNetTotal.toFixed(2)}</span></div>
@@ -6997,7 +6997,7 @@ function NewOrderDialog({
                       </div>
                       <p className="text-xs leading-5 text-muted-foreground">{shippingFeeMode === "prepaid" ? "约定向客户收取运费的时间；实际到账在收银台登记。" : shippingFeeMode === "free" ? "由店里承担运费，不计入客户应收。" : "客户直接向物流公司支付运费，店里不代收。"}</p>
                       {shippingFeeMode === "prepaid" && <ShippingSettlementChoice value={shippingSettlementTiming} onChange={setShippingSettlementTiming} />}
-                      {shippingFeeMode !== "collect" && !shippingDeferred && <div className="grid max-w-xs gap-1.5"><Label htmlFor="new-order-shipping-fee">预计运费（¥）</Label><Input id="new-order-shipping-fee" type="number" min={0} step={0.01} aria-label="预计运费" value={shippingFee || ""} onChange={event => setShippingFee(Number(event.target.value))} placeholder="0" /><p className="text-xs leading-5 text-muted-foreground">{shippingFeeMode === "prepaid" ? "计入订单应收，实际运费确定后多退少补。" : "店里承担的预估费用，可在实际发货后补录。"}</p></div>}
+                      {shippingFeeMode !== "collect" && !shippingDeferred && <div className="grid max-w-xs gap-1.5"><Label htmlFor="new-order-shipping-fee">预计运费（¥）</Label><Input id="new-order-shipping-fee" type="number" amount min={0} step={0.01} aria-label="预计运费" value={shippingFee || ""} onChange={event => setShippingFee(Number(event.target.value))} placeholder="0" /><p className="text-xs leading-5 text-muted-foreground">{shippingFeeMode === "prepaid" ? "计入订单应收，实际运费确定后多退少补。" : "店里承担的预估费用，可在实际发货后补录。"}</p></div>}
                     </section>}
                     <p className="border-t pt-4 text-sm leading-6 text-muted-foreground">创建后可在订单页面进入“收银台”登记收付款，进入“物流运输”处理出库、发货与签收。</p>
                   </div>
@@ -7079,24 +7079,19 @@ function PaymentClaimDialog({
   loading,
   onOpenChange,
   onRefresh,
+  onOpenOrder,
 }: {
   open: boolean;
   data: OwnerPaymentClaimData;
   loading: boolean;
   onOpenChange: (open: boolean) => void;
   onRefresh: () => Promise<void>;
+  onOpenOrder: (orderId: string) => void;
 }) {
   const { state, setState } = useStore();
   const permission = usePermission("orders");
   const canClaimOrder = (orderId: string) => permission.canUpdate && canManageOrderBusiness(state.user, state.personnel ?? [], state.orders.find(order => order.id === orderId));
   const [savingKey, setSavingKey] = useState("");
-  const [cashAmounts, setCashAmounts] = useState<Record<string, number>>({});
-
-  useEffect(() => {
-    if (!open) return;
-    setCashAmounts(Object.fromEntries(data.cashOrders.map((order) => [order.orderId, order.outstanding])));
-  }, [data.cashOrders, open]);
-
   const claimStatement = async (statement: OwnerPaymentCandidate, orderId: string) => {
     if (savingKey || !canClaimOrder(orderId)) return toast.error("只能认领自己负责的订单，或由管理员处理");
     const order = statement.candidates.find((candidate) => candidate.orderId === orderId);
@@ -7110,25 +7105,6 @@ function PaymentClaimDialog({
       toast.success("已认领收款，等待财务核销");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "收款认领失败");
-    } finally {
-      setSavingKey("");
-    }
-  };
-
-  const recordCash = async (order: OwnerPaymentClaimData["cashOrders"][number]) => {
-    if (savingKey || !canClaimOrder(order.orderId)) return toast.error("只能登记自己负责的订单，或由管理员处理");
-    const amount = Number(cashAmounts[order.orderId] ?? 0);
-    if (!Number.isFinite(amount) || amount <= 0) return toast.error("请输入现金收款金额");
-    if (!confirmWrite("登记", `登记订单 ${order.orderNo} 的现金收款 ¥${amount.toFixed(2)}，后续由财务核销。`)) return;
-    const key = `cash-${order.orderId}`;
-    setSavingKey(key);
-    try {
-      const result = await postOrderApi("orders/payment-claim", { orderId: order.orderId, amount });
-      applyOrderApiResult(setState, result);
-      await onRefresh();
-      toast.success("现金收款已登记，等待财务核销");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "现金收款登记失败");
     } finally {
       setSavingKey("");
     }
@@ -7173,12 +7149,12 @@ function PaymentClaimDialog({
               )}
               {data.cashOrders.length > 0 && (
                 <section>
-                  <div className="border-y bg-muted/30 px-4 py-2 text-sm font-semibold sm:px-6">现金收款</div>
+                  <div className="border-y bg-muted/30 px-4 py-2 text-sm font-semibold sm:px-6">现金收款</div><p className="px-4 py-2 text-xs text-muted-foreground sm:px-6">进入订单收银台登记实际金额并上传图片凭证，之后由财务核验。</p>
                   <div className="divide-y">
                     {data.cashOrders.map((order) => (
                       <div key={order.orderId} className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-end sm:justify-between sm:px-6">
                         <div><div className="font-medium">{order.orderNo}</div><div className="mt-1 text-xs text-muted-foreground">待收余额 ¥{order.outstanding.toFixed(2)}</div></div>
-                        <div className="flex items-end gap-2"><label className="grid gap-1 text-xs text-muted-foreground">本次收到<Input type="number" min={0} step={0.01} className="w-32" value={cashAmounts[order.orderId] ?? ""} onChange={(event) => setCashAmounts((current) => ({ ...current, [order.orderId]: Number(event.target.value) }))} /></label><Button size="sm" onClick={() => void recordCash(order)} disabled={Boolean(savingKey)}>{savingKey === `cash-${order.orderId}` && <Loader2 className="size-3.5 animate-spin" />}登记现金</Button></div>
+                        <Button size="sm" variant="outline" className="min-h-11" disabled={Boolean(savingKey) || !canClaimOrder(order.orderId)} onClick={() => { onOpenChange(false); onOpenOrder(order.orderId); }}>上传收款凭证</Button>
                       </div>
                     ))}
                   </div>
@@ -8149,6 +8125,7 @@ export function OrdersView({
         loading={paymentClaimsLoading}
         onOpenChange={setPaymentClaimOpen}
         onRefresh={() => loadPaymentClaims(true)}
+        onOpenOrder={id => { const order = state.orders.find(entry => entry.id === id); if (!order) return toast.error("订单已变化，请刷新后重试"); setDetailInitialTab("cashier"); setViewOrder(order); }}
       />
 
       <NewOrderDialog open={newOpen} onOpenChange={setNewOpen} onCreated={setCreatedOrderId} />

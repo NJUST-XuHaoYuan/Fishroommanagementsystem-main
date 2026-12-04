@@ -95,7 +95,7 @@ import {
   updateLockedAppState,
 } from "./shipment-actual-shipping-fee-rules.mjs";
 import { shipmentPaymentGate } from "./shipment-payment-rules.mjs";
-import { orderCompletionFinancialCheck } from "./order-completion-finance.mjs";
+import { orderCompletionFinancialCheck, isReceiptProofImageUrl, receiptPaymentProofState } from "./order-completion-finance.mjs";
 import { cleanupPaymentEvidenceDrafts, createPaymentProofHandler } from "./payment-proof-api.mjs";
 import { createMaintenanceWorkbenchHandler } from "./maintenance-workbench.mjs";
 import { createMobileMaintenanceHistoryHandler } from "./mobile-maintenance-history.mjs";
@@ -4969,6 +4969,36 @@ function findProductById(state = {}, productId = "") {
     .find((product) => String(product?.id ?? "") === id);
 }
 
+async function assertUploadedReceiptImages(proof) {
+  if (!Array.isArray(proof) || !proof.length || proof.length > 30 || proof.some(value => !isReceiptProofImageUrl(value))) {
+    throw httpError(400, "登记收款必须上传真实的图片凭证，请先上传图片", "PAYMENT_PROOF_EVIDENCE_REQUIRED");
+  }
+  for (const value of proof) {
+    try {
+      if (value.startsWith("/uploads/")) {
+        const path = localUploadPathFromUrl(new URL(value, "https://fishroom.invalid").pathname);
+        if (!path) throw new Error("Invalid proof path");
+        const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+        try {
+          const metadata = await handle.stat();
+          if (!metadata.isFile() || metadata.size <= 0) throw new Error("Empty image");
+          const bytes = Buffer.alloc(64); const read = await handle.read(bytes, 0, 64, 0);
+          validateImageUploadBuffer(bytes.subarray(0, read.bytesRead), mimeForExtension(extname(path)));
+        } finally { await handle.close(); }
+      } else {
+        const key = cosKeyFromUrl(value), client = getCosClient("download");
+        if (!key || !client) throw new Error("Untrusted proof source");
+        await new Promise((resolveProof, rejectProof) => client.headObject({ Bucket: cosConfig.bucket, Region: cosConfig.region, Key: key }, (error, data = {}) => {
+          const size = Number(data.ContentLength || upstreamHeader(data.headers, "content-length"));
+          const mime = normalizeMediaMime(data.ContentType || upstreamHeader(data.headers, "content-type"));
+          if (error || !Number.isSafeInteger(size) || size <= 0 || !isSupportedImageMime(mime)) rejectProof(error || new Error("Invalid uploaded image"));
+          else resolveProof();
+        }));
+      }
+    } catch { throw httpError(400, "收款凭证图片不存在或格式无效，请重新上传后登记", "PAYMENT_PROOF_EVIDENCE_REQUIRED"); }
+  }
+}
+
 function normalizePaymentRecord(record = {}) {
   const type = String(record.type ?? "");
   if (!["deposit", "balance", "shipping_fee", "refund", "other"].includes(type)) {
@@ -5621,6 +5651,7 @@ function buildFinanceOverview(
       payments: (Array.isArray(order?.payments) ? order.payments : []).map((payment) => ({
         ...paymentCorrectionCapabilities(order, payment, calcAmountDueForOrder(order, shipments)),
         paymentProofClaimId: String(payment?.paymentProofClaimId ?? ""),
+        receiptProofState: receiptPaymentProofState(order, payment),
         id: String(payment?.id ?? ""),
         time: String(payment?.time ?? ""),
         type: String(payment?.type ?? "other"),
@@ -13682,53 +13713,7 @@ async function handleApi(req, res, url) {
       const { order: currentOrder, orders } = resolveAuthorizedLockedOrderTarget(req, state, body.orderId);
       assertOrderBusinessMutationOwner(state, currentOrder, req.auth.account);
       if (normalizePaymentChannel(currentOrder.paymentChannel) !== "cash") throw new Error("只有现金订单需要人工登记收款");
-      const profile = financeMatchingOrderProfiles({ ...state, orders: [currentOrder] })[0];
-      const amount = normalizeMoney(body.amount, "Cash payment amount");
-      if (amount <= 0) throw new Error("现金收款金额必须大于 0");
-      if (!profile || amount - profile.matchingOutstanding > 0.01) {
-        throw new Error(`登记金额不能超过待收余额 ¥${Number(profile?.matchingOutstanding ?? 0).toFixed(2)}`);
-      }
-      const payment = normalizePaymentRecord({
-        id: uid("pay"),
-        time: body.time || nowDatetimeInChina(),
-        type: "balance",
-        amount,
-        paymentMethodId: currentOrder.paymentMethodId,
-        paymentMethodName: currentOrder.paymentMethodName || paymentChannelLabel("cash"),
-        channel: "cash",
-        account: currentOrder.paymentAccount || "现金",
-        verificationStatus: "pending",
-        recordSource: "order",
-        recordedBy: operator,
-        notes: String(body.notes ?? "").trim() || "订单负责人登记现金收款",
-        proof: [],
-      });
-      if (hasShippingSettlement(currentOrder)) {
-        const allocation = validateShippingReceipt(currentOrder, state.shipments, payment.amount, "order");
-        if (allocation) payment.shippingAmount = allocation.shippingAmount;
-      }
-      const nextOrder = {
-        ...currentOrder,
-        payments: [...(Array.isArray(currentOrder.payments) ? currentOrder.payments : []), payment],
-      };
-      const operationLog = createOperationLog(
-        req,
-        "订单管理",
-        "登记现金收款",
-        `订单「${currentOrder.orderNo}」登记现金收款 ¥${amount.toFixed(2)}，待财务核销`
-      );
-      const nextState = {
-        ...state,
-        orders: orders.map((order) => order.id === currentOrder.id ? nextOrder : order),
-        operationLogs: pushOperationLog(state.operationLogs, operationLog),
-      };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [
-        stateId,
-        JSON.stringify(await commissionStateForMutation(client, state, nextState)),
-      ]);
-      await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, { ok: true, order: nextOrder, orders: visibleNextState.orders, operationLog });
+      throw httpError(400, "登记现金收款也必须上传图片凭证，请在订单收银台上传收款凭证", "PAYMENT_PROOF_EVIDENCE_REQUIRED");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
@@ -13760,6 +13745,7 @@ async function handleApi(req, res, url) {
       let nextState = state;
       let operationLog;
       if (!plan.repeated) {
+        if (plan.correction.replacementPayment && plan.correction.replacementPayment.type !== "refund") await assertUploadedReceiptImages(plan.correction.replacementPayment.proof);
         const affected = new Set(plan.correction.affectedClaimIds);
         let notifications = currentStationNotifications(state).map(notice => notice.type === "payment_proof" && affected.has(notice.claimId) && notice.status === "pending"
           ? { ...notice, status: "completed", resolvedAt: new Date().toISOString(), resolution: "rejected" } : notice);
@@ -13849,6 +13835,10 @@ async function handleApi(req, res, url) {
           ...paymentMethodSnapshot,
           ...(incomingPayment.type === "refund" ? refundMetadataForOrder(currentOrder, state.shipments, { time: incomingPayment.time }) : {}),
         });
+        if (payment.type !== "refund") {
+          if (payment.amount <= 0) throw httpError(400, "收款金额必须大于0", "PAYMENT_PROOF_AMOUNT");
+          await assertUploadedReceiptImages(payment.proof);
+        }
         if (currentPayments.some((item) => String(item?.id ?? "") === payment.id)) {
           throw new Error("资金记录已存在，请刷新后重试");
         }
@@ -13908,6 +13898,11 @@ async function handleApi(req, res, url) {
         const currentPayment = currentPayments.find((item) => String(item?.id ?? "") === paymentId);
         if (!currentPayment) throw new Error("资金记录不存在，请刷新后重试");
         if (isPaymentVerified(currentPayment)) throw new Error("该资金记录已经核销");
+        if (currentPayment.type !== "refund") {
+          const proofState = receiptPaymentProofState(currentOrder, currentPayment);
+          if (proofState !== "complete") throw httpError(400, proofState === "pending" ? "请在付款凭证中查看图片并核验，不能绕过凭证审核" : "该收款缺少图片凭证，请先由订单负责人补传", "PAYMENT_PROOF_EVIDENCE_REQUIRED");
+          if (Array.isArray(currentPayment.proof) && currentPayment.proof.some(isReceiptProofImageUrl)) await assertUploadedReceiptImages(currentPayment.proof);
+        }
         const payment = normalizePaymentRecord({
           ...currentPayment,
           verificationStatus: "verified",

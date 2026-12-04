@@ -1,19 +1,22 @@
 import test from 'node:test';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { startMutableRouteServer } from './test-support/mutable-route-server.mjs';
-import { paymentProofFixture, PRICING_TEST_PASSWORD, EVIDENCE_TEST_KEYRING } from './test-support/payment-proof-fixture.mjs';
+import { paymentProofFixture, PRICING_TEST_PASSWORD, EVIDENCE_TEST_KEYRING, evidencePng } from './test-support/payment-proof-fixture.mjs';
 const ok = r => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const denied = r => assert.ok(r.response.status >= 400 && r.response.status < 500, JSON.stringify(r.body));
 const payment = (id, amount = 1000, verificationStatus = 'verified', extra = {}) => ({ id, amount, verificationStatus, type: 'balance',
   time: '2026-11-26T10:00:00', channel: 'wechat', account: '合成微信收款账户', paymentMethodId: 'pm-wechat', paymentMethodName: '微信',
   recordSource: 'finance', recordedBy: 'pricing-editor', verifiedBy: verificationStatus === 'verified' ? 'finance-reviewer' : '',
-  verifiedAt: verificationStatus === 'verified' ? '2026-11-26T11:00:00' : '', proof: ['original-proof.jpg'], notes: '原始记录', ...extra });
+  verifiedAt: verificationStatus === 'verified' ? '2026-11-26T11:00:00' : '', proof: ['/uploads/original-proof.png'], notes: '原始记录', ...extra });
 async function setup(t, mutate = () => {}) {
   const fixture = paymentProofFixture();
   fixture.state.personnel.find(p => p.id === 'finance-reviewer').permissions = {};
   fixture.state.orders[0].payments = [payment('receipt')];
   mutate(fixture.state);
   const s = await startMutableRouteServer(fixture, { env: { PERSONNEL_DATA_KEYRING_JSON: EVIDENCE_TEST_KEYRING } }); t.after(s.stop);
+  await writeFile(join(s.uploadDir, "original-proof.png"), evidencePng());
   const tokens = {};
   for (const actor of ['finance-reviewer', 'pricing-editor', 'pricing-admin']) tokens[actor] = await s.login(actor, PRICING_TEST_PASSWORD);
   const request = (path, body, actor = 'finance-reviewer') => s.request(path, { token: tokens[actor], ...(body === undefined ? {} : { body }) });
@@ -156,15 +159,26 @@ test('voiding a pending matched receipt also rejects its pending proof without d
 test('pending proof is verified directly once instead of adding another receipt', async t => {
   const s = await setup(t, state => {
     const order = state.orders[0]; order.shippingFeeMode = 'prepaid'; order.shippingSettlementTiming = 'before_shipping'; order.payments = [];
-    order.paymentClaims = [{ id: 'submitted', status: 'pending', version: 1, amount: 1000, purpose: 'order', shippingAmount: 0, shippingDueAtSubmission: 0,
-      paymentMethodId: 'pm-wechat', paymentMethodName: '微信', channel: 'wechat', account: '合成微信收款账户', time: '2026-11-26T10:00:00', submittedBy: 'pricing-editor', evidenceAttachments: [] }];
+    order.paymentClaims = [];
   });
+  const token = await s.login('pricing-editor', PRICING_TEST_PASSWORD);
+  const upload = await fetch(`${s.baseUrl}/api/orders/payment-proof/evidence?orderId=proof-order`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png', 'x-file-name': 'receipt.png' }, body: evidencePng() });
+  const evidence = await upload.json(); assert.equal(upload.status, 200, JSON.stringify(evidence));
+  ok(await s.request('/api/orders/payment-proof/submit', { orderId: 'proof-order', amount: 1000, time: '2026-11-26T10:00:00', paymentMethodId: 'pm-wechat', evidenceIds: [evidence.attachment.id] }, 'pricing-editor'));
   const before = await s.readPersistedState();
   const duplicate = await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('duplicate', 1000, 'pending') }); denied(duplicate);
   assert.deepEqual(await s.readPersistedState(), before);
   const detail = await s.request('/api/orders/payment-proof/detail?orderId=proof-order'); ok(detail);
-  const body = { orderId: 'proof-order', claimId: 'submitted', expectedVersion: 1, reviewToken: detail.body.reviewToken, decision: 'approve' };
+  const body = { orderId: 'proof-order', claimId: detail.body.claims[0].id, expectedVersion: 1, reviewToken: detail.body.reviewToken, decision: 'approve' };
   ok(await s.request('/api/orders/payment-proof/review', body)); ok(await s.request('/api/orders/payment-proof/review', body));
   const after = await s.readPersistedState(); assert.equal(after.orders[0].payments.length, 1);
   assert.equal(after.orders[0].payments[0].amount, 1000); assert.equal(after.orders[0].payments[0].verificationStatus, 'verified');
+});
+
+
+test('a historical receipt without image evidence cannot create a replacement receipt by correction', async t => {
+  const s = await setup(t, state => { state.orders[0].payments[0].proof = []; });
+  const before = await s.readPersistedState();
+  const body = await s.correctionBody('receipt', { mode: 'replace', payment: { amount: 900, time: '2026-11-26T12:30:00', paymentMethodId: 'pm-wechat' } });
+  const result = await s.request('/api/orders/payment-correction', body);denied(result);assert.equal(result.body.code, 'PAYMENT_PROOF_EVIDENCE_REQUIRED');assert.deepEqual(await s.readPersistedState(), before);
 });

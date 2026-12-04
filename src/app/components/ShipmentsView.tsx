@@ -354,6 +354,7 @@ function EditShipmentDialog({
                   {shippingFeeModeLabel(shippingFeeMode)}实际运费（¥）
                 </Label>
                 <Input
+                  amount
                   id="edit-shipment-actual-fee"
                   type="number" inputMode="decimal" min={0.01} max={MAX_ACTUAL_SHIPPING_FEE} step={0.01}
                   className="min-h-11"

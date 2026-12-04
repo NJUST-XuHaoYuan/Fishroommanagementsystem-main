@@ -91,7 +91,7 @@ test("v4 proof chooses each actual receipt account; mixed methods verify without
 
 test("v4 finance receipt requires explicit source-compatible configured method", async t => {
   const s = await setup(t); await s.create("平台下单");
-  const payment = { type: "balance", amount: 200, time: TIME };
+  const payment = { type: "balance", amount: 200, time: TIME, proof: [`data:image/png;base64,${evidencePng().toString("base64")}`] };
   denied(await s.request("/api/orders/payment", { orderId: "cashier-order", action: "add", payment }, "finance-reviewer"));
   denied(await s.request("/api/orders/payment", { orderId: "cashier-order", action: "add", payment: { ...payment, paymentMethodId: "pm-wechat" } }, "finance-reviewer"));
   ok(await s.request("/api/orders/payment", { orderId: "cashier-order", action: "add", payment: { ...payment, paymentMethodId: "pm-douyin" } }, "finance-reviewer"));

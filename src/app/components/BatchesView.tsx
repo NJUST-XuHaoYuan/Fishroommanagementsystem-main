@@ -513,11 +513,11 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-2">
                   <Label>生物费用(¥)</Label>
-                  <Input type="number" value={editing.bioFee} onChange={(e) => setEditing({ ...editing, bioFee: Number(e.target.value) })} />
+                  <Input amount type="number" value={editing.bioFee} onChange={(e) => setEditing({ ...editing, bioFee: Number(e.target.value) })} />
                 </div>
                 <div className="grid gap-2">
                   <Label>运输费用(¥)</Label>
-                  <Input type="number" value={editing.shippingFee} onChange={(e) => setEditing({ ...editing, shippingFee: Number(e.target.value) })} />
+                  <Input amount type="number" value={editing.shippingFee} onChange={(e) => setEditing({ ...editing, shippingFee: Number(e.target.value) })} />
                 </div>
               </div>
               <div className="grid gap-2">

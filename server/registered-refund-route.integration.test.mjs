@@ -103,7 +103,7 @@ for (const entry of ["manual", "statement"]) {
     });
     ok(await s.request("/api/orders/refund", { orderId: "proof-order", id: "actual-refund", amount: 100, time: TIME }));
     if (entry === "manual") {
-      ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "new-receipt", type: "balance", amount: 100, time: TIME, paymentMethodId: "pm-wechat" } }, "finance-reviewer"));
+      ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "new-receipt", type: "balance", amount: 100, time: TIME, paymentMethodId: "pm-wechat", proof: [`data:image/png;base64,${evidencePng().toString("base64")}`] } }, "finance-reviewer"));
     } else {
       const csvText = ["交易时间,交易单号,收支类型,交易金额,付款方,备注", "2026-11-20 12:00:00,REFUND-RECOLLECT-TEST,收入,100.00,合成客户,测试补收"].join("\n");
       ok(await s.request("/api/finance/statements/import", { siteId: "nanjing", paymentMethodId: "pm-wechat", fileName: "synthetic-recollect.csv", csvText }, "finance-reviewer"));

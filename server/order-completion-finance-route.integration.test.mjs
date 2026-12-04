@@ -6,7 +6,7 @@ import { paymentProofFixture, PRICING_TEST_PASSWORD, EVIDENCE_TEST_KEYRING, evid
 const ok = r => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const time = "2026-11-20T12:00:00+08:00";
 const receipt = (amount, status = "verified", id = "received") => ({ id, amount, type: "balance", verificationStatus: status,
-  time, channel: "wechat", account: "合成微信收款账户", paymentMethodId: "pm-wechat", verifiedAt: status === "verified" ? time : "" });
+  time, proof: ["/uploads/completion-receipt.png"], channel: "wechat", account: "合成微信收款账户", paymentMethodId: "pm-wechat", verifiedAt: status === "verified" ? time : "" });
 const blocked = (r, code) => {
   assert.equal(r.response.status, 409, JSON.stringify(r.body)); assert.equal(r.body.code, "ORDER_COMPLETION_FINANCE_REQUIRED");
   assert.ok(r.body.completionFinancial.reasons.some(reason => reason.code === code), JSON.stringify(r.body));
@@ -35,7 +35,7 @@ for (const source of ["私域线上", "批发", "线下", "平台下单", "闲�
     const before = await s.readPersistedState(); blocked(await s.complete(), "PAYMENT_SHORTFALL");
     assert.deepEqual(await s.readPersistedState(), before);
     const method = { "平台下单": "pm-douyin", "闲鱼平台": "pm-xianyu", "微拍堂平台": "pm-weipaitang" }[source] || "pm-wechat";
-    ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "actual-receipt", type: "balance", amount: 1000, time, paymentMethodId: method } }, "finance-reviewer"));
+    ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "actual-receipt", type: "balance", amount: 1000, time, paymentMethodId: method, proof: [`data:image/png;base64,${evidencePng().toString("base64")}`] } }, "finance-reviewer"));
     blocked(await s.complete(), "RECEIPT_PENDING");
     ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "verify", paymentId: "actual-receipt" }, "finance-reviewer"));
     const completed = await s.complete(); ok(completed); assert.equal(completed.body.order.status, "completed");

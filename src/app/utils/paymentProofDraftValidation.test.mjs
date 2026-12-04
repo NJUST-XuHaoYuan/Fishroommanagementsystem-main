@@ -45,3 +45,11 @@ test("existing allocation rejection points to amount without changing its accoun
   assert.deepEqual(validate(valid, methods), []);
   assert.deepEqual(valid, { amount: "126.50", time: "2026-11-25T12:30", paymentMethodId: "wechat-a", attachments: [{ id: "image" }] });
 });
+
+test("supplementing an existing receipt preserves legacy time formats but still requires an image", () => {
+  for (const time of ["2026-11-25 12:30:00", ""]) {
+    assert.deepEqual(validate({ ...valid, matchingPaymentId: "original-receipt", time }, methods), []);
+    assert.deepEqual(validate({ ...valid, matchingPaymentId: "original-receipt", time, attachments: [] }, methods).map(issue => issue.field), ["attachments"]);
+    assert.ok(validate({ ...valid, time }, methods).some(issue => issue.field === "time"), "new receipts still require a valid payment time");
+  }
+});

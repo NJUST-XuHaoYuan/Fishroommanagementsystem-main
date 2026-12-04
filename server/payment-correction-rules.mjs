@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isPaymentVerified, resolvePaymentMethodSnapshot } from './payment-utils.mjs';
 import { cashierMethodAllowedForOrder, usesOrderCashier } from './order-cashier-rules.mjs';
 import { registeredOrderCashSummary, paymentShippingAmount, hasShippingSettlement, validateOrderRefundAllocation, validateShippingReceipt } from './shipping-settlement.mjs';
-import { orderCompletionFinancialCheck } from './order-completion-finance.mjs';
+import { orderCompletionFinancialCheck, isReceiptProofImageUrl } from './order-completion-finance.mjs';
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? '').trim();
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -56,6 +56,7 @@ export function planPaymentCorrection(state, order, body, { amountDue, operator,
   const context = { ...order, payments: list(order.payments).filter(item => item.id !== original.id), paymentClaims: nextClaims };
   let replacement;
   if (mode === 'replace') {
+    if (original.type !== 'refund' && !list(original.proof).some(isReceiptProofImageUrl)) fail('原收款缺少图片凭证，请先由负责人补传并核验，或撤销错误登记后重新上传凭证', 'PAYMENT_PROOF_EVIDENCE_REQUIRED');
     const incoming = body.payment || {};
     if (incoming.type && incoming.type !== original.type) fail('更正不能改变收款或退款类型', 'PAYMENT_CORRECTION_TYPE', 400);
     const amount = Number(incoming.amount);

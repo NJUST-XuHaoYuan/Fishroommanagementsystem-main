@@ -1,3 +1,4 @@
+import { isReceiptProofImageUrl, receiptPaymentProofState } from "../../../server/order-completion-finance.mjs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   configuredPaymentMethod,
@@ -487,15 +488,20 @@ function LoadingRows() {
 function ProofUploader({
   images,
   onChange,
+  disabled = false,
+  onUploadingChange,
 }: {
   images: string[];
   onChange: (images: string[]) => void;
+  disabled?: boolean;
+  onUploadingChange?: (uploading: boolean) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
 
   const handleFiles = async (files: FileList) => {
-    setUploading(true);
+    if (uploading || disabled) return;
+    setUploading(true); onUploadingChange?.(true);
     const uploaded: string[] = [];
     for (const file of Array.from(files)) {
       if (!file.type.startsWith("image/")) continue;
@@ -506,7 +512,7 @@ function ProofUploader({
       }
     }
     onChange([...images, ...uploaded]);
-    setUploading(false);
+    setUploading(false); onUploadingChange?.(false);
     if (uploaded.length > 0) toast.success(`已上传 ${uploaded.length} 张凭证`);
   };
 
@@ -524,6 +530,7 @@ function ProofUploader({
             onClick={() => onChange(images.filter((_, itemIndex) => itemIndex !== index))}
             className="absolute -right-1 -top-1 flex size-5 items-center justify-center rounded-full bg-red-600 text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             aria-label="删除凭证"
+            disabled={disabled || uploading}
           >
             <X className="size-3" />
           </button>
@@ -534,7 +541,7 @@ function ProofUploader({
         variant="outline"
         size="icon"
         className="size-14 border-dashed"
-        disabled={uploading}
+        disabled={disabled || uploading}
         onClick={() => inputRef.current?.click()}
         title="上传资金凭证"
       >
@@ -545,8 +552,9 @@ function ProofUploader({
         type="file"
         accept="image/*"
         multiple
+        disabled={disabled || uploading}
         className="hidden"
-        onChange={(event) => event.target.files && void handleFiles(event.target.files)}
+        onChange={(event) => { if (event.target.files) void handleFiles(event.target.files); event.target.value = ""; }}
       />
     </div>
   );
@@ -557,16 +565,19 @@ function OrderFinanceDialog({
   open,
   onOpenChange,
   onRefresh,
+  onOpenOrder,
 }: {
   order: FinanceOrderRow | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onRefresh: () => Promise<void>;
+  onOpenOrder?: (orderId: string, siteId?: string) => void;
 }) {
   const { state } = useStore();
   const permission = usePermission("finance");
   const [paymentFormOpen, setPaymentFormOpen] = useState(false);
   const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentProofUploading, setPaymentProofUploading] = useState(false);
   const [verifyingPaymentId, setVerifyingPaymentId] = useState("");
   const [proofDetail, setProofDetail] = useState<PaymentProofDetail | null>(null);
   const [proofRefreshKey, setProofRefreshKey] = useState(0);
@@ -574,6 +585,8 @@ function OrderFinanceDialog({
   const proofPanelRef = useRef<HTMLDivElement>(null);
   const pendingProofCount = proofDetail?.claims.filter(claim => claim.status === "pending").length || 0;
   const hasPendingProofForPayment = (payment: FinancePayment) => Boolean(proofDetail?.claims.some(claim => claim.status === "pending" && paymentProofReviewChoice(claim, [payment]).eligible.length > 0));
+  const receiptProofState = (payment: FinancePayment) => receiptPaymentProofState({ paymentClaims: proofDetail?.claims || [] }, payment);
+  const missingProofCount = proofDetail && order ? order.payments.filter(payment => receiptProofState(payment) === "missing").length : 0;
   const focusPaymentProofs = () => {
     proofPanelRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
     proofPanelRef.current?.focus({ preventScroll: true });
@@ -666,7 +679,7 @@ function OrderFinanceDialog({
   };
 
   const savePayment = async () => {
-    if (!order || savingPayment) return;
+    if (!order || savingPayment || paymentProofUploading) return;
     const action = "add";
     if (!permission.requirePermission("create")) return;
     if (!Number.isFinite(draft.amount) || draft.amount <= 0) {
@@ -675,6 +688,7 @@ function OrderFinanceDialog({
     }
     if (!draft.paymentMethodId || !draft.channel) return toast.error("请选择付款方式");
     if (!draft.account.trim()) return toast.error("请填写资金账户");
+    if (draft.type !== "refund" && !draft.proof.some(isReceiptProofImageUrl)) return toast.error("登记收款必须上传至少一张付款图片凭证");
     if (!confirmWrite("新增", `保存订单 ${order.orderNo} 的${PAYMENT_LABELS[draft.type]}记录。`)) return;
     setSavingPayment(true);
     try {
@@ -703,6 +717,7 @@ function OrderFinanceDialog({
 
   const verifyPayment = async (payment: FinancePayment) => {
     if (!order || verifyingPaymentId || !permission.requirePermission("update")) return;
+    if (receiptProofState(payment) === "missing") return toast.error("该收款缺少付款图片，请先由订单负责人补传，再核验");
     const path = payment.type === "refund"
       ? payment.refundMethod === "platform" ? "平台退款冲减" : "退款账户出账"
       : "收款到账";
@@ -738,7 +753,7 @@ function OrderFinanceDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => { if (!savingPayment && !paymentProofUploading) onOpenChange(next); }}>
       <DialogContent
         aria-describedby={undefined}
         onOpenAutoFocus={event => { if (proofPanelRef.current) { event.preventDefault(); proofPanelRef.current.focus({ preventScroll: true }); } }}
@@ -957,6 +972,11 @@ function OrderFinanceDialog({
                     <p className="text-xs">已上传凭证的收款，直接核验即可，无需再次补录。</p>
                     <Button variant="outline" className="mt-2 min-h-11 bg-background" onClick={focusPaymentProofs}><FileCheck2 className="size-4" />去核验付款凭证</Button>
                   </div>}
+                  {missingProofCount > 0 && <div role="status" className="mb-3 rounded-md border border-amber-300 bg-amber-50/50 p-3 text-sm">
+                    <p className="font-medium">{missingProofCount} 笔已登记收款缺少付款图片</p>
+                    <p className="mt-1 text-xs leading-5">请由订单负责人或管理员到订单收银台补传，关联原流水后核验，不要再次补录同一笔金额。补齐并核验后才能完成订单。</p>
+                    {proofDetail?.canSubmit && onOpenOrder && <Button type="button" size="sm" variant="outline" className="mt-2 min-h-11" disabled={savingPayment || paymentProofUploading} onClick={() => { onOpenChange(false); onOpenOrder(order.id, order.siteId); }}>打开订单补传</Button>}
+                  </div>}
                   {!paymentFormOpen && permission.canCreate && <Button variant="ghost" className="mb-3 min-h-11 text-sm text-muted-foreground" onClick={startAddPayment}><Plus className="size-4" />手工补录其他收支</Button>}
 
                   {paymentFormOpen && (
@@ -979,7 +999,7 @@ function OrderFinanceDialog({
                       <div className="grid gap-1.5">
                         <Label>金额（元）</Label>
                         <Input
-                          type="number"
+                          type="number" amount
                           min={0}
                           step={0.01}
                           value={draft.amount || ""}
@@ -1044,15 +1064,18 @@ function OrderFinanceDialog({
                         />
                       </div>
                       <div className="grid gap-1.5 sm:col-span-2 lg:col-span-1 xl:col-span-2">
-                        <Label>凭证</Label>
+                        <Label>图片凭证{draft.type !== "refund" && <span className="ml-1 text-destructive">必填</span>}</Label>
                         <ProofUploader
                           images={draft.proof}
+                          disabled={savingPayment}
+                          onUploadingChange={setPaymentProofUploading}
                           onChange={(proof) => setDraft((current) => ({ ...current, proof }))}
                         />
+                        {draft.type !== "refund" && <p className="text-xs leading-5 text-muted-foreground">请上传本笔真实收款的图片凭证，财务后续核验。</p>}
                       </div>
                       <div className="flex justify-end gap-2 sm:col-span-2 lg:col-span-1 xl:col-span-2">
-                        <Button variant="outline" size="sm" onClick={resetPaymentForm}>取消</Button>
-                        <Button size="sm" onClick={savePayment} disabled={savingPayment}>
+                        <Button variant="outline" size="sm" disabled={savingPayment || paymentProofUploading} onClick={resetPaymentForm}>取消</Button>
+                        <Button size="sm" onClick={savePayment} disabled={savingPayment || paymentProofUploading}>
                           {savingPayment && <Loader2 className="size-4 animate-spin" />}
                           保存补录并待核验
                         </Button>
@@ -1086,6 +1109,7 @@ function OrderFinanceDialog({
                                   {payment.verificationStatus === "pending" ? "待核销" : "已核销"}
                                 </Badge>
                                 {payment.recordSource === "statement" && <Badge variant="outline">账单导入</Badge>}
+                                {proofDetail && receiptProofState(payment) === "missing" && <Badge variant="outline" className="border-amber-300 text-amber-800">待补付款图片</Badge>}
                                 <span className="text-xs text-muted-foreground">{displayDatetime(payment.time)}</span>
                               </div>
                               {(payment.channel || payment.account || payment.externalTransactionNo || payment.notes) && (
@@ -1123,7 +1147,7 @@ function OrderFinanceDialog({
                                   variant="outline"
                                   className="h-8"
                                   onClick={() => void verifyPayment(payment)}
-                                  disabled={verifyingPaymentId === payment.id || !proofDetail}
+                                  disabled={verifyingPaymentId === payment.id || !proofDetail || receiptProofState(payment) === "missing"}
                                 >
                                   {verifyingPaymentId === payment.id && <Loader2 className="size-3.5 animate-spin" />}
                                   核验通过
@@ -1146,7 +1170,7 @@ function OrderFinanceDialog({
           </div>
         )}
         <DialogFooter className="shrink-0 border-t px-4 py-3 sm:px-6">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>
+          <Button variant="outline" disabled={savingPayment || paymentProofUploading} onClick={() => onOpenChange(false)}>关闭</Button>
         </DialogFooter>
       </DialogContent>
       {order && <PaymentCorrectionDialog orderId={order.id} orderNo={order.orderNo} completed={order.orderStatus === "completed"} payment={open ? correctingPayment : null} onClose={() => setCorrectingPayment(null)} onApplied={async () => { await onRefresh(); setProofRefreshKey(key => key + 1); }} />}
@@ -1745,7 +1769,7 @@ function TransferDialog({
           <div className="grid gap-1.5">
             <Label>渠道应到账</Label>
             <Input
-              type="number"
+              type="number" amount
               min={0}
               step={0.01}
               value={draft.expectedAmount || ""}
@@ -1755,7 +1779,7 @@ function TransferDialog({
           </div>
           <div className="grid gap-1.5">
             <Label>对公实际到账<span className="ml-0.5 text-red-500">*</span></Label>
-            <Input type="number" min={0} step={0.01} value={draft.actualAmount || ""} onChange={(event) => setDraft((current) => ({ ...current, actualAmount: Number(event.target.value) }))} />
+            <Input type="number" amount min={0} step={0.01} value={draft.actualAmount || ""} onChange={(event) => setDraft((current) => ({ ...current, actualAmount: Number(event.target.value) }))} />
           </div>
           <div className="grid gap-1.5 sm:col-span-2">
             <Label>银行流水号</Label>
@@ -1937,7 +1961,7 @@ function CommissionSummarySection({ refreshKey }: { refreshKey: unknown }) {
   );
 }
 
-export function FinanceView() {
+export function FinanceView({ onOpenOrder }: { onOpenOrder?: (orderId: string, siteId?: string) => void } = {}) {
   const { activeSiteId, state } = useStore();
   const permission = usePermission("finance");
   const canAccess = permission.isAdmin || permission.canCreate || permission.canUpdate || permission.canDelete;
@@ -2900,6 +2924,7 @@ export function FinanceView() {
       )}
 
       <OrderFinanceDialog
+        onOpenOrder={onOpenOrder}
         order={selectedOrder}
         open={!!selectedOrder}
         onOpenChange={(open) => {

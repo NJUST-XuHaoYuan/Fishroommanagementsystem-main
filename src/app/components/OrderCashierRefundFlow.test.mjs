@@ -161,3 +161,20 @@ test("refund controls retain difference selection and preserve any already open 
   assert.match(shipping, /if \(refundOpen\) \{[^]*?return; \}\s*setDraft\(\{ \.\.\.blankRefund\(\), amount: shippingRefundDraftAmount\(summary\)/);
   assert.doesNotMatch(shipping, /setDraft\([^;]*amount: (?:String\()?summary\.actualFee/);
 });
+
+
+test("settled receipts missing pictures have a separate supplement action without another receipt action", () => {
+  const payments = [{ id: "receipt-1", amount: 100, time: "2026-12-04T10:00", type: "balance", channel: "bank", account: "原收款账户", verificationStatus: "verified", proof: [] }];
+  const balance = renderToStaticMarkup(createElement(cashier.OrderCashierBalanceSummary, { order: { ...order, payments, paymentClaims: [] }, shipments: [], amountDue: 100, netRecorded: 100, onRecordPayment() {} }));
+  assert.match(balance, /无应收应付/); assert.doesNotMatch(balance, /<button/);
+  const notice = renderToStaticMarkup(createElement(cashier.MissingReceiptProofNotice, { payments, canUpload: true, onUpload() {} }));
+  assert.match(notice, /还有 1 笔收款缺少付款图片/); assert.match(notice, /补传付款凭证/);
+  assert.match(notice, /关联原收款，不会重复记账/); assert.match(notice, /原收款账户/);
+});
+
+test("receipt supplement preserves ownership and disappears when no evidence is missing", () => {
+  const payments = [{ id: "receipt", amount: 100, time: "2026-12-04T10:00", type: "balance" }];
+  const readonly = renderToStaticMarkup(createElement(cashier.MissingReceiptProofNotice, { payments, canUpload: false, onUpload() {} }));
+  assert.doesNotMatch(readonly, /<button/); assert.match(readonly, /由订单负责人或管理员补传/);
+  assert.equal(renderToStaticMarkup(createElement(cashier.MissingReceiptProofNotice, { payments: [], canUpload: true, onUpload() {} })), "");
+});

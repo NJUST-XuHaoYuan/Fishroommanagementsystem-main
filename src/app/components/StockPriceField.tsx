@@ -32,7 +32,7 @@ export function StockPriceField({ mode, value, productPrice, onModeChange, onPri
         <SelectItem value="manual">单独定价</SelectItem>
       </SelectContent>
     </Select>
-    <Input id={`${id}-price`} type="number" inputMode="decimal" min={0.01} step={0.01}
+    <Input amount id={`${id}-price`} type="number" inputMode="decimal" min={0.01} step={0.01}
       value={displayed === 0 ? "" : displayed} placeholder="0.00" disabled={disabled}
       readOnly={follows && !allowDirectOverride} aria-describedby={`${id}-hint`}
       onChange={event => onPriceChange(event.target.value)} />
