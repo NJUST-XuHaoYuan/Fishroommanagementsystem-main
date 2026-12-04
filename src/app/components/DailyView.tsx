@@ -31,7 +31,6 @@ import { buildStockPriceBaselines, buildStockPriceDetailsPatch, isStockSpecialPr
 import { StockPriceField } from "./StockPriceField";
 import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory, type StockOrderReleaseEvent } from "./StockOrderReleaseHistory";
-import { buildPublicSelectionCode, parsePublicSelectionCode } from "../utils/publicSelectionCode";
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
 import { isInheritedMaintenanceHistory, maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
@@ -95,8 +94,6 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   const [viewRecordGroupId, setViewRecordGroupId] = useState<string | null>(null);
   const dailyViewRef = useRef<HTMLDivElement>(null);
   const recordScrollSnapshotRef = useRef<{ element: HTMLElement; top: number } | null>(null);
-  const [publicLookupCode, setPublicLookupCode] = useState("");
-  const [highlightStockId, setHighlightStockId] = useState("");
 
   // Bio detail dialog state
   const [bioOpen, setBioOpen] = useState(false);
@@ -800,55 +797,6 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     void loadBioRecords(item.id);
   };
 
-  const locatePublicLookupCode = () => {
-    const candidates = parsePublicSelectionCode(publicLookupCode).map((item) => item.toLowerCase());
-    if (candidates.length === 0) {
-      toast.error("请粘贴公开页复制的选鱼码");
-      return;
-    }
-
-    const target = state.stock.find((item) => {
-      const itemCandidates = [
-        item.id,
-        item.code,
-        buildPublicSelectionCode(item.id),
-      ]
-        .map((value) => String(value ?? "").trim().toLowerCase())
-        .filter(Boolean);
-      return itemCandidates.some((candidate) => candidates.includes(candidate));
-    });
-
-    if (!target) {
-      toast.error("没有找到对应库存商品，请确认选鱼码是否完整");
-      return;
-    }
-
-    const productName = product(target.productId)?.name ?? target.productId;
-    setQ("");
-    setFilterStatuses(new Set());
-    setFilterSoldOnly(false);
-    setFilterPriceMode("all");
-    setHighlightStockId(target.id);
-    setExpandedKeys((prev) => {
-      const next = new Set(prev);
-      next.add(`${target.subTankId}-${target.productId}`);
-      return next;
-    });
-    openBio(target);
-
-    window.setTimeout(() => {
-      const element = [...document.querySelectorAll<HTMLElement>("[data-daily-stock-item-id]")]
-        .find((node) => node.dataset.dailyStockItemId === target.id);
-      element?.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
-    }, 80);
-
-    window.setTimeout(() => {
-      setHighlightStockId((current) => current === target.id ? "" : current);
-    }, 8000);
-
-    toast.success(`已打开：${productName}`);
-  };
-
   // Build timeline for bio detail
   const orderReleaseHistory = useStockOrderReleaseHistory(bioItemId, bioOpen);
   const buildTimeline = (item: StockItem) => {
@@ -1247,27 +1195,6 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               )}
             </div>
             <div className="flex min-w-0 flex-wrap items-center justify-start gap-2 sm:justify-end">
-              <div className="flex w-full items-center gap-2 rounded-lg border bg-white p-1.5 shadow-sm sm:w-auto">
-                <div className="relative min-w-0 flex-1 sm:flex-none">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-                  <Input
-                    value={publicLookupCode}
-                    onChange={(event) => setPublicLookupCode(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        locatePublicLookupCode();
-                      }
-                    }}
-                    placeholder="粘贴公开选鱼码"
-                    aria-label="公开选鱼码"
-                    className="h-8 w-full border-0 bg-transparent pl-9 shadow-none focus-visible:ring-0 sm:w-48"
-                  />
-                </div>
-                <Button type="button" size="sm" variant="outline" onClick={locatePublicLookupCode}>
-                  定位
-                </Button>
-              </div>
               {canBatchSelect && (
                 <Button
                   type="button"
@@ -1583,20 +1510,16 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                     {stockItems.map((s) => {
                                       const iconUrl = getItemIcon(s.id, s.productId);
                                       const selected = selectedIds.has(s.id);
-                                      const highlighted = highlightStockId === s.id;
                                       return (
                                         <button
                                           key={s.id}
-                                          data-daily-stock-item-id={s.id}
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             if (selectMode) toggleSelectItem(s.id);
                                             else openBio(s);
                                           }}
                                           className={`relative size-9 rounded overflow-hidden bg-muted hover:opacity-80 transition-opacity cursor-pointer ${
-                                            highlighted
-                                              ? "ring-4 ring-cyan-500 ring-offset-2 ring-offset-white"
-                                              : selected ? "ring-2 ring-emerald-500 ring-offset-2" : statusRingClass(s.status, s.sold)
+                                            selected ? "ring-2 ring-emerald-500 ring-offset-2" : statusRingClass(s.status, s.sold)
                                           }`}
                                           title={`${p?.name ?? ""}${s.code ? ` · 编号：${s.code}` : ""} · 售价：¥${Number(s.basePrice ?? 0).toFixed(2)} · ${stockPriceModeLabel(stockPriceMode(s, p))} · ${statusMeta[s.status].label}${s.notes ? " · " + s.notes : ""}`}
                                         >

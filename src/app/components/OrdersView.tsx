@@ -65,7 +65,6 @@ import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { MediaVideo } from "./MediaVideo";
 import { authJsonHeaders } from "../utils/authSession";
 import { visibleSitesForUser } from "../utils/sites";
-import { buildPublicSelectionCode } from "../utils/publicSelectionCode";
 import { rankOrderSearchRows } from "../utils/orderSearch";
 import { paymentClaimsForOrderScope } from "../utils/personalOrderWorkspace";
 import { canManageOrderBusiness, isMyOrder, orderBusinessContext } from "../utils/orderBusinessOwnership";
@@ -2130,7 +2129,7 @@ function ReturnItemDialog({
             <div className="font-medium">{product?.name ?? item.productId}</div>
             <div className="text-xs text-muted-foreground mt-1">
               订单售价 ¥{item.price.toFixed(2)}
-              {stock?.code ? ` · 鱼码 ${stock.code}` : ""}
+              {stock?.code ? ` · 鱼只编号 ${stock.code}` : ""}
             </div>
             {stock?.lost && (
               <div className="mt-2 rounded border border-red-100 bg-red-50 px-2 py-1.5 text-xs text-red-700">
@@ -2692,7 +2691,7 @@ function ReportDamageDialog({
                           <span className="shrink-0 text-xs font-medium">¥{item.price.toFixed(2)}</span>
                         </div>
                         <div className="mt-0.5 truncate text-xs font-medium text-foreground">
-                          鱼码：{stock?.code || "无编号"}
+                          鱼只编号：{stock?.code || "无编号"}
                         </div>
                         <div className="truncate text-xs text-muted-foreground">
                           {tankName(stock?.subTankId)}{productSummary(product) ? ` · ${productSummary(product)}` : ""}
@@ -2835,7 +2834,7 @@ function ReportDamageDialog({
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             <div className="break-words text-sm font-semibold text-red-800">
-                              {product?.name ?? item.productId} · 鱼码 {originalStock?.code || "无编号"}
+                              {product?.name ?? item.productId} · 鱼只编号 {originalStock?.code || "无编号"}
                             </div>
                             <div className="break-words text-xs text-muted-foreground">
                               {tankName(originalStock?.subTankId)}
@@ -7450,7 +7449,6 @@ export function OrdersView({
         order.items.flatMap((item, index) => [
           item.stockItemId,
           orderStocks[index]?.code ?? item.fishCode,
-          buildPublicSelectionCode(item.stockItemId),
         ])
           .map((code) => String(code ?? "").trim())
           .filter(Boolean)
@@ -7462,7 +7460,6 @@ export function OrdersView({
         return [
           item.stockItemId,
           stock?.code ?? item.fishCode,
-          buildPublicSelectionCode(item.stockItemId),
           item.plannedShipDate,
           item.price,
           orderItemMinReturnPrice(item, product),
@@ -7746,7 +7743,7 @@ export function OrdersView({
                 <div className="mt-1.5 flex items-center gap-1 text-sky-700">
                   <Fish className="size-3.5 shrink-0" />
                   <span className="truncate">
-                    鱼码 {order.fishDisplayCodes.slice(0, 4).join("、")}
+                    鱼只编号 {order.fishDisplayCodes.slice(0, 4).join("、")}
                     {order.fishDisplayCodes.length > 4 ? ` 等 ${order.fishDisplayCodes.length} 个` : ""}
                   </span>
                 </div>
@@ -8025,11 +8022,11 @@ export function OrdersView({
             key: "items",
             title: "商品数",
             render: (r) => (
-              <div title={r.fishDisplayCodes.length > 0 ? `鱼码：${r.fishDisplayCodes.join("、")}` : undefined}>
+              <div title={r.fishDisplayCodes.length > 0 ? `鱼只编号：${r.fishDisplayCodes.join("、")}` : undefined}>
                 <div>{r.items.length} 条</div>
                 {r.fishDisplayCodes.length > 0 && (
                   <div className="mt-0.5 max-w-36 truncate text-xs text-sky-700">
-                    鱼码 {r.fishDisplayCodes.slice(0, 3).join("、")}
+                    鱼只编号 {r.fishDisplayCodes.slice(0, 3).join("、")}
                     {r.fishDisplayCodes.length > 3 ? "…" : ""}
                   </div>
                 )}
