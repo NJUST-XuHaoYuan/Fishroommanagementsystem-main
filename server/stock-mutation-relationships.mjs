@@ -1,3 +1,4 @@
+import { stockFeeding } from "./stock-condition.mjs";
 import {
   isStockInTransfer,
   stockTransferConcurrencySnapshot,
@@ -54,6 +55,7 @@ export function stockConcurrencySnapshot(item = {}) {
     batchId: id(item?.batchId),
     subTankId: id(item?.subTankId),
     status: normalizedStatus,
+    feeding: stockFeeding({ ...item, status: normalizedStatus }),
     sold: legacySold || Boolean(item?.sold),
     lost: Boolean(item?.lost),
     lossDate: optionalString(item?.lossDate).trim(),

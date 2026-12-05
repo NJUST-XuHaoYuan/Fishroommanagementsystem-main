@@ -1,33 +1,41 @@
+import { stockFeeding } from "./stock-condition.mjs";
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
 
 export function mobileMaintenanceHistoryQuery(url) {
   const siteId = text(url.searchParams.get("siteId"));
+  const stockItemId = text(url.searchParams.get("stockItemId"));
+  const offset = Number(url.searchParams.get("offset") ?? 0);
   const subTankId = text(url.searchParams.get("subTankId"));
   const tankGroupId = text(url.searchParams.get("tankGroupId"));
   const kind = text(url.searchParams.get("kind"));
   const reasonStatus = text(url.searchParams.get("reasonStatus"));
   const limit = Number(url.searchParams.get("limit") ?? 30);
-  if (!siteId || siteId.length > 160 || subTankId.length > 160 || tankGroupId.length > 160) fail("请选择有效场地、缸组或子缸");
+  if (!siteId || siteId.length > 160 || subTankId.length > 160 || tankGroupId.length > 160 || stockItemId.length > 160) fail("请选择有效场地、缸组或子缸");
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) fail("记录分页参数无效");
+  if (stockItemId && (subTankId || tankGroupId || kind)) fail("单鱼历史不能同时按缸位或报损筛选");
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) fail("记录条数须在1至100之间");
   if (!["", "loss"].includes(kind) || !["", "missing"].includes(reasonStatus) || reasonStatus && kind !== "loss") fail("请选择有效的记录筛选条件");
-  return { siteId, tankGroupId, subTankId, limit, kind, reasonStatus };
+  return { siteId, tankGroupId, subTankId, stockItemId, offset, limit, kind, reasonStatus };
 }
 
-/** Only the authenticated user's records; bounded combined result, never whole media arrays. */
-export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson, refreshAuth, requireSite, hasPermission }) {
+/** Authorized-site history from every operator; one stable, bounded page across all record types. */
+export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson, refreshAuth, requireSite, hasPermission, sanitizeBioRecords = (_req, _state, records) => records }) {
   return async (req, res, url) => {
     if (url.pathname !== "/api/mobile-maintenance/history") return false;
     res.setHeader("Cache-Control", "no-store, private");
     let client;
     try {
       if (req.method !== "GET") fail("不支持的请求方式", 405);
-      const { siteId, tankGroupId, subTankId, limit, kind, reasonStatus } = mobileMaintenanceHistoryQuery(url);
+      const { siteId, tankGroupId, subTankId, stockItemId, offset, limit, kind, reasonStatus } = mobileMaintenanceHistoryQuery(url);
       client = await pool.connect();
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const row = (await client.query(`SELECT data -> 'sites' AS sites, data -> 'tankGroups' AS tank_groups,
-        data -> 'personnel' AS personnel FROM app_state WHERE id = $1`, [stateId])).rows[0] ?? {};
+        data -> 'personnel' AS personnel,
+        (SELECT count(*)::int FROM jsonb_array_elements(COALESCE(data -> 'stock', '[]'::jsonb)) AS fish(item) WHERE item ->> 'id' = $2) AS stock_item_count,
+        (SELECT item FROM jsonb_array_elements(COALESCE(data -> 'stock', '[]'::jsonb)) AS fish(item) WHERE item ->> 'id' = $2 LIMIT 1) AS stock_item
+        FROM app_state WHERE id = $1`, [stateId, stockItemId])).rows[0] ?? {};
       const state = { sites: list(row.sites), tankGroups: list(row.tank_groups), personnel: list(row.personnel) };
       refreshAuth(req, state);
       requireSite(req, state, siteId);
@@ -35,6 +43,12 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
           !(kind === "loss" && ["create", "update", "delete"].some(action => hasPermission(req.auth?.account, "lossRecords", action)))) fail("当前账号没有维护管理权限", 403);
       const username = text(req.auth?.user?.username);
       if (!username) fail("请重新登录", 401);
+      if (stockItemId) {
+        const item = row.stock_item;
+        const currentGroup = state.tankGroups.find(group => list(group.subTanks).some(tank => text(tank.id) === text(item?.subTankId)));
+        const currentSite = text(currentGroup?.siteId || item?.siteId || "nanjing");
+        if (Number(row.stock_item_count) !== 1 || !item || currentSite !== siteId) fail("鱼只不存在或无权查看", 404);
+      }
       let selectedGroupId = tankGroupId;
       if (tankGroupId) {
         const matches = state.tankGroups.filter(group => text(group.id) === tankGroupId);
@@ -46,16 +60,16 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
         if (tankGroupId && text(matches[0].id) !== tankGroupId) fail("所选子缸不属于当前缸组", 404);
         selectedGroupId = text(matches[0].id);
       }
-      const rows = (await client.query(`WITH source AS MATERIALIZED (SELECT data FROM app_state WHERE id = $1),
+      const page = (await client.query(`WITH source AS MATERIALIZED (SELECT data FROM app_state WHERE id = $1),
         legacy_room_ids AS MATERIALIZED (
           SELECT DISTINCT grp ->> 'legacyRoomId' AS id FROM source,
             LATERAL jsonb_array_elements(COALESCE(data -> 'tankGroups', '[]'::jsonb)) AS current_groups(grp)
           WHERE COALESCE(grp ->> 'legacyRoomId', '') <> ''
         ),
-        own_records AS (
+        mobile_history_records AS (
           SELECT 'tank' AS kind, entry FROM source,
             LATERAL jsonb_array_elements(COALESCE(data -> 'logs', '[]'::jsonb)) AS log_rows(entry)
-          WHERE $7::text = '' AND COALESCE(NULLIF(entry ->> 'createdBy', ''), entry ->> 'operator') = $2
+          WHERE $7::text = '' AND $2::text = ''
             AND (COALESCE(entry ->> 'tankGroupId', '') NOT IN (SELECT id FROM legacy_room_ids)
               OR jsonb_typeof(entry -> 'inheritedTankGroupIds') = 'array')
             AND COALESCE(NULLIF(entry ->> 'siteId', ''), (
@@ -70,11 +84,11 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
           UNION ALL
           SELECT 'fish' AS kind, entry FROM source,
             LATERAL jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(entry)
-          WHERE $7::text = '' AND entry ->> 'operator' = $2
-            AND COALESCE(entry ->> 'sourceType', 'manual') IN ('manual', '')
-            AND COALESCE(NULLIF(entry ->> 'siteId', ''), (
+          WHERE $7::text = '' AND ($2::text = '' OR entry ->> 'stockItemId' = $2)
+            AND ($2::text <> '' OR COALESCE(entry ->> 'sourceType', 'manual') IN ('manual', ''))
+            AND ($2::text <> '' OR COALESCE(NULLIF(entry ->> 'siteId', ''), (
               SELECT item ->> 'siteId' FROM jsonb_array_elements(COALESCE(data -> 'stock', '[]'::jsonb)) AS fish(item)
-              WHERE item ->> 'id' = entry ->> 'stockItemId' LIMIT 1), 'nanjing') = $3
+              WHERE item ->> 'id' = entry ->> 'stockItemId' LIMIT 1), 'nanjing') = $3)
             AND ($4 = '' OR COALESCE(NULLIF(entry ->> 'subTankId', ''), (
               SELECT item ->> 'subTankId' FROM jsonb_array_elements(COALESCE(data -> 'stock', '[]'::jsonb)) AS fish(item)
               WHERE item ->> 'id' = entry ->> 'stockItemId' LIMIT 1)) = $4)
@@ -87,7 +101,7 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
           UNION ALL
           SELECT 'water' AS kind, entry FROM source,
             LATERAL jsonb_array_elements(COALESCE(data -> 'waterQualityRecords', '[]'::jsonb)) AS water_rows(entry)
-          WHERE $7::text = '' AND COALESCE(NULLIF(entry ->> 'createdBy', ''), entry ->> 'operator') = $2
+          WHERE $7::text = '' AND $2::text = ''
             AND (COALESCE(entry ->> 'tankGroupId', '') NOT IN (SELECT id FROM legacy_room_ids)
               OR jsonb_typeof(entry -> 'inheritedTankGroupIds') = 'array')
             AND COALESCE(NULLIF(entry ->> 'siteId', ''), (
@@ -99,38 +113,60 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
           UNION ALL
           SELECT 'loss' AS kind, entry FROM source,
             LATERAL jsonb_array_elements(COALESCE(data -> 'lossRecords', '[]'::jsonb)) AS loss_rows(entry)
-          WHERE $7::text = 'loss' AND entry ->> 'operator' = $2
+          WHERE $7::text = 'loss'
             AND COALESCE(NULLIF(entry ->> 'siteId', ''), (
               SELECT grp ->> 'siteId' FROM jsonb_array_elements(COALESCE(data -> 'tankGroups', '[]'::jsonb)) AS groups(grp)
               WHERE grp ->> 'id' = entry ->> 'tankGroupId' LIMIT 1), 'nanjing') = $3
             AND ($4 = '' OR entry ->> 'subTankId' = $4)
             AND ($6 = '' OR entry ->> 'tankGroupId' = $6)
             AND ($8::text = '' OR btrim(COALESCE(entry ->> 'reason', '')) = '')
-        ), ranked AS (
-          SELECT kind, entry, row_number() OVER (PARTITION BY kind
-            ORDER BY (COALESCE(entry ->> 'measuredAt', entry ->> 'createdAt', entry ->> 'date', '') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9])?') DESC,
-              COALESCE(entry ->> 'measuredAt', entry ->> 'createdAt', entry ->> 'date') DESC, entry ->> 'id' DESC) AS record_rank
-          FROM own_records
-        ) SELECT kind, entry FROM ranked WHERE record_rank <= $5`, [stateId, username, siteId, subTankId, limit + 1, selectedGroupId, kind, reasonStatus])).rows;
+          UNION ALL
+          SELECT 'status' AS kind, entry FROM source,
+            LATERAL jsonb_array_elements(COALESCE(data -> 'stockStatusHistory', '[]'::jsonb)) AS status_rows(entry)
+          WHERE $2::text <> '' AND entry ->> 'stockItemId' = $2
+            AND COALESCE(entry ->> 'eventType', '') = ''
+        ), dated AS (
+          SELECT kind, entry, CASE WHEN kind = 'water' THEN entry ->> 'measuredAt'
+            WHEN kind = 'status' THEN entry ->> 'changedAt'
+            WHEN kind = 'loss' THEN COALESCE(entry ->> 'createdAt', entry ->> 'date')
+            ELSE entry ->> 'date' END AS raw_time FROM mobile_history_records
+        ), normalized AS (
+          SELECT kind, entry,
+            CASE WHEN raw_time ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{1,6})?)?(Z|[+-](0[0-9]|1[0-4]):?[0-5][0-9])?)?$'
+              THEN CASE WHEN substring(raw_time,1,4)::int > 0
+                AND substring(raw_time,9,2)::int <= EXTRACT(DAY FROM make_date(GREATEST(1,substring(raw_time,1,4)::int),substring(raw_time,6,2)::int,1) + interval '1 month -1 day')
+                THEN (CASE WHEN length(raw_time)=10 THEN raw_time || 'T00:00:00+08:00'
+                  WHEN raw_time ~ '(Z|[+-][0-9]{2}:?[0-9]{2})$' THEN raw_time ELSE raw_time || '+08:00' END)::timestamptz
+                ELSE NULL END ELSE NULL END AS history_time
+          FROM dated
+        ), history_page AS (
+          SELECT * FROM normalized ORDER BY history_time DESC NULLS LAST, kind, entry ->> 'id' DESC LIMIT $5 OFFSET $9
+        ) SELECT (SELECT count(*)::int FROM normalized) AS history_total,
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('kind',kind,'entry',entry)
+            ORDER BY history_time DESC NULLS LAST, kind, entry ->> 'id' DESC) FROM history_page), '[]'::jsonb) AS history_rows`,
+        [stateId, stockItemId, siteId, subTankId, limit, selectedGroupId, kind, reasonStatus, offset])).rows[0] ?? {};
       await client.query("COMMIT");
-      // At most (limit + 1) from each of four kinds. Sort actual times in JS so
-      // legacy malformed dates cannot make PostgreSQL reject the entire history.
-      const time = row => {
-        const raw = text(row.kind === "water" ? row.entry.measuredAt : row.kind === "loss" ? row.entry.createdAt || row.entry.date : row.entry.date);
-        const value = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00` : raw;
-        const parsed = Date.parse(/(?:Z|[+-][0-9]{2}:?[0-9]{2})$/i.test(value) ? value : `${value}+08:00`);
-        return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-      };
-      rows.sort((a, b) => time(b) - time(a) || text(b.entry.id).localeCompare(text(a.entry.id)));
-      const visible = rows.slice(0, limit);
-      sendJson(req, res, 200, { ok: true, siteId, tankGroupId: selectedGroupId, subTankId, kind, reasonStatus, limit, truncated: rows.length > limit,
+      const visible = list(page.history_rows);
+      const total = Number(page.history_total) || 0;
+      const hasMore = offset + visible.length < total;
+      // Only one fish's operational history leaves this endpoint. Audit order-release
+      // records and internal operator IDs are not part of a maintenance status row.
+      const statusRecords = visible.filter(row => row.kind === "status").map(({ entry }) => ({
+        id: entry.id, stockItemId: entry.stockItemId, previousStatus: entry.previousStatus ?? null,
+        status: entry.status, previousFeeding: Object.prototype.hasOwnProperty.call(entry,"previousFeeding") ? entry.previousFeeding : stockFeeding({status:entry.previousStatus}),
+        feeding: Object.prototype.hasOwnProperty.call(entry,"feeding") ? entry.feeding : stockFeeding(entry),
+        changedAt: entry.changedAt, operator: entry.operator, operatorName: entry.operatorName,
+        source: entry.source, siteId: entry.siteId,
+      }));
+      sendJson(req, res, 200, { ok: true, siteId, tankGroupId: selectedGroupId, subTankId, stockItemId, kind, reasonStatus,
+        limit, offset, total, hasMore, nextOffset: hasMore ? offset + visible.length : null, truncated: hasMore,
         logs: visible.filter(row => row.kind === "tank").map(row => row.entry),
-        bioRecords: visible.filter(row => row.kind === "fish").map(row => row.entry),
+        bioRecords: sanitizeBioRecords(req, state, visible.filter(row => row.kind === "fish").map(row => row.entry)),
         waterQualityRecords: visible.filter(row => row.kind === "water").map(row => row.entry),
-        lossRecords: visible.filter(row => row.kind === "loss").map(row => row.entry) });
+        lossRecords: visible.filter(row => row.kind === "loss").map(row => row.entry), statusRecords });
     } catch (error) {
       if (client) await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 500, { ok: false, error: error.statusCode ? error.message : "个人维护记录暂时无法加载，请重试" });
+      sendJson(req, res, error.statusCode || 500, { ok: false, error: error.statusCode ? error.message : "维护记录暂时无法加载，请重试" });
     } finally { client?.release(); }
     return true;
   };

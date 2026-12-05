@@ -17,7 +17,7 @@ test("stock CAS is frozen before photography and not changed by later store muta
   const stock = item("fish", { tankTransfer: { id: "old", status: "received" } });
   const rows = freeze([stock]);
   stock.subTankId = "sub-b"; stock.status = "sick"; stock.lost = true; stock.tankTransfer.id = "new";
-  assert.deepEqual(rows[0].expected, { id: "fish", subTankId: "sub-a", status: "healthy", lost: false, tankTransferId: "old" });
+  assert.deepEqual(rows[0].expected, { id: "fish", subTankId: "sub-a", status: "healthy", feeding: false, lost: false, tankTransferId: "old" });
 });
 test("submitted payload is detached from the editable draft and preserves the retry id", () => {
   const rows = freeze([item("fish")]), photos = ["/photo-a"];

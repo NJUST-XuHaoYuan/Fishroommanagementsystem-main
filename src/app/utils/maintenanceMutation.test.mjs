@@ -115,6 +115,7 @@ test("stock CAS snapshots contain only the guarded maintenance fields", () => {
     subTankId: "tank-a",
     status: "healthy",
     lost: false,
+    feeding: false,
     tankTransferId: "",
   });
 });

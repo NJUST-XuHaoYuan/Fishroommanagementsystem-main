@@ -21,6 +21,17 @@ test("empty historic audit is explained without inventing an actor", () => {
   assert.match(html, /之前的操作人和时间不作推测/);
   assert.doesNotMatch(html, /管理员/);
 });
+test("appetite changes while sick show both dimensions rather than an unchanged illness label", () => {
+  const html = renderToStaticMarkup(createElement(StockStatusHistoryList, { records: [{ id: "appetite", stockItemId: "s1", previousStatus: "sick", status: "sick", previousFeeding: false, feeding: true, changedAt: "2026-12-06T01:02:03.000Z", operator: "staff-a" }] }));
+  assert.match(html, /疾病 · 不开口/);
+  assert.match(html, /疾病 · 开口/);
+});
+test("unknown legacy appetite stays unrecorded rather than being invented", () => {
+  const html = renderToStaticMarkup(createElement(StockStatusHistoryList, { records: [{ id: "unknown-appetite", stockItemId: "s1", previousStatus: "sick", status: "healthy", previousFeeding: null, feeding: null, changedAt: "2026-12-06T01:02:03.000Z", operator: "staff-a" }] }));
+  assert.match(html, /疾病 · 开口未记录/);
+  assert.match(html, /健康 · 开口未记录/);
+  assert.doesNotMatch(html, /不开口/);
+});
 test("approval records distinguish the reviewer from the requester", () => {
   const html = renderToStaticMarkup(createElement(StockStatusHistoryList, { records: [{ id: "approval", stockItemId: "s1", previousStatus: "healthy", status: "sick", changedAt: "2026-10-29T01:02:03.000Z", operator: "admin", operatorName: "管理员甲", source: "stock_approval", requestedBy: "staff", requestedByName: "员工乙" }] }));
   for (const text of ["操作人：管理员甲", "申请人：员工乙", "审批生效"]) assert.ok(html.includes(text));

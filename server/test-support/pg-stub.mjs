@@ -193,7 +193,7 @@ function appStateRow(sql, values = []) {
       .filter((record) => String(record.cancelledAt ?? record.dispatchedAt ?? record.receivedAt ?? "") >= String(values[1] ?? ""))
       .map(({ photos, videos, text, ...record }) => record);
   }
-  if (/\bstock_target\.stock_item_count\b/.test(sql) || /\btarget_stock\s+AS\s+MATERIALIZED\b/.test(sql)) {
+  if (/\bstock_target\.stock_item_count\b/.test(sql) || /\btarget_stock\s+AS\s+MATERIALIZED\b/.test(sql) || /AS fish\(item\) WHERE item ->> 'id' = \$2/.test(sql)) {
     const list = (value) => Array.isArray(value) ? value : [];
     const stockId = String(values[1] ?? "");
     const matches = list(state.stock).filter((item) => String(item.id).trim() === stockId);
@@ -376,31 +376,29 @@ function runQuery(query, values = []) {
     });
     return result(scoped);
   }
-  if (/\bown_records AS/.test(sql)) {
-    const [, username, siteId, subTankId, limit, tankGroupId = "", kind = "", reasonStatus = ""] = values;
+  if (/\bmobile_history_records AS/.test(sql)) {
+    const [, stockItemId, siteId, subTankId, limit, tankGroupId = "", kind = "", reasonStatus = "", offset = 0] = values;
     const groupForSub = id => (state.tankGroups ?? []).find(group => (group.subTanks ?? []).some(tank => tank.id === id))?.id;
     const legacyIds = new Set((state.tankGroups ?? []).map(group => group.legacyRoomId).filter(Boolean));
     const inherited = entry => Array.isArray(entry.inheritedTankGroupIds) ? entry.inheritedTankGroupIds : [];
     const entrySite = entry => entry.siteId || (state.tankGroups ?? []).find(group => group.id === entry.tankGroupId || group.legacyRoomId === entry.tankGroupId && inherited(entry).includes(group.id))?.siteId || "nanjing";
-    const tank = (state.logs ?? []).filter(entry => (!legacyIds.has(entry.tankGroupId) || Array.isArray(entry.inheritedTankGroupIds)) && (entry.createdBy || entry.operator) === username && entrySite(entry) === siteId &&
+    const tank = stockItemId ? [] : (state.logs ?? []).filter(entry => (!legacyIds.has(entry.tankGroupId) || Array.isArray(entry.inheritedTankGroupIds)) && entrySite(entry) === siteId &&
       (!tankGroupId || (entry.tankGroupId || groupForSub(entry.subTankId)) === tankGroupId || inherited(entry).includes(tankGroupId))).map(entry => ({ kind: "tank", entry }));
     const fish = (state.bioRecords ?? []).filter(entry => {
       const item = (state.stock ?? []).find(stock => stock.id === entry.stockItemId);
-      return entry.operator === username && ["manual", ""].includes(entry.sourceType ?? "manual") && (entry.siteId || item?.siteId || "nanjing") === siteId && (!subTankId || (entry.subTankId || item?.subTankId) === subTankId) &&
+      return (stockItemId ? entry.stockItemId === stockItemId : ["manual", ""].includes(entry.sourceType ?? "manual") && (entry.siteId || item?.siteId || "nanjing") === siteId) && (!subTankId || (entry.subTankId || item?.subTankId) === subTankId) &&
         (!tankGroupId || (entry.tankGroupId || groupForSub(entry.subTankId || item?.subTankId)) === tankGroupId);
     }).map(entry => ({ kind: "fish", entry }));
-    const water = /SELECT 'water' AS kind/.test(sql) ? (state.waterQualityRecords ?? []).filter(entry => (!legacyIds.has(entry.tankGroupId) || Array.isArray(entry.inheritedTankGroupIds)) && (entry.createdBy || entry.operator) === username &&
-      entrySite(entry) === siteId && (!tankGroupId || entry.tankGroupId === tankGroupId || inherited(entry).includes(tankGroupId))).map(entry => ({ kind: "water", entry })) : [];
-    const loss = kind === "loss" ? (state.lossRecords ?? []).filter(entry => entry.operator === username && (entry.siteId || (state.tankGroups ?? []).find(group=>group.id===entry.tankGroupId)?.siteId || "nanjing") === siteId &&
+    const water = stockItemId ? [] : (state.waterQualityRecords ?? []).filter(entry => (!legacyIds.has(entry.tankGroupId) || Array.isArray(entry.inheritedTankGroupIds)) &&
+      entrySite(entry) === siteId && (!tankGroupId || entry.tankGroupId === tankGroupId || inherited(entry).includes(tankGroupId))).map(entry => ({ kind: "water", entry }));
+    const loss = kind === "loss" ? (state.lossRecords ?? []).filter(entry => (entry.siteId || (state.tankGroups ?? []).find(group=>group.id===entry.tankGroupId)?.siteId || "nanjing") === siteId &&
       (!subTankId || entry.subTankId === subTankId) && (!tankGroupId || entry.tankGroupId === tankGroupId) && (!reasonStatus || !String(entry.reason ?? "").trim())).map(entry=>({kind:"loss",entry})) : [];
-    const collections = kind === "loss" ? [loss] : [tank, fish, water];
-    const entryDate = row => row.entry.measuredAt || row.entry.createdAt || row.entry.date;
-    const timestamp = row => { const value = entryDate(row); return Date.parse(/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}+08:00`); };
-    if (/record_rank/.test(sql)) {
-      const valid = row => /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9])?/.test(entryDate(row));
-      return result(collections.flatMap(records => records.sort((a, b) => Number(valid(b)) - Number(valid(a)) || String(entryDate(b)).localeCompare(String(entryDate(a))) || b.entry.id.localeCompare(a.entry.id)).slice(0, limit)));
-    }
-    return result(collections.flat().sort((a, b) => timestamp(b) - timestamp(a) || b.entry.id.localeCompare(a.entry.id)).slice(0, limit));
+    const status = stockItemId ? (state.stockStatusHistory ?? []).filter(entry => entry.stockItemId === stockItemId && !entry.eventType).map(entry => ({kind:"status",entry})) : [];
+    const records = kind === "loss" ? loss : [...tank, ...fish, ...water, ...status];
+    const entryDate = row => row.kind === "water" ? row.entry.measuredAt : row.kind === "status" ? row.entry.changedAt : row.kind === "loss" ? row.entry.createdAt || row.entry.date : row.entry.date;
+    const timestamp = row => { const value = entryDate(row); const raw = /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value; const parsed=Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/.test(raw) ? raw : `${raw}+08:00`); return Number.isFinite(parsed)?parsed:Number.NEGATIVE_INFINITY; };
+    records.sort((a,b)=>timestamp(b)-timestamp(a)||a.kind.localeCompare(b.kind)||String(b.entry.id).localeCompare(String(a.entry.id)));
+    return result([{history_total:records.length,history_rows:records.slice(offset,offset+limit)}]);
   }
   if (/\bpicker_records\s+AS\s+MATERIALIZED\b/i.test(sql)) return result(catalogPickerPreviewRows(values));
   if (/^\s*(?:SELECT|WITH)\b/i.test(sql) && /\bFROM\s+app_state\b/i.test(sql)) {

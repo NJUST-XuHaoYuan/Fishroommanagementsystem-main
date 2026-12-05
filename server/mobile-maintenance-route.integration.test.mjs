@@ -139,9 +139,9 @@ test("single fish record rejects stale tank, loss/outbound/transfer, and retries
  assert.equal((await s.bio("PRIVATE_JY_FOLLOWER","private")).response.status,404);
 });
 
-test("personal history is site-and-owner scoped, excludes synchronized duplicates and bounds the combined result",async t=>{
+test("shared history is site scoped, excludes synchronized duplicates and bounds the combined result",async t=>{
  const s=await setup(t);ok(await s.log(log("mine")));ok(await s.log(log("other-user"),"admin"));ok(await s.bio("follower"));
- const history=await s.history("&subTankId=tank-n");ok(history);assert.deepEqual(history.body.logs.map(r=>r.id),["mine"]);assert.deepEqual(history.body.bioRecords.map(r=>r.id),["mobile-bio"]);
+ const history=await s.history("&subTankId=tank-n");ok(history);assert.deepEqual(history.body.logs.map(r=>r.id),["other-user","mine"]);assert.deepEqual(history.body.bioRecords.map(r=>r.id),["mobile-bio"]);
  const bounded=await s.history("&limit=1");ok(bounded);assert.equal(bounded.body.logs.length+bounded.body.bioRecords.length,1);assert.equal(bounded.body.truncated,true);
  assert.equal((await s.history("&subTankId=tank-j")).response.status,404);
  assert.equal((await s.history("&limit=101")).response.status,400);
@@ -162,7 +162,7 @@ test("inherited room records appear in each associated group history once global
  const before=await s.readPersistedState();
  for(const query of ["&tankGroupId=group-n","&tankGroupId=group-peer","&subTankId=peer-sub","&subTankId=tank-n2",""]){
    const history=await s.history(query);ok(history);
-   assert.deepEqual(history.body.logs.map(record=>record.id),["room-original"]);
+   assert.deepEqual(history.body.logs.map(record=>record.id),["room-original","other-operator"]);
    assert.deepEqual(history.body.waterQualityRecords.map(record=>record.id),["room-water"]);
    assert.deepEqual(history.body.logs[0].photos,original.photos);assert.equal(history.body.logs[0].tankGroupId,"old-room");
  }

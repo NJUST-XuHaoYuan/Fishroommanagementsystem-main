@@ -1,3 +1,4 @@
+import { stockFeeding } from "./stock-condition.mjs";
 import { createHash } from "node:crypto";
 import { normalizeLocalDateTime } from "./local-datetime-utils.mjs";
 
@@ -92,6 +93,7 @@ function expectedStockSnapshot(item, { includeTankTransferId = false } = {}) {
     id: String(item?.id ?? "").trim(),
     subTankId: String(item?.subTankId ?? "").trim(),
     status: String(item?.status ?? "").trim(),
+    feeding: stockFeeding(item),
     lost: Boolean(item?.lost),
   };
   if (includeTankTransferId) {
@@ -143,10 +145,12 @@ export function normalizeMaintenanceExpectedItems(expectedItems, itemIds, {
         code: "INVALID_MAINTENANCE_EXPECTED_ITEMS",
       });
     }
+    if (hasOwn(item, "feeding") && item.feeding !== null && typeof item.feeding !== "boolean") fail("库存鱼开口状态格式不正确");
     const normalizedItem = {
       id: normalizeRequiredId(item.id, "库存鱼 ID"),
       subTankId: String(item.subTankId ?? "").trim(),
       status: String(item.status ?? "").trim(),
+      feeding: stockFeeding(item),
       lost: item.lost,
     };
     if (includeTankTransferId) {

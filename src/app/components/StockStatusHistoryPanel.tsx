@@ -3,6 +3,7 @@ import { ChevronDown, History, RefreshCw } from "lucide-react";
 import { useStore } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import { batchOrderIdentityKey } from "../utils/batchOrderDialog";
+import { mobileFishStatusSummary } from "../utils/mobileFishStatus";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
@@ -11,6 +12,8 @@ export type StockStatusHistoryRecord = {
   stockItemId: string;
   previousStatus: string | null;
   status: string;
+  previousFeeding?: boolean | null;
+  feeding?: boolean | null;
   changedAt: string;
   operator: string;
   operatorName?: string;
@@ -25,6 +28,14 @@ export type StockStatusHistoryRecord = {
 };
 
 const statusLabels: Record<string, string> = { healthy: "正常", feeding: "开口", sick: "疾病" };
+function conditionLabel(record: StockStatusHistoryRecord, previous = false) {
+  const status = previous ? record.previousStatus : record.status;
+  if (previous && status == null) return "初始状态";
+  const key = previous ? "previousFeeding" : "feeding";
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? mobileFishStatusSummary(status, record[key])
+    : statusLabels[status || ""] || "未知状态";
+}
 const sourceLabels: Record<string, string> = {
   bio_details: "单只修改", batch_status: "批量修改", stock_mutation: "库存修改", stock_approval: "审批生效",
   order_return_item: "订单退掉鱼只", order_update: "订单移除鱼只", order_delete: "取消订单", order_cancel: "取消订单",
@@ -48,7 +59,7 @@ export function StockStatusHistoryList({ records }: { records: StockStatusHistor
         <p className="text-xs text-muted-foreground">操作时间：<time dateTime={record.changedAt}>{statusHistoryTime(record.changedAt)}</time></p>
       </> :
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <span className="font-medium">{record.previousStatus == null ? "初始状态" : statusLabels[record.previousStatus] || "未知状态"}<span className="mx-2" aria-label="变更为">→</span>{statusLabels[record.status] || "未知状态"}</span>
+        <span className="font-medium">{conditionLabel(record, true)}<span className="mx-2" aria-label="变更为">→</span>{conditionLabel(record)}</span>
         <time dateTime={record.changedAt} className="text-xs tabular-nums text-muted-foreground">{statusHistoryTime(record.changedAt)}</time>
       </div>}
       <div className="break-words text-muted-foreground [overflow-wrap:anywhere]">
@@ -99,7 +110,7 @@ export function StockStatusHistoryPanel({ stockItemId }: { stockItemId: string }
       <span className="flex items-center gap-1 text-xs text-muted-foreground">{expanded ? "收起" : "查看操作人和时间"}<ChevronDown className={`size-4 transition-transform motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`} aria-hidden="true" /></span>
     </Button>
     {expanded && <div id={panelId}>
-      <p className="mb-1 text-xs leading-5 text-muted-foreground">自动记录正常、开口、疾病之间的变更，以及订单解除占用后的“已售 → 未售”；单只和批量操作均保留，记录不可手工修改。</p>
+      <p className="mb-1 text-xs leading-5 text-muted-foreground">自动记录健康状态、开口状态的变更，以及订单解除占用后的“已售 → 未售”；单只和批量操作均保留，记录不可手工修改。</p>
       {current.loading && <div role="status" className="space-y-2 py-3"><span className="sr-only">正在加载状态记录</span><Skeleton className="h-5 motion-reduce:animate-none" /><Skeleton className="h-5 w-2/3 motion-reduce:animate-none" /></div>}
       {current.error && <div role="alert" className="flex flex-wrap items-center gap-3 py-3 text-sm"><p>{current.error}</p><Button type="button" variant="outline" className="min-h-11" onClick={() => setAttempt(value => value + 1)}><RefreshCw className="size-4" aria-hidden="true" />重试</Button></div>}
       {current.data && <>

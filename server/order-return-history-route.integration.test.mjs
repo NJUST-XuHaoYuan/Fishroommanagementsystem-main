@@ -207,6 +207,8 @@ test("orders-only access is limited to explicit release history and never bypass
   const query = (suffix = "", role = "editor", stockId = "release-follower") => s.request(
     `/api/stock/status-history?stockItemId=${stockId}${suffix}`, { token: s.tokens[role] });
   const allowed = await query("&eventType=order_release"); ok(allowed);
+  assert.equal(allowed.body.records[0].feeding, undefined);
+  assert.equal(allowed.body.records[0].previousFeeding, undefined);
   assert.equal(allowed.body.total, 1); assert.equal(allowed.body.records.length, 1);
   assert.equal(allowed.body.records[0].id, "release-visible"); assert.equal(allowed.body.records[0].orderNo, "OLD-ORDER");
   assert.equal(Object.hasOwn(allowed.body.records[0], "previousStatus"), false);

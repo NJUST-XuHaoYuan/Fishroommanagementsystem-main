@@ -146,7 +146,7 @@ test("historical same-site reason editing does not expose or overwrite fish now 
   assert.equal((await s.readPersistedState()).stock.find(item => item.id === "lost").lossReason, "PRIVATE_CURRENT_REASON");
 });
 
-test("personal loss history filters missing reasons before paging and never displaces normal maintenance history", async t => {
+test("shared loss history filters missing reasons before paging and never displaces normal maintenance history", async t => {
   const s = await setup(t, state => {
     state.lossRecords = Array.from({ length: 40 }, (_, i) => legacyLoss({ id: `recent-${i}`, createdAt: `2026-11-20T12:${String(i).padStart(2, "0")}:00Z`, reason: "已填" }));
     state.lossRecords.push(legacyLoss({ id: "missing", reason: "  " }), legacyLoss({ id: "other-person", operator: "pricing-admin" }), legacyLoss({ id: "other-site", siteId: "jiangyin", tankGroupId: "group-j", subTankId: "tank-j" }));
@@ -154,12 +154,13 @@ test("personal loss history filters missing reasons before paging and never disp
   });
   const normal = await s.history("&limit=1"); ok(normal); assert.deepEqual(normal.body.lossRecords, []); assert.equal(normal.body.bioRecords[0].id, "normal-history");
   const pending = await s.history("&kind=loss&reasonStatus=missing&tankGroupId=group-n&subTankId=tank-n&limit=1"); ok(pending);
-  assert.equal(pending.body.lossRecords.length, 1); assert.equal(pending.body.lossRecords[0].id, "missing"); assert.equal(pending.body.truncated, false);
+  assert.equal(pending.body.lossRecords.length, 1); assert.equal(pending.body.lossRecords[0].id, "other-person"); assert.equal(pending.body.truncated, true);
   assert.deepEqual(pending.body.bioRecords, []); assert.deepEqual(pending.body.logs, []); assert.deepEqual(pending.body.waterQualityRecords, []);
   const all = await s.history("&kind=loss&limit=2"); ok(all); assert.equal(all.body.lossRecords.length, 2); assert.equal(all.body.truncated, true);
-  assert.doesNotMatch(JSON.stringify(all.body), /other-person|other-site/);
+  assert.doesNotMatch(JSON.stringify(all.body), /other-site/);
+  assert.ok(pending.body.lossRecords.some(row => row.id === "other-person"));
   ok(await s.reason("missing", "已补", "", "admin"));
-  const after = await s.history("&kind=loss&reasonStatus=missing"); ok(after); assert.equal(after.body.lossRecords.length, 0);
+  const after = await s.history("&kind=loss&reasonStatus=missing"); ok(after); assert.deepEqual(after.body.lossRecords.map(row => row.id), ["other-person"]);
   const own = await s.history("&kind=loss&limit=100"); assert.ok(own.body.lossRecords.some(row => row.id === "missing"));
 });
 

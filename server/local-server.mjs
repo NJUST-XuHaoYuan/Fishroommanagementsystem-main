@@ -1,3 +1,4 @@
+import { preserveLegacyStockCondition } from "./stock-condition.mjs";
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -1122,7 +1123,7 @@ function mergeStockFromGenericPost(currentItems, incomingItems) {
     if (["healthy", "feeding", "sick"].includes(incomingItem.status)) next.status = incomingItem.status;
     if (Object.prototype.hasOwnProperty.call(incomingItem, "sold")) next.sold = Boolean(incomingItem.sold);
     if (Object.prototype.hasOwnProperty.call(incomingItem, "notes")) next.notes = String(incomingItem.notes ?? "");
-    return next;
+    return preserveLegacyStockCondition(next, currentItem);
   });
 }
 
@@ -4302,7 +4303,7 @@ function applyStockMutationToState(state = {}, change = {}, operator = "system",
   let upsertItems = (Array.isArray(change?.upsert) ? change.upsert : []).map((item) => {
     const stockId = String(item?.id ?? "").trim();
     const existing = pricingExistingById.get(stockId);
-    const protectedItem = preserveReceivingStockIdentity(preserveServerOwnedTankTransfer(item, existing), existing);
+    const protectedItem = preserveLegacyStockCondition(preserveReceivingStockIdentity(preserveServerOwnedTankTransfer(item, existing), existing), existing);
     return normalizeStockItem(normalizeStockPricing(
       protectedItem,
       pricingProductById.get(String(item?.productId ?? "").trim()),
@@ -8903,6 +8904,7 @@ const handlePaymentProofApi = createPaymentProofHandler({
 const handleMobileMaintenanceHistoryApi = createMobileMaintenanceHistoryHandler({
   pool, stateId, sendJson, refreshAuth: refreshLockedMaintenanceMutationAuth,
   requireSite: requireVisibleSiteForAuth, hasPermission: hasModulePermission,
+  sanitizeBioRecords: (req, state, bioRecords) => sanitizeTransferCollectionsForAuth(state, req.auth?.account, { bioRecords }).bioRecords,
 });
 
 const handleTankGroupLegacyHistoryApi = createTankGroupLegacyHistoryHandler({
@@ -12354,7 +12356,7 @@ async function handleApi(req, res, url) {
       }
       const records = stockStatusHistoryForResponse(row.status_history_records).map((record) => {
         if (canReadHealthHistory) return record;
-        const { previousStatus: _previousStatus, status: _status, ...releaseRecord } = record;
+        const { previousStatus: _previousStatus, status: _status, previousFeeding: _previousFeeding, feeding: _feeding, ...releaseRecord } = record;
         return releaseRecord;
       });
       sendJson(req, res, 200, { ok: true, stockItemId, offset, limit,
@@ -12584,7 +12586,10 @@ async function handleApi(req, res, url) {
         now: nowDatetimeInChina(),
       });
 
-      if (action === "create" && body.expectedSubTankId !== undefined && !plan.idempotent) {
+      if (action === "saveDetails" && (Object.hasOwn(body?.details ?? {}, "healthStatus") || Object.hasOwn(body?.details ?? {}, "feeding")) && body.expectedSubTankId === undefined && !plan.idempotent) {
+        throw httpError(409, "缺少当前缸位，请重新选择鱼只后修改状态", "BIO_STOCK_LOCATION_CHANGED");
+      }
+      if (["create", "saveDetails"].includes(action) && body.expectedSubTankId !== undefined && !plan.idempotent) {
         const expectedSubTankId = String(body.expectedSubTankId ?? "").trim();
         if (!expectedSubTankId || isStockInTransfer(storedStockItem) || String(storedStockItem.subTankId ?? "") !== expectedSubTankId) {
           const error = new Error("这条鱼的缸位已变化，请重新选缸后记录");
@@ -16487,7 +16492,7 @@ async function handleApi(req, res, url) {
 	            operator,
 	          }));
 	          nextStock = stock.map((item) =>
-	            idSet.has(String(item.id)) ? { ...item, status: nextStatus } : item
+	            idSet.has(String(item.id)) ? preserveLegacyStockCondition({ ...item, status: nextStatus }, item) : item
 	          );
 		          nextBioRecords = [...bioRecords, ...statusRecords];
 		          const changedIdSet = new Set(changedItems.map((item) => String(item.id)));

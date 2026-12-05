@@ -1,3 +1,4 @@
+import { stockFeeding } from "./stock-condition.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -16,7 +17,7 @@ async function setup(t, customize = () => {}) {
   });
   const batch = (items, targetStatus, clientMutationId = "status-test", role = "editor") => server.request("/api/maintenance/save", {
     token: tokens[role], body: { mode: "status", itemIds: items.map((item) => item.id), targetStatus, clientMutationId,
-      expectedItems: items.map(({ id, subTankId, status, lost }) => ({ id, subTankId, status, lost: Boolean(lost) })), operator: "forged" },
+      expectedItems: items.map(item => ({ id: item.id, subTankId: item.subTankId, status: item.status, feeding: stockFeeding(item), lost: Boolean(item.lost) })), operator: "forged" },
   });
   const stockWrite = async (change, role = "admin") => {
     const state = await server.readPersistedState();
@@ -87,23 +88,22 @@ test("status audit is protected from unknown patch keys, unauthorized sites, abs
   assert.equal((await s.history("follower", "editor")).response.status, 401);
 });
 
-test("stock creation/update and approved changes journal only actual mutations and preserve existing history", async (t) => {
+test("stock updates and approved changes journal real mutations, rejected legacy creation never journals", async (t) => {
   const s = await setup(t); const item = (await s.readPersistedState()).stock.find((entry) => entry.id === "follower");
   ok(await s.stockWrite({ upsert: [{ ...item, status: "feeding" }], deleteIds: [] }));
-  ok(await s.stockWrite({ upsert: [{ ...item, id: "new-fish", code: "new-fish", status: "sick" }], deleteIds: [] }));
-  let state = await s.readPersistedState(); assert.equal(state.stockStatusHistory.length, 2);
-  const initial = state.stockStatusHistory.find((r) => r.stockItemId === "new-fish");
-  assert.equal(initial.previousStatus, null); assert.equal(initial.status, "sick");
+  assert.equal((await s.stockWrite({ upsert: [{ ...item, id: "new-fish", code: "new-fish", status: "sick" }], deleteIds: [] })).body.code, "BATCH_RECEIVING_REQUIRED");
+  let state = await s.readPersistedState(); assert.equal(state.stockStatusHistory.length, 1);
+  assert.equal(state.stockStatusHistory.some(r => r.stockItemId === "new-fish"), false);
   const submit = await s.stockWrite({ upsert: [{ ...state.stock.find((entry) => entry.id === "follower"), status: "sick" }], deleteIds: [] }, "editor"); ok(submit);
-  assert.equal(submit.body.pendingApproval, true); assert.equal((await s.readPersistedState()).stockStatusHistory.length, 2);
+  assert.equal(submit.body.pendingApproval, true); assert.equal((await s.readPersistedState()).stockStatusHistory.length, 1);
   const approved = await s.request("/api/approvals/stock", { token: s.tokens.admin, body: { requestId: submit.body.approvalRequestId, decision: "approve" } }); ok(approved);
-  state = await s.readPersistedState(); assert.equal(state.stockStatusHistory.length, 3);
+  state = await s.readPersistedState(); assert.equal(state.stockStatusHistory.length, 2);
   const audit = state.stockStatusHistory.at(-1); assert.equal(audit.source, "stock_approval");
   assert.equal(audit.operator, "pricing-admin"); assert.equal(audit.requestedBy, "pricing-editor");
   const page = await s.history("follower", "admin", "&limit=1&offset=1"); ok(page);
   assert.equal(page.body.total, 2); assert.equal(page.body.records.length, 1); assert.equal(page.body.records[0].status, "feeding");
   const duplicateApproval = await s.request("/api/approvals/stock", { token: s.tokens.admin, body: { requestId: submit.body.approvalRequestId, decision: "approve" } });
-  assert.equal(duplicateApproval.response.status, 400); assert.equal((await s.readPersistedState()).stockStatusHistory.length, 3);
+  assert.equal(duplicateApproval.response.status, 400); assert.equal((await s.readPersistedState()).stockStatusHistory.length, 2);
 });
 
 test("rejected and invalid combined saves leave status and history unchanged", async (t) => {

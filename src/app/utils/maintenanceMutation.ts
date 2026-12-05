@@ -63,12 +63,13 @@ function canonicalValue(value: unknown): unknown {
 }
 
 export function maintenanceStockExpectedSnapshot(
-  item: Pick<StockItem, "id" | "subTankId" | "status" | "lost" | "tankTransfer">
+  item: Pick<StockItem, "id" | "subTankId" | "status" | "feeding" | "lost" | "tankTransfer">
 ): MaintenanceStockExpectedSnapshot {
   return {
     id: String(item.id),
     subTankId: String(item.subTankId ?? ""),
     status: item.status,
+    feeding: typeof item.feeding === "boolean" || item.feeding === null ? item.feeding : item.status === "feeding" ? true : item.status === "healthy" ? false : null,
     lost: item.lost === true,
     tankTransferId: item.tankTransfer?.id ?? "",
   };

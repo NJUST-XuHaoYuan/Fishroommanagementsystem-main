@@ -1,3 +1,4 @@
+import { stockFeeding } from "./stock-condition.mjs";
 import { randomUUID } from "node:crypto";
 
 const STATUSES = new Set(["healthy", "feeding", "sick"]);
@@ -24,12 +25,14 @@ export function stockStatusChanges({ before = [], after = [], account, source,
     if (!stockItemId || seen.has(stockItemId)) throw new Error("库存鱼 ID 不唯一，不能记录状态变更");
     seen.add(stockItemId);
     const oldItem = previous.get(stockItemId);
-    if (!STATUSES.has(item?.status) || oldItem?.status === item.status) return [];
+    if (!STATUSES.has(item?.status) || oldItem?.status === item.status && stockFeeding(oldItem) === stockFeeding(item)) return [];
     return [{
       id: `status_${randomUUID()}`,
       stockItemId,
       previousStatus: oldItem ? (idOf(oldItem.status) || null) : null,
       status: item.status,
+      previousFeeding: oldItem ? stockFeeding(oldItem) : null,
+      feeding: stockFeeding(item),
       changedAt,
       operator,
       operatorName: idOf(account?.name) || operator,
@@ -115,7 +118,8 @@ export function stockStatusHistoryForResponse(records) {
   return list(records).map((record) => ({
     id: idOf(record.id), stockItemId: idOf(record.stockItemId),
     previousStatus: record.previousStatus == null ? null : idOf(record.previousStatus),
-    status: idOf(record.status), changedAt: idOf(record.changedAt),
+    status: idOf(record.status), previousFeeding: Object.prototype.hasOwnProperty.call(record,"previousFeeding") ? record.previousFeeding : stockFeeding({status:record.previousStatus}),
+    feeding: Object.prototype.hasOwnProperty.call(record,"feeding") ? record.feeding : stockFeeding(record), changedAt: idOf(record.changedAt),
     operator: idOf(record.operator), operatorName: idOf(record.operatorName) || idOf(record.operator),
     source: idOf(record.source), siteId: idOf(record.siteId),
     ...(record.eventType === "order_release" ? {

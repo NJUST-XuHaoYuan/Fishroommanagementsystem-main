@@ -140,7 +140,7 @@ test('administrator configuration preserves custom parameters and historical sna
   assert.equal((await s.save({ ...edited.body.changedRecord, subTankId: 'tank-n2' }, 'admin', { createOnly: false })).response.status, 409);
 });
 
-test('personal history mixes chronological water/tank/fish records and does not leak other users, sub-tanks or sites', async t => {
+test('shared history mixes chronological water/tank/fish records across operators while preserving tank and site scope', async t => {
   const s = await setup(t, state => {
     state.bioRecords = [{ id: 'bio-own', stockItemId: 'follower', siteId: 'nanjing', subTankId: 'tank-n', date: '2026-11-01T09:30:00', operator: 'pricing-editor', sourceType: 'manual' }];
   });
@@ -148,9 +148,9 @@ test('personal history mixes chronological water/tank/fish records and does not 
   ok(await s.save(record('water-sub2', { subTankId: 'tank-n2' })));
   ok(await s.save(record('water-private', { siteId: 'jiangyin', tankGroupId: 'group-j', subTankId: 'tank-j' }), 'admin'));
   const h = await s.history('&subTankId=tank-n&limit=1'); ok(h); assert.equal(h.body.waterQualityRecords[0].id, 'water-sub2'); assert.equal(h.body.logs.length + h.body.bioRecords.length, 0); assert.equal(h.body.truncated, true);
-  const all = await s.history('&subTankId=tank-n'); ok(all); assert.deepEqual(all.body.waterQualityRecords.map(r => r.id), ['water-sub2', 'water-own']);
+  const all = await s.history('&subTankId=tank-n'); ok(all); assert.deepEqual(all.body.waterQualityRecords.map(r => r.id), ['water-sub2', 'water-own', 'water-other']);
   assert.deepEqual(all.body.bioRecords.map(r => r.id), ['bio-own']); assert.deepEqual(all.body.logs.map(r => r.id), ['legacy-water-text']);
-  const sub2 = await s.history('&subTankId=tank-n2'); ok(sub2); assert.deepEqual(sub2.body.waterQualityRecords.map(r => r.id), ['water-sub2', 'water-own']);
+  const sub2 = await s.history('&subTankId=tank-n2'); ok(sub2); assert.deepEqual(sub2.body.waterQualityRecords.map(r => r.id), ['water-sub2', 'water-own', 'water-other']);
   assert.equal((await s.history('&subTankId=tank-j')).response.status, 404);
 });
 
