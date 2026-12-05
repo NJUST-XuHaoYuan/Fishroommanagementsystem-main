@@ -1,3 +1,4 @@
+import { writePackingMedia } from "./test-support/packing-media.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -21,7 +22,7 @@ function fixture() {
     id: `correction-shipment-${index}`, orderId: order.id, siteId: "nanjing", itemStockIds: [order.items[0].stockItemId],
     status: index ? "delivered" : "outbound", shipMethod: "express", shipDate: "2026-11-02", outboundDate: "2026-11-01",
     createdAt: "2026-11-01T11:00:00", ...(index ? { shippedAt: "2026-11-02T11:00:00", deliveredAt: "2026-11-07T11:00:00" } : {}),
-    carrier: "合成快递", trackingNo: `CORRECTION-${index}`, packingProof: ["synthetic-proof-1", "synthetic-proof-2"], actualShippingFee: 0,
+    carrier: "合成快递", trackingNo: `CORRECTION-${index}`, packingProof: ["/uploads/synthetic-proof-1.jpg", "/uploads/synthetic-proof-2.jpg"], actualShippingFee: 0,
   }));
   state.operationLogs = [{ id: "prior-log", time: "2026-11-01T01:00:00Z", module: "test", action: "prior", detail: "keep prior" }];
   state.commissionLedgerV1 = { testSentinel: "fulfillment correction must not recalculate money" };
@@ -29,6 +30,7 @@ function fixture() {
 }
 async function setup(t) {
   const server = await startMutableRouteServer(fixture()); t.after(() => server.stop());
+  await writePackingMedia(server.uploadDir, ["/uploads/synthetic-proof-1.jpg", "/uploads/synthetic-proof-2.jpg"]);
   const admin = await server.login("pricing-admin", PRICING_TEST_PASSWORD);
   const staff = await server.login("pricing-editor", PRICING_TEST_PASSWORD);
   const detail = async (shipmentId = "correction-shipment-1", token = admin) => server.request(`${path}?shipmentId=${shipmentId}`, { token });
@@ -86,7 +88,7 @@ test("correction requires fresh admin-only review and uncertain shipment cannot 
   }
   ok(await server.correct("correction-shipment-0"));
   const confirm = await server.request("/api/shipments/confirm", { token: server.admin,
-    body: { shipmentId: "correction-shipment-0", packingProof: ["synthetic-proof-1", "synthetic-proof-2"] } });
+    body: { shipmentId: "correction-shipment-0", packingProof: ["/uploads/synthetic-proof-1.jpg", "/uploads/synthetic-proof-2.jpg"] } });
   assert.equal(confirm.response.status, 409, JSON.stringify(confirm.body));
   const state = await server.readPersistedState();
   const shipments = state.shipments.map(shipment => shipment.id === body.shipmentId

@@ -24,6 +24,11 @@ test("completed pickups count as actually shipped", () => {
   assert.equal(shipmentHasActuallyShipped({ status: "outbound", shipMethod: "pickup" }), true);
 });
 
+test("new pickup packing workflow remains unshipped until video-backed confirmation", () => {
+  assert.equal(shipmentHasActuallyShipped({ status: "outbound", shipMethod: "pickup", packingWorkflowVersion: 1 }), false);
+  assert.equal(shipmentHasActuallyShipped({ status: "delivered", shipMethod: "pickup", packingWorkflowVersion: 1 }), true);
+});
+
 test("order shipment checks only consider the requested order", () => {
   const shipments = [
     { orderId: "order-a", status: "outbound" },

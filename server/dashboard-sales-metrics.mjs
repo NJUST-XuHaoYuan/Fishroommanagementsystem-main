@@ -40,7 +40,7 @@ export function unshippedRefundRecordedAt(payment = {}) {
 
 function shipmentWasActuallyFulfilled(shipment = {}) {
   const status = text(shipment?.status);
-  if (shipment?.shipMethod === "pickup" && status !== "preparing") return true;
+  if (shipment?.shipMethod === "pickup" && shipment?.packingWorkflowVersion !== 1 && status !== "preparing") return true;
   return ACTUALLY_SHIPPED_STATUSES.has(status) || Boolean(text(shipment?.shippedAt));
 }
 

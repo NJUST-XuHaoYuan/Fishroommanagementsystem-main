@@ -1,0 +1,40 @@
+@media print {
+  body:has([data-shipment-picking-print]) {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  body:has([data-shipment-picking-print]) > :not([data-shipment-picking-print]) {
+    display: none !important;
+  }
+  body [data-shipment-picking-print] {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    translate: none !important;
+    scale: none !important;
+    rotate: none !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    background: white !important;
+    color: black !important;
+    animation: none !important;
+  }
+  body [data-shipment-picking-print] .shipment-picking-no-print,
+  body [data-shipment-picking-print] > button {
+    display: none !important;
+  }
+  body [data-shipment-picking-print] .shipment-picking-content { margin-top: 16px; }
+  body [data-shipment-picking-print] .shipment-picking-row { break-inside: avoid; }
+  body [data-shipment-picking-print] h3 { break-after: avoid; }
+  body [data-shipment-picking-print] .shipment-picking-checkbox { display: block !important; border-color: black; }
+  body [data-shipment-picking-print] .shipment-picking-image { width: 48px; height: 48px; }
+}

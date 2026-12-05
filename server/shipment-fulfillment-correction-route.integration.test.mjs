@@ -1,3 +1,4 @@
+import { writePackingMedia } from "./test-support/packing-media.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -11,10 +12,11 @@ async function setup(t, { shipmentStatus = "delivered", orderStatus = "completed
   state.orders[0].status = orderStatus;
   state.shipments = [{ id: "correction-shipment", orderId: "proof-order", siteId: "nanjing", status: shipmentStatus, shipMethod: "express",
     shipDate: "2026-11-01", outboundDate: "2026-11-01", createdAt: "2026-11-01T10:00:00", shippedAt: "2026-11-04T10:00:00", deliveredAt: "2026-11-09T10:00:00",
-    itemStockIds: ["proof-fish"], carrier: "顺丰", trackingNo: "ORIGINAL", packingProof: ["one", "two"], actualShippingFee: 0, notes: "原始履约记录" }];
+    itemStockIds: ["proof-fish"], carrier: "顺丰", trackingNo: "ORIGINAL", packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"], actualShippingFee: 0, notes: "原始履约记录" }];
   state.operationLogs = [{ id: "original", detail: "历史日志不能改写" }]; state.commissionLedgerV1 = { source: "opaque-original-marker" };
   customize(state);
   const server = await startMutableRouteServer(fixture); t.after(server.stop);
+  await writePackingMedia(server.uploadDir, ["/uploads/one.jpg", "/uploads/two.jpg"]);
   const tokens = {};
   for (const role of ["admin", "editor", "viewer"]) tokens[role] = await server.login(`pricing-${role}`, PRICING_TEST_PASSWORD);
   const get = (role = "admin", shipmentId = "correction-shipment") => server.request(`${path}?shipmentId=${shipmentId}`, { token: tokens[role] });
@@ -81,7 +83,7 @@ test("unknown actual facts block ordinary confirmation, receipt and completion w
   for (const shipmentStatus of ["outbound", "shipped", "delivered"]) {
     const s = await setup(t, { shipmentStatus, orderStatus: shipmentStatus === "delivered" ? "completed" : "shipped" }); ok(await s.save(await s.draft()));
     const before = await s.readPersistedState();
-    for (const [route, body] of [["/api/shipments/confirm", { shipmentId: "correction-shipment", packingProof: ["one", "two"] }],
+    for (const [route, body] of [["/api/shipments/confirm", { shipmentId: "correction-shipment", packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"] }],
       ["/api/shipments/deliver", { shipmentId: "correction-shipment" }], ["/api/orders/complete", { orderId: "proof-order" }]]) {
       const result = await s.request(route, { token: s.tokens.admin, body }); assert.equal(result.response.status, 409, JSON.stringify(result.body));
       assert.equal(result.body.code, "FULFILLMENT_CORRECTION_UNCERTAIN");
@@ -95,7 +97,7 @@ test("known actual shipment with unconfirmed receipt may be manually confirmed w
     const s = await setup(t, { shipmentStatus: "outbound", orderStatus: "shipped", customize: state => { delete state.commissionLedgerV1; } });
     ok(await s.save(await s.draft({ shippingTimeStatus: "known", actualShippedAt: "2026-11-18T11:00:00", receiptStatus })));
     const before = await s.readPersistedState();
-    const confirmed = await s.request("/api/shipments/confirm", { token: s.tokens.admin, body: { shipmentId: "correction-shipment", packingProof: ["one", "two"] } }); ok(confirmed);
+    const confirmed = await s.request("/api/shipments/confirm", { token: s.tokens.admin, body: { shipmentId: "correction-shipment", packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"] } }); ok(confirmed);
     const after = await s.readPersistedState(); const shipment = after.shipments[0];
     assert.equal(shipment.status, "shipped");
     for (const field of ["shipDate", "shippedAt", "deliveredAt", "outboundDate", "createdAt"]) assert.equal(shipment[field], before.shipments[0][field], field);

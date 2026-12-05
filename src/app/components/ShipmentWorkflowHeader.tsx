@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, Camera, ChevronDown, CircleDollarSign, Clock, MapPin, PackageCheck, RotateCcw, Truck } from "lucide-react";
+import { AlertTriangle, Camera, ClipboardList, ChevronDown, CircleDollarSign, Clock, MapPin, PackageCheck, RotateCcw, Truck } from "lucide-react";
 import type { Order, Shipment } from "../store";
 import { orderShippingFeeMode, shipmentHasPendingActualShippingFee } from "../utils/orderFees";
 import { canEditShipmentActualShippingFee } from "../utils/shipmentFee";
@@ -16,6 +16,7 @@ type Props = {
   onProgress?: () => void;
   onEditFee?: () => void;
   onViewProof?: () => void;
+  onViewPickingSlip?: () => void;
   onCorrect?: () => void;
   onCancel?: () => void;
 };
@@ -31,7 +32,7 @@ function recordedTime(value?: string) {
 }
 
 /** Shipment facts, the next routine action, and corrections have separate places. */
-export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, statusBadge, onProgress, onEditFee, onViewProof, onCorrect, onCancel }: Props) {
+export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, statusBadge, onProgress, onEditFee, onViewProof, onViewPickingSlip, onCorrect, onCancel }: Props) {
   const pickup = shipment.shipMethod === "pickup";
   const outbound = shipment.status === "outbound";
   const editable = !["completed", "cancelled"].includes(order.status);
@@ -47,6 +48,7 @@ export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, sta
   const feeKnown = Number.isFinite(fee) && (fee > 0 || (fee === 0 && Boolean(shipment.actualShippingFeeRecordedAt)));
   const showEditFee = Boolean(onEditFee && !pickup && canEditShipmentActualShippingFee(shipment, mode, order.status));
   const proofs = shipmentPackingProofs(shipment);
+  const videoCount = (shipment.packingVideos ?? []).filter(value => typeof value === "string" && value.trim()).length;
   const unknownFacts = correction ? [
     fulfillment?.shippingTimePending ? "实际发货时间" : "",
     correction.receiptStatus === "unknown" ? "收货情况" : "",
@@ -65,13 +67,16 @@ export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, sta
         <p className="mt-2 break-words text-sm">{pickup ? "上门自取" : shipment.carrier || "承运方未登记"}{!pickup && <span className="ml-2 text-muted-foreground">{shipment.trackingNo ? `运单号 ${shipment.trackingNo}` : "运单号未填写"}</span>}</p>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">{recordLabel}：{recordedTime(recordTime)}</p>
       </div>
+      <div className="flex flex-wrap items-start gap-2">
+      {onViewPickingSlip && <Button type="button" variant="outline" className="min-h-[44px]" onClick={onViewPickingSlip}><ClipboardList className="size-4" aria-hidden="true" />出库单</Button>}
       {showProgress && <div className="flex w-full flex-col items-start gap-1.5 sm:w-auto sm:max-w-72 sm:items-end">
         <Button type="button" className="h-auto min-h-[44px] max-w-full whitespace-normal" disabled={outbound && Boolean(fulfillment?.shippingTimePending)} onClick={onProgress}>
           {outbound ? <Camera className="size-4" aria-hidden="true" /> : <PackageCheck className="size-4" aria-hidden="true" />}
-          {outbound ? pickup ? "上传照片并确认自提" : "上传照片并发货" : "登记收货结果"}
+          {outbound ? pickup ? "上传视频并确认自提" : "上传照片并发货" : "登记收货结果"}
         </Button>
-        <p className="text-xs leading-5 text-muted-foreground sm:text-right">{outbound ? "至少 2 张：捞鱼照片、封箱前照片。" : canCancel ? "客户收到后登记签收；发现损耗可报损。" : "客户收到后登记签收；损耗请联系订单负责人。"}</p>
+        <p className="text-xs leading-5 text-muted-foreground sm:text-right">{outbound ? pickup ? "至少 1 段打包前鱼只视频。" : "至少 2 张：捞鱼照片、封箱前照片。" : canCancel ? "客户收到后登记签收；发现损耗可报损。" : "客户收到后登记签收；损耗请联系订单负责人。"}</p>
       </div>}
+      </div>
     </div>
 
     {needsAttention && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-amber-200 pt-3">
@@ -95,7 +100,7 @@ export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, sta
         {!pickup && mode !== "collect" && <p className="mt-1 text-xs leading-5 text-muted-foreground">{feePending || !feeKnown ? "费用确定后补录，不影响发货或签收。" : mode === "free" ? "商家承担，不向客户收取。" : "按实际运费结算，收退差额在收银台登记。"}</p>}
       </div>
       <div className="min-w-0 flex-1 basis-40">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"><Camera className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="text-muted-foreground">打包照片</span><span className="font-medium">{proofs.length ? `${proofs.length} 张` : "未上传"}</span>{proofs.length > 0 && onViewProof && <Button type="button" variant="ghost" className="min-h-[44px] px-2 text-sm" onClick={onViewProof}>查看照片</Button>}</div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"><Camera className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="text-muted-foreground">{pickup ? "打包视频" : "打包照片"}</span><span className="font-medium">{pickup ? videoCount ? `${videoCount} 段` : "未上传" : proofs.length ? `${proofs.length} 张` : "未上传"}</span>{(proofs.length > 0 || videoCount > 0) && onViewProof && <Button type="button" variant="ghost" className="min-h-[44px] px-2 text-sm" onClick={onViewProof}>{pickup ? "查看凭证" : "查看照片"}</Button>}</div>
       </div>
     </div>
 

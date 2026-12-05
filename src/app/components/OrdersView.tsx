@@ -110,6 +110,7 @@ import {
   SHIPPING_FEE_MODE_OPTIONS,
 } from "../utils/orderFees";
 import { ShipmentProofDialog, shipmentPackingProofs } from "./ShipmentProofDialog";
+import { ShipmentPickingSlipDialog } from "./ShipmentPickingSlipDialog";
 import { ShipmentCancelDialog } from "./ShipmentCancelDialog";
 import { ShipmentFulfillmentCorrectionDialog, ShipmentFulfillmentRecord } from "./ShipmentFulfillmentCorrectionDialog";
 import { fulfillmentCorrectionCanApply, shipmentFulfillmentState } from "../utils/shipmentFulfillmentCorrection";
@@ -346,7 +347,7 @@ function countsAsFulfillmentShipment(shipment: Shipment): boolean {
 }
 
 function shipmentHasActuallyShipped(shipment: Shipment): boolean {
-  if (shipment.shipMethod === "pickup" && shipment.status !== "preparing") return true;
+  if (shipment.shipMethod === "pickup" && shipment.packingWorkflowVersion !== 1 && shipment.status !== "preparing") return true;
   return ["shipped", "delivered", "damaged"].includes(shipment.status) ||
     Boolean(String(shipment.shippedAt ?? "").trim());
 }
@@ -2204,9 +2205,9 @@ export function ShipmentActualShippingFeeFields({
   );
 }
 
-function ShipmentActionDialog({
+export function ShipmentActionDialog({
   shipment, order, open, saving = false, onOpenChange, onDelivered, onDamage, onCancelShipment, onConfirmShipment,
-  onSaveActualShippingFee, mode = "fulfillment",
+  onSaveActualShippingFee, onSavePackingProof, mode = "fulfillment",
 }: {
   mode?: "fulfillment" | "fee";
   shipment: Shipment | null;
@@ -2217,10 +2218,27 @@ function ShipmentActionDialog({
   onDelivered: (shipment: Shipment) => void;
   onDamage?: (shipment: Shipment) => void;
   onCancelShipment?: (shipment: Shipment) => void;
-  onConfirmShipment: (shipment: Shipment, packingProof: string[]) => void;
+  onConfirmShipment: (shipment: Shipment, packingProof: string[], packingVideos: string[]) => void | Promise<void>;
+  onSavePackingProof: (shipment: Shipment, photos: string[], videos: string[], expectedPhotos: string[], expectedVideos: string[]) => Promise<Shipment>;
   onSaveActualShippingFee: (shipment: Shipment, actualShippingFee: number) => boolean | Promise<boolean>;
 }) {
-  const [packingProof, setPackingProof] = useState<string[]>([]);
+  const { state, activeSiteId } = useStore();
+  const packingContext = JSON.stringify([shipment?.id, order?.id, activeSiteId, captureNewCustomerSession()?.key, state.user?.username, open]);
+  const packingContextRef = useRef(packingContext); packingContextRef.current = packingContext;
+  const [packingMedia, setPackingMedia] = useState<{ photos: string[]; videos: string[] }>({ photos: [], videos: [] });
+  const [savedPackingMedia, setSavedPackingMedia] = useState<{ photos: string[]; videos: string[] }>({ photos: [], videos: [] });
+  const [savingPackingProof, setSavingPackingProof] = useState(false);
+  const [packingError, setPackingError] = useState("");
+  const [packingSaved, setPackingSaved] = useState(false);
+  const packingSaveLock = useRef(false);
+  useEffect(() => { setPackingError(""); setPackingSaved(false); }, [packingMedia]);
+  const packingProof = packingMedia.photos;
+  const packingVideos = packingMedia.videos;
+  const setPackingProof = (photos: string[]) => { setPackingSaved(false); setPackingMedia(draft => ({ ...draft, photos })); };
+  const packingVideoRef = useRef<HTMLInputElement>(null);
+  const { uploadVideos, isUploading: videoUploading, uploadStatus: videoUploadStatus } = useRecordMediaUpload(
+    setPackingMedia, open && !!shipment && shipment.status === "outbound" && !saving && !savingPackingProof, packingContext,
+  );
   const [proofUploading, setProofUploading] = useState(false);
   const [actualShippingFee, setActualShippingFee] = useState(0);
   const [savingShippingFee, setSavingShippingFee] = useState(false);
@@ -2230,19 +2248,21 @@ function ShipmentActionDialog({
 
   useEffect(() => {
     if (open && shipment) {
-      setPackingProof([...(shipment.packingProof ?? [])]);
+      setPackingMedia({ photos: [...(shipment.packingProof ?? [])], videos: [...(shipment.packingVideos ?? [])] });
+      setSavedPackingMedia({ photos: [...(shipment.packingProof ?? [])], videos: [...(shipment.packingVideos ?? [])] });
+      setPackingError(""); setPackingSaved(false); setSavingPackingProof(false); packingSaveLock.current = false;
       setActualShippingFee(Number(shipment.actualShippingFee ?? 0));
       setSavingShippingFee(false);
       setActualShippingFeeError("");
       setActualShippingFeeSaved(false);
     }
-  }, [open, shipment?.id, mode]);
+  }, [packingContext, mode]);
 
   if (!shipment) return null;
   const method = shipment.shipMethod === "pickup" ? "上门自取" : (shipment.carrier || "快递");
   const shippingFeeMode = orderShippingFeeMode(order);
   const shippingFeePending = !!order && shipmentHasPendingActualShippingFee(order, shipment);
-  const actionLocked = saving || savingShippingFee || proofUploading;
+  const actionLocked = saving || savingShippingFee || proofUploading || videoUploading || savingPackingProof;
   const editableOrder = !!order && !["completed", "cancelled"].includes(order.status);
 
   const saveActualShippingFee = async () => {
@@ -2306,13 +2326,26 @@ function ShipmentActionDialog({
   </Dialog>;
 
   if (shipment.status === "outbound") {
-    const confirmShipment = () => {
-      if (shipmentFulfillmentState(shipment)?.shippingTimePending) return toast.error("实际发货时间尚未核实，请管理员先在“更正发货与签收时间”中核对。");
-      if (packingProof.length < 2) {
-        toast.error("请至少上传 2 张打包凭证：捞鱼照片和封箱前照片");
+    const savePackingProof = async (confirmAfterSave = false) => {
+      if (actionLocked || packingSaveLock.current || !editableOrder) return;
+      if (confirmAfterSave && shipmentFulfillmentState(shipment)?.shippingTimePending) return toast.error("实际发货时间尚未核实，请管理员先在“更正履约记录”中核对。");
+      if (confirmAfterSave && (shipment.shipMethod === "pickup" ? packingVideos.length < 1 : packingProof.length < 2)) {
+        setPackingError(shipment.shipMethod === "pickup" ? "请至少上传 1 段打包前鱼只视频" : "请至少上传 2 张打包凭证：捞鱼照片和封箱前照片");
         return;
       }
-      onConfirmShipment(shipment, packingProof);
+      const requestContext = packingContext;
+      packingSaveLock.current = true; setSavingPackingProof(true); setPackingError(""); setPackingSaved(false);
+      try {
+        const updated = await onSavePackingProof(shipment, packingProof, packingVideos, savedPackingMedia.photos, savedPackingMedia.videos);
+        if (packingContextRef.current !== requestContext) return;
+        const nextSaved = { photos: [...(updated.packingProof ?? [])], videos: [...(updated.packingVideos ?? [])] };
+        setSavedPackingMedia(nextSaved); setPackingSaved(true);
+        if (confirmAfterSave) await onConfirmShipment(updated, nextSaved.photos, nextSaved.videos);
+      } catch (cause) {
+        if (packingContextRef.current === requestContext) setPackingError(cause instanceof Error ? cause.message : "凭证保存失败，请重试");
+      } finally {
+        if (packingContextRef.current === requestContext) { packingSaveLock.current = false; setSavingPackingProof(false); }
+      }
     };
 
     return (
@@ -2325,7 +2358,7 @@ function ShipmentActionDialog({
           className={`max-w-2xl max-h-[90dvh] overflow-y-auto ${actionLocked ? "[&_[data-slot=dialog-close]]:pointer-events-none [&_[data-slot=dialog-close]]:opacity-30" : ""}`}
         >
           <DialogHeader>
-            <DialogTitle>{shipment.shipMethod === "pickup" ? "上传照片并确认自提" : "上传打包照片并确认发货"}</DialogTitle>
+            <DialogTitle>{shipment.shipMethod === "pickup" ? "上传视频并确认自提" : "上传打包照片并确认发货"}</DialogTitle>
           </DialogHeader>
           <div className="grid gap-4">
             <div className="rounded-lg border bg-muted/30 p-3 text-sm flex flex-col gap-1">
@@ -2338,13 +2371,20 @@ function ShipmentActionDialog({
             {shipment.fulfillmentCorrection && <><ShipmentFulfillmentRecord shipment={shipment} /><p className="text-xs leading-5 text-muted-foreground">如需更正核对内容，请由管理员使用“更正发货与签收时间”；已核实发货时间后可继续确认发货。</p></>}
 
             <div className="grid gap-2">
-              <Label>打包照片<span className="text-red-500 ml-0.5">*</span></Label>
-              <ProofUploader key={shipment.id} images={packingProof} disabled={saving || savingShippingFee} onUploadingChange={setProofUploading} onChange={setPackingProof} />
-              <p className="text-xs text-muted-foreground">
-                至少上传 2 张：鱼捞出后的照片、封箱前照片。{shipment.shipMethod === "pickup" ? "上传后点击「确认自提」完成此次自提。" : "上传后点击「确认发货」才会进入运输中。"}
-              </p>
+              <Label>{shipment.shipMethod === "pickup" ? "打包前鱼只视频" : "打包照片"}<span className="text-red-500 ml-0.5">*</span></Label>
+              {shipment.shipMethod === "pickup" ? <>
+                <input ref={packingVideoRef} type="file" accept={ORIGINAL_VIDEO_ACCEPT} multiple className="hidden" disabled={actionLocked} onChange={event => { void uploadVideos(event.target.files); event.target.value = ""; }} />
+                <div className="flex flex-wrap gap-2">{packingVideos.map((src, index) => <div key={`${src}:${index}`} className="flex items-center gap-1 rounded-md border p-1">
+                  <MediaPreviewTrigger src={src} mediaType="video" title={`打包前鱼只视频 ${index + 1}`} className="flex min-h-11 items-center gap-2 px-3 text-sm"><Video className="size-4" />视频 {index + 1}</MediaPreviewTrigger>
+                  <Button type="button" variant="ghost" className="min-h-11" disabled={actionLocked} aria-label={`删除打包视频 ${index + 1}`} onClick={() => setPackingMedia(draft => ({ ...draft, videos: draft.videos.filter((_, i) => i !== index) }))}>删除</Button>
+                </div>)}</div>
+                <Button type="button" variant="outline" className="min-h-11 w-fit" disabled={actionLocked} onClick={() => packingVideoRef.current?.click()}><Video className="size-4" />{videoUploading ? videoUploadStatus || "视频上传中…" : "上传打包前视频"}</Button>
+              </> : <ProofUploader key={shipment.id} images={packingProof} disabled={actionLocked} onUploadingChange={setProofUploading} onChange={setPackingProof} />}
+              <p className="text-xs text-muted-foreground">{shipment.shipMethod === "pickup" ? "至少上传 1 段打包前鱼只视频，确认实物后点击「确认自提」。" : "至少上传 2 张：鱼捞出后的照片、封箱前照片。点击「确认发货」后进入运输中。"}</p>
             </div>
 
+            {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
+            {packingSaved && JSON.stringify(packingMedia) === JSON.stringify(savedPackingMedia) && <p role="status" className="text-sm text-emerald-700">凭证已保存，可稍后继续确认{shipment.shipMethod === "pickup" ? "自提" : "发货"}。</p>}
             <div className="rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-xs text-sky-800">
               已出库的鱼已经不在缸内显示；如果出库点错，{onCancelShipment ? "可以在真正发货前取消出库。" : "请联系订单负责人或管理员取消出库。"}
               {shipment.transferDispatch && " 在途直接出库的鱼取消后恢复移缸在途，不会自动回到原缸。"}
@@ -2360,7 +2400,8 @@ function ShipmentActionDialog({
               <RotateCcw className="size-4 mr-1" />
               取消出库
             </Button>}
-            <Button className="min-h-11" onClick={confirmShipment} disabled={actionLocked || !editableOrder || Boolean(shipmentFulfillmentState(shipment)?.shippingTimePending)}>
+            <Button type="button" variant="outline" className="min-h-11" disabled={actionLocked || !editableOrder} onClick={() => void savePackingProof(false)}>保存凭证</Button>
+            <Button className="min-h-11" onClick={() => void savePackingProof(true)} disabled={actionLocked || !editableOrder || Boolean(shipmentFulfillmentState(shipment)?.shippingTimePending)}>
               <Truck className="size-4 mr-1" />
               {saving ? "保存中..." : shipment.shipMethod === "pickup" ? "确认自提" : "确认发货"}
             </Button>
@@ -4049,6 +4090,8 @@ function ItemsWithShipments({
 }) {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [proofShipment, setProofShipment] = useState<{ shipment: Shipment; number: number } | null>(null);
+  const [pickingShipmentId, setPickingShipmentId] = useState<string | null>(null);
+  useEffect(() => { setPickingShipmentId(null); }, [order.id]);
 
   const replacementSide = (replacement: ShipmentDamageReplacement, side: "original" | "replacement") => {
     const stockItemId = side === "original" ? replacement.originalStockItemId : replacement.replacementStockItemId;
@@ -4169,7 +4212,8 @@ function ItemsWithShipments({
               statusBadge={<ShipmentStatusBadge shipment={sh} />}
               onProgress={onShipmentAction ? () => onShipmentAction(sh) : undefined}
               onEditFee={onEditShipmentFee && canEditShipmentActualShippingFee(sh, orderShippingFeeMode(order), order.status) ? () => onEditShipmentFee(sh) : undefined}
-              onViewProof={packingProofs.length ? () => setProofShipment({ shipment: sh, number: si + 1 }) : undefined}
+              onViewProof={packingProofs.length || sh.packingVideos?.length ? () => setProofShipment({ shipment: sh, number: si + 1 }) : undefined}
+              onViewPickingSlip={() => setPickingShipmentId(sh.id)}
               onCorrect={onCorrectFulfillment && sh.status !== "preparing" ? () => onCorrectFulfillment(sh) : undefined}
               onCancel={onCancelShipment && ["outbound", "shipped"].includes(sh.status) ? () => onCancelShipment(sh) : undefined}
             />
@@ -4273,6 +4317,7 @@ function ItemsWithShipments({
         open={!!proofShipment}
         onOpenChange={(nextOpen) => { if (!nextOpen) setProofShipment(null); }}
       />
+      <ShipmentPickingSlipDialog shipmentId={pickingShipmentId} onClose={() => setPickingShipmentId(null)} />
     </>
   );
 }
@@ -4336,6 +4381,8 @@ function OrderDetailDialog({
   const editSaveLock = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shipDialogOpen, setShipDialogOpen] = useState(false);
+  const [pickingShipmentId, setPickingShipmentId] = useState<string | null>(null);
+  useEffect(() => { setPickingShipmentId(null); }, [businessContextKey, open]);
   const [orderTransferSnapshot, setOrderTransferSnapshot] = useState<{ orderId: string; viewerKey: string; items: StockTransferListItem[] } | null>(null);
   const [orderTransfersLoading, setOrderTransfersLoading] = useState(false);
   const [orderTransfersError, setOrderTransfersError] = useState("");
@@ -4899,29 +4946,51 @@ function OrderDetailDialog({
     return true;
   };
 
-  const confirmOutboundShipment = async (shipment: Shipment, packingProof: string[]) => {
+  const saveShipmentPackingProof = async (shipment: Shipment, photos: string[], videos: string[], expectedPhotos: string[], expectedVideos: string[]): Promise<Shipment> => {
+    if (!order || !permission.requirePermission("update")) throw new Error("当前账号没有发货操作权限");
+    if (shipment.orderId !== order.id || shipment.status !== "outbound" || ["completed", "cancelled"].includes(order.status)) throw new Error("当前订单或出库单状态已变化，请重新打开核对");
+    const session = captureNewCustomerSession();
+    const requestContext = businessContextKey;
+    if (!session) throw new Error("登录已过期，请重新登录后操作");
+    const result = await postOrderApi("shipments/packing-proof", {
+      shipmentId: shipment.id, packingProof: photos, packingVideos: videos,
+      expectedPackingProof: expectedPhotos, expectedPackingVideos: expectedVideos,
+    });
+    if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) throw new Error("页面已切换，请重新打开出库单查看保存结果");
+    if (!result.shipment || result.shipment.id !== shipment.id || result.shipment.orderId !== order.id) throw new Error("未返回有效出库单，请刷新后重试");
+    applyOrderApiResult(setState, result, { session, requireExistingShipmentId: shipment.id, shouldApply: () => businessContextRef.current === requestContext });
+    setShipmentAction(current => current?.id === shipment.id ? result.shipment : current);
+    return result.shipment;
+  };
+
+  const confirmOutboundShipment = async (shipment: Shipment, packingProof: string[], packingVideos: string[]) => {
     if (!order) return;
     if (!permission.requirePermission("update")) return;
     if (shipmentConfirmSaving) return;
+    const session = captureNewCustomerSession();
+    const requestContext = businessContextKey;
+    if (!session) return toast.error("登录已过期，请重新登录后操作");
     if (["completed", "cancelled"].includes(order.status)) return toast.error("已完成或已取消订单不能再确认发货");
     if (shipment.status !== "outbound") return toast.error("只有已出库的商品可以确认发货");
     if (shipmentFulfillmentState(shipment)?.shippingTimePending) return toast.error("实际发货时间尚未核实，请管理员先在“更正发货与签收时间”中核对。");
-    if (packingProof.length < 2) return toast.error("请至少上传 2 张打包凭证");
-    if (!confirmWrite("发货", "将保存打包凭证，并把该出库单改为已发货。")) return;
+    if (shipment.shipMethod === "pickup" ? packingVideos.length < 1 : packingProof.length < 2) return toast.error(shipment.shipMethod === "pickup" ? "请至少上传 1 段打包前鱼只视频" : "请至少上传 2 张打包凭证");
+    if (!confirmWrite(shipment.shipMethod === "pickup" ? "确认自提" : "发货", shipment.shipMethod === "pickup" ? "将保存打包前视频，并确认客户已自提。" : "将保存打包照片，并把该出库单改为已发货。")) return;
     shipmentFeeRequestSequence.current += 1;
     setShipmentConfirmSaving(true);
     try {
       const result = await postOrderApi("shipments/confirm", {
         shipmentId: shipment.id,
-        packingProof,
+        expectedPackingProof: packingProof,
+        expectedPackingVideos: packingVideos,
       });
-      applyOrderApiResult(setState, result);
+      if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return;
+      applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
       setShipmentAction(null);
       toast.success(shipment.shipMethod === "pickup" ? "已上传凭证并确认自取完成" : "已上传凭证并确认发货");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存失败，请重试");
+      if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
     } finally {
-      setShipmentConfirmSaving(false);
+      if (businessContextRef.current === requestContext) setShipmentConfirmSaving(false);
     }
   };
 
@@ -4960,6 +5029,9 @@ function OrderDetailDialog({
   const handleShipFromDetail = async (data: ShipFormData) => {
     if (!order) return false;
     if (!permission.requirePermission("update")) return false;
+    const session = captureNewCustomerSession();
+    const requestContext = businessContextKey;
+    if (!session) { toast.error("登录已过期，请重新登录后操作"); return false; }
     const lostSelected = data.selectedItemIds.filter((id) => getAccessibleStockItem(id)?.lost);
     if (lostSelected.length > 0) { toast.error("已损耗商品不能出库，请先从订单中删除"); return false; }
     const selectedTransfers = data.selectedItemIds.flatMap((stockItemId) => {
@@ -4975,8 +5047,8 @@ function OrderDetailDialog({
       }
     }
     const standardConfirmDetail = data.shipMethod === "pickup"
-      ? `将确认 ${data.selectedItemIds.length} 条商品上门自取并直接签收。`
-      : `将出库 ${data.selectedItemIds.length} 条商品，后续需上传打包凭证再确认发货。`;
+      ? `将出库 ${data.selectedItemIds.length} 条商品并生成出库单，上传至少 1 段打包前鱼只视频后再确认自提。`
+      : `将出库 ${data.selectedItemIds.length} 条商品并生成出库单，上传至少 2 张打包照片后再确认发货。`;
     const dispatchSiteName = state.sites.find((site) => site.id === transferDispatch?.siteId)?.name ?? transferDispatch?.siteId;
     const proofSummary = orderPaymentProofSummary(order, calcAmountDue(order, state.shipments));
     const proofNotice = proofSummary.creditAmount > 0
@@ -4984,7 +5056,7 @@ function OrderDetailDialog({
       : proofSummary.pendingProofAmount > 0 ? "付款凭证尚待财务核验，允许发货；核验通过后才确认到账。" : "收款已核销。";
     const confirmDetail = standardConfirmDetail + proofNotice + (transferDispatch
       ? `其中 ${transferDispatch.items.length} 条移缸在途鱼将从${dispatchSiteName}直接出库，结束在途，不登记签收入缸。` : "");
-    if (!confirmWrite(data.shipMethod === "pickup" ? "确认自提" : "出库", confirmDetail)) return false;
+    if (!confirmWrite("出库", confirmDetail)) return false;
     try {
       const result = await postOrderApi("shipments/outbound", {
         orderId: order.id,
@@ -4998,15 +5070,17 @@ function OrderDetailDialog({
         ...(transferDispatch ? { transferDispatch } : {}),
         operator: state.user?.username ?? "system",
       });
-      applyOrderApiResult(setState, result);
+      if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return false;
+      applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
+      if (result.shipment?.id && result.shipment.orderId === order.id) setPickingShipmentId(result.shipment.id);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存失败，请重试");
+      if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
       return false;
     }
     setShipDialogOpen(false);
     const shippingFeeMode = orderShippingFeeMode(order);
     if (data.shipMethod === "pickup") {
-      toast.success("已确认上门自取签收");
+      toast.success("已生成出库单，上传打包前鱼只视频后确认自提");
     } else if (shippingFeeMode === "collect") {
       toast.success("已出库，运费到付，不计订单应收");
     } else {
@@ -5745,6 +5819,7 @@ function OrderDetailDialog({
         onCancelShipment={canUpdateBusiness ? cancelShipment : undefined}
         onConfirmShipment={confirmOutboundShipment}
         onSaveActualShippingFee={saveShipmentActualShippingFee}
+        onSavePackingProof={saveShipmentPackingProof}
       />
 
       {cancelShipmentTarget && <ShipmentCancelDialog
@@ -5780,6 +5855,8 @@ function OrderDetailDialog({
         onOpenChange={(o) => { if (!o) setDamageShipment(null); }}
         onSubmit={reportShipmentDamage}
       />
+
+      <ShipmentPickingSlipDialog shipmentId={open ? pickingShipmentId : null} onClose={() => setPickingShipmentId(null)} />
 
       <ShipDialog
         order={order}

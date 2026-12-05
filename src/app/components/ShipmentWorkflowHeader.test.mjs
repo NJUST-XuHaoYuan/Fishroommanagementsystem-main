@@ -44,7 +44,7 @@ test("pickup and collect never offer freight editing despite a supplied callback
   const pickup = render({ shipMethod: "pickup", status: "delivered", packingProof: [] });
   assert.match(pickup, /自提无需运费/); assert.match(pickup, /未上传/); assert.doesNotMatch(pickup, /修改运费|补录运费|登记收货结果|运单号|无需上传/);
   const legacyPickup = render({ shipMethod: "pickup", status: "outbound", packingProof: [] });
-  assert.ok(button(legacyPickup, "上传照片并确认自提")); assert.match(legacyPickup, /至少 2 张/);
+  assert.ok(button(legacyPickup, "上传视频并确认自提")); assert.match(legacyPickup, /至少 1 段打包前鱼只视频/);
   const collect = render({}, { order: { ...order, shippingFeeMode: "collect" } });
   assert.match(collect, /到付，客户付给承运方/); assert.doesNotMatch(collect, /修改运费|补录运费/);
 });
@@ -74,4 +74,15 @@ test("closed orders and absent capabilities do not gain mutation controls", () =
   }
   const readOnly = render({}, { onProgress: undefined, onEditFee: undefined, onViewProof: undefined, onCorrect: undefined, onCancel: undefined });
   assert.doesNotMatch(readOnly, /<button|<details/); assert.match(readOnly, /¥36\.00/);
+});
+
+
+test("picking slip remains accessible for reading and printing alongside shipment progress", () => {
+  const html = render({ status: "outbound" }, { onViewPickingSlip: noop });
+  assert.ok(button(html, "出库单"));
+  assert.ok(html.indexOf("出库单") < html.indexOf("更多操作"));
+  const closed = render({ status: "delivered" }, { order: { ...order, status: "completed" }, onViewPickingSlip: noop });
+  assert.ok(button(closed, "出库单"));
+  const pickup = render({ status: "outbound", shipMethod: "pickup", packingVideos: ["video"] });
+  assert.match(pickup, /打包视频/); assert.match(pickup, /1 段/); assert.ok(button(pickup, "查看凭证"));
 });

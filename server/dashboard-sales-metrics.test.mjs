@@ -219,3 +219,9 @@ test("freight refunds remain cash outflows but do not count as goods returns or 
   assert.equal(result.dailyFinanceData[0].shippedDamage, 0);
   assert.equal(isUnshippedOrderRefund(refund("shipping-only", 10, { refundCategory: "shipping_fee", refundStage: "before_shipment" })), false);
 });
+
+test("new pickup awaiting its video confirmation remains a before-shipment refund", () => {
+  const pickup = { shipMethod: "pickup", packingWorkflowVersion: 1, status: "outbound", outboundDate: "2026-11-01" };
+  assert.deepEqual(dashboardRefundStage({ type: "refund", time: "2026-11-02", amount: 10 }, [pickup]), { stage: "before_shipment", estimated: true });
+  assert.deepEqual(dashboardRefundStage({ type: "refund", time: "2026-11-03", amount: 10 }, [{ ...pickup, status: "delivered", deliveredAt: "2026-11-02" }]), { stage: "after_shipment", estimated: true });
+});

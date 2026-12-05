@@ -25,7 +25,7 @@ for (const [origin, destination] of [["nanjing", "jiangyin"], ["jiangyin", "nanj
         orderId: original.id, selectedItemIds: ["moved-fish"], shipMethod: method, carrier: "顺丰", shipDate: "2026-09-28",
       } }); ok(out);
       assert.equal(out.body.shipment.siteId, origin, "shipment retains order/accounting ownership");
-      assert.equal(out.body.shipment.status, method === "pickup" ? "delivered" : "outbound");
+      assert.equal(out.body.shipment.status, "outbound");
       assert.deepEqual(out.body.inventoryProjection.outStockIds, ["moved-fish"]);
       const after = await s.readPersistedState();
       assert.equal(after.orders[0].siteId, origin);

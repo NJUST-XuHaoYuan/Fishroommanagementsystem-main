@@ -15,7 +15,7 @@ import {
 import { toast } from "sonner";
 import {
   Truck, CheckCircle2, Package, PackageCheck, CalendarClock, MapPin, ArrowUpDown,
-  ChevronDown, ChevronUp, Pencil, XCircle, ArrowRightLeft, Camera,
+  ChevronDown, ChevronUp, Pencil, XCircle, ArrowRightLeft, Camera, ClipboardList,
 } from "lucide-react";
 import { ShipDialog, ShipFormData } from "./ShipDialog";
 import React from "react";
@@ -35,6 +35,9 @@ import {
   roundShippingFee,
 } from "../utils/shipmentFee";
 import { ShipmentProofDialog, shipmentPackingProofs } from "./ShipmentProofDialog";
+import { ShipmentPickingSlipDialog } from "./ShipmentPickingSlipDialog";
+import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
+import { stockLocationSnapshot } from "../utils/orderOutbound";
 import { usePermission } from "../utils/permissions";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -132,9 +135,12 @@ function applyShipmentApiResult(
     stock?: Store["stock"];
     inventoryProjection?: Store["inventoryProjection"];
     operationLog?: Store["operationLogs"][number];
-  }
+  },
+  options: { session?: NewCustomerSession; shouldApply?: () => boolean } = {},
 ) {
   setState((current) => {
+    if (options.session && !isNewCustomerSessionCurrent(options.session, current.user)) return current;
+    if (options.shouldApply && !options.shouldApply()) return current;
     const shipments = Array.isArray(result.shipments) ? result.shipments : current.shipments;
     return {
       ...current,
@@ -434,13 +440,17 @@ function EditShipmentDialog({
 // ─── Main View ────────────────────────────────────────────────────────────────
 
 export function ShipmentsView() {
-  const { state, setState, saveStateTransform, saveShipmentOutbound } = useStore();
+  const { state, setState, saveStateTransform, activeSiteId } = useStore();
   const permission = usePermission("orders");
 
   const [shipOrder, setShipOrder] = useState<Order | null>(null);
   const [deliverShipment, setDeliverShipment] = useState<Shipment | null>(null);
   const [editShipment, setEditShipment] = useState<Shipment | null>(null);
   const [proofShipment, setProofShipment] = useState<Shipment | null>(null);
+  const [pickingShipmentId, setPickingShipmentId] = useState<string | null>(null);
+  const shipmentContextKey = JSON.stringify([activeSiteId, captureNewCustomerSession()?.key, state.user?.username, state.user?.role, state.user?.visibleSiteIds]);
+  const shipmentContextRef = useRef(shipmentContextKey); shipmentContextRef.current = shipmentContextKey;
+  useEffect(() => { setPickingShipmentId(null); setShipOrder(null); }, [shipmentContextKey]);
   const [expandedShipIds, setExpandedShipIds] = useState<Set<string>>(new Set());
 
   const toggleExpand = (id: string) =>
@@ -522,24 +532,36 @@ export function ShipmentsView() {
 
   const doShip = async (order: Order, data: ShipFormData) => {
     if (!permission.requirePermission("update")) return false;
+    const session = captureNewCustomerSession();
+    const requestContext = shipmentContextKey;
+    if (!session) { toast.error("登录已过期，请重新登录后操作"); return false; }
     const confirmation = data.shipMethod === "pickup"
-      ? `将确认订单 ${order.orderNo} 的所选商品已由客户自提。`
-      : `将记录订单 ${order.orderNo} 出库，后续需在订单详情上传打包凭证后确认发货。`;
-    if (!confirmWrite(data.shipMethod === "pickup" ? "确认自提" : "出库", confirmation)) return false;
-    const ok = await saveShipmentOutbound({
-      orderId: order.id,
-      selectedItemIds: data.selectedItemIds,
-      shipMethod: data.shipMethod,
-      carrier: data.carrier,
-      shipDate: data.shipDate,
-      actualShippingFee: 0,
-      notes: data.notes,
-    });
-    if (!ok) { toast.error("保存失败，请重试"); return false; }
+      ? `将为订单 ${order.orderNo} 的所选商品生成出库单，上传至少 1 段打包前鱼只视频后再确认自提。`
+      : `将为订单 ${order.orderNo} 的所选商品生成出库单，上传至少 2 张打包照片后再确认发货。`;
+    if (!confirmWrite("出库", confirmation)) return false;
+    try {
+      const result = await postShipmentApi("shipments/outbound", {
+        orderId: order.id,
+        selectedItemIds: data.selectedItemIds,
+        shipMethod: data.shipMethod,
+        carrier: data.carrier,
+        shipDate: data.shipDate,
+        actualShippingFee: 0,
+        notes: data.notes,
+        expectedStockLocations: data.expectedStockLocations,
+        ...(data.transferDispatch ? { transferDispatch: data.transferDispatch } : {}),
+      });
+      if (!isNewCustomerSessionCurrent(session) || shipmentContextRef.current !== requestContext) return false;
+      applyShipmentApiResult(setState, result, { session, shouldApply: () => shipmentContextRef.current === requestContext });
+      if (result.shipment?.id && result.shipment.orderId === order.id) setPickingShipmentId(result.shipment.id);
+    } catch (error) {
+      if (isNewCustomerSessionCurrent(session) && shipmentContextRef.current === requestContext) toast.error(shipmentApiErrorMessage(error));
+      return false;
+    }
 
     const shippingFeeMode = orderShippingFeeMode(order);
     if (data.shipMethod === "pickup") {
-      toast.success(`订单 ${order.orderNo} 已确认上门自取签收`);
+      toast.success(`订单 ${order.orderNo} 已生成出库单，上传视频后确认自提`);
     } else if (shippingFeeMode === "collect") {
       toast.success(`订单 ${order.orderNo} 已出库 — 运费到付，不计订单应收`);
     } else {
@@ -961,8 +983,9 @@ export function ShipmentsView() {
                           )}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {packingProofs.length > 0 && (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {sh.status !== "preparing" && <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => setPickingShipmentId(sh.id)}><ClipboardList className="size-3.5" />出库单</Button>}
+                            {(packingProofs.length > 0 || (sh.packingVideos?.length ?? 0) > 0) && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -970,7 +993,7 @@ export function ShipmentsView() {
                                 onClick={() => setProofShipment(sh)}
                               >
                                 <Camera className="size-3.5" />
-                                凭证 {packingProofs.length}
+                                凭证 {packingProofs.length + (sh.packingVideos?.length ?? 0)}
                               </Button>
                             )}
                             {permission.canUpdate && order && !["completed", "cancelled"].includes(order.status)
@@ -1063,6 +1086,7 @@ export function ShipmentsView() {
         unshippedItems={shipOrder ? getUnshippedItems(shipOrder) : []}
         getProductName={getProductName}
         getTankName={getTankName}
+        getStockLocation={(id) => stockLocationSnapshot(state.stock.find(item => item.id === id), state.tankGroups)}
         pickupOnly={isPickupOrderSource(shipOrder?.source)}
       />
 
@@ -1077,6 +1101,8 @@ export function ShipmentsView() {
           ? doEditShipment(editShipment, patch)
           : Promise.resolve({ ok: false, error: "发货单不存在，请刷新后重试", errorField: "form" })}
       />
+
+      <ShipmentPickingSlipDialog shipmentId={pickingShipmentId} onClose={() => setPickingShipmentId(null)} />
 
       <ShipmentProofDialog
         shipment={proofShipment}

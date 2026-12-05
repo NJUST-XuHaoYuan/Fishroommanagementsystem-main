@@ -193,6 +193,17 @@ test("automatic shipment records uncovered value as credit and does not require 
   assert.equal(creditCompletion.state.orders[0].status, "shipped");
 });
 
+test("packing workflow cannot auto-ship after three days without explicit staff confirmation", () => {
+  const apply = createAutomaticTransitions({ today: "2026-10-23" });
+  for (const shipMethod of ["express", "pickup"]) {
+    const state = stateWithShipment("prepaid", { shipmentStatus: "outbound", actualShippingFee: 20 });
+    Object.assign(state.shipments[0], { shipMethod, packingWorkflowVersion: 1 });
+    const result = apply(state);
+    assert.equal(result.summary.autoShippedCount, 0);
+    assert.equal(result.state.shipments[0].status, "outbound");
+  }
+});
+
 test("automatic batch skips each financial blocker and continues completing settled orders", () => {
   const apply = createAutomaticTransitions({ today: "2026-10-27" });
   const state = stateWithShipment("collect", { shipmentStatus: "delivered" });

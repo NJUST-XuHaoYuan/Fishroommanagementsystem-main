@@ -188,7 +188,7 @@ export function ShipDialog({
         <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <PackageCheck className="size-4 text-sky-600" />
-            {pickupOnly ? "确认自提" : "出库"} — {order.orderNo}
+            {pickupOnly ? "自提出库" : "出库"} — {order.orderNo}
           </DialogTitle>
         </DialogHeader>
 
@@ -311,7 +311,7 @@ export function ShipDialog({
           {/* Outbound date: carrier charges are not known at this stage. */}
           <div className="grid gap-3">
             <div className="grid gap-1.5">
-              <Label className="text-sm">{pickupOnly ? "自提日期" : "出库日期"}<span className="text-red-500 ml-0.5">*</span></Label>
+              <Label className="text-sm">出库日期<span className="text-red-500 ml-0.5">*</span></Label>
               <Input
                 type="date"
                 value={shipDate}
@@ -333,6 +333,7 @@ export function ShipDialog({
             </div>
           </div>
 
+          <p className="rounded-lg border bg-muted/30 px-3 py-2.5 text-sm leading-6">生成出库单后按缸位找鱼。{shipMethod === "pickup" ? "自提需上传至少 1 段打包前鱼只视频，再确认自提。" : "快递 / 物流需上传至少 2 张打包照片，再确认发货。"}</p>
           {/* Fee recording happens independently from outbound and delivery. */}
           {shipMethod === "express" && shippingFeeMode === "collect" && (
             <div className="flex items-start gap-2 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm text-muted-foreground">
@@ -358,7 +359,7 @@ export function ShipDialog({
           <Button className="min-h-11" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>取消</Button>
           <Button className="min-h-11" onClick={confirm} disabled={saving || (selectedTransferItems.length > 0 && (!transferConfirmed || !dispatchSites.some((site) => site.id === dispatchSiteId)))}>
             <PackageCheck className="size-4 mr-1" />
-            {saving ? "保存中..." : pickupOnly ? "确认自提" : "确认出库"}
+            {saving ? "保存中..." : "生成出库单"}
           </Button>
         </DialogFooter>
       </DialogContent>

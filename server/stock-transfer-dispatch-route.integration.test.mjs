@@ -1,3 +1,4 @@
+import { writePackingMedia } from "./test-support/packing-media.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -10,6 +11,7 @@ let seq = 0;
 async function setup(t, customize = () => {}) {
   const fixture = stockTransferFixture(); customize(fixture.state);
   const s = await startMutableRouteServer(fixture); t.after(s.stop);
+  await writePackingMedia(s.uploadDir, ["/uploads/one.jpg", "/uploads/two.jpg", "/uploads/pickup.mp4"]);
   const tokens = {};
   for (const name of ["pricing-admin", "pricing-editor", "receiver", "dual-editor"]) tokens[name] = await s.login(name, TRANSFER_TEST_PASSWORD);
   const write = (path, body, user = "pricing-admin") => s.request(path, { body, token: tokens[user] });
@@ -42,7 +44,7 @@ test("direct in-transit outbound preserves financial ownership, clears physical 
   const recent = await s.recent("receiver"); ok(recent); assert.equal(recent.body.items[0].transferStatus, "dispatched");
   assert.doesNotMatch(JSON.stringify(recent.body), /PRIVATE_|orderId|orderNo|shipmentId|basePrice|payments|customer/);
   ok(await s.write("/api/orders/update", { ...state.orders[0], orderId: "moved-order", notes: "直接出库后仍可编辑" }, "dual-editor"));
-  ok(await s.write("/api/shipments/confirm", { shipmentId: out.body.shipment.id, packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"] }));
+  ok(await s.write("/api/shipments/confirm", { shipmentId: out.body.shipment.id, packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"], expectedPackingProof: [], expectedPackingVideos: [] }));
   ok(await s.write("/api/shipments/deliver", { shipmentId: out.body.shipment.id }));
   assert.equal((await s.readPersistedState()).shipments.at(-1).status, "delivered");
 });
@@ -160,7 +162,7 @@ test("damage refund and item return cannot resurrect directly dispatched stock",
   const shipmentId = out.body.shipment.id;
   const returnAttempt = await s.write("/api/orders/return-item", { orderId: "moved-order", stockItemId: "moved-fish" });
   bad(returnAttempt, 400);
-  ok(await s.write("/api/shipments/confirm", { shipmentId, packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"] }));
+  ok(await s.write("/api/shipments/confirm", { shipmentId, packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"], expectedPackingProof: [], expectedPackingVideos: [] }));
   ok(await s.write("/api/shipments/damage", { shipmentId, resolution: "refund", damagedItemStockIds: ["moved-fish"], refundAmount: 188 }));
   bad(await s.write("/api/shipments/cancel", { shipmentId }), 400);
   bad(await s.write("/api/orders/delete", { orderId: "moved-order" }));
@@ -172,7 +174,9 @@ test("direct pickup completes without fictitious receipt and retains the shipmen
   const s = await setup(t, (state) => Object.assign(state.orders[0], { source: "线下", customerId: "fulfillment-customer", paymentChannel: "cash" }));
   ok(await s.issue()); const body = { ...await s.outboundBody(), shipMethod: "pickup" };
   const out = await s.write("/api/shipments/outbound", body); ok(out);
-  assert.equal(out.body.shipment.status, "delivered"); assert.equal(out.body.shipment.siteId, "nanjing");
+  assert.equal(out.body.shipment.status, "outbound");
+  ok(await s.write("/api/shipments/confirm", { shipmentId: out.body.shipment.id, packingVideos: ["/uploads/pickup.mp4"], expectedPackingProof: [], expectedPackingVideos: [] }));
+  assert.equal((await s.readPersistedState()).shipments.at(-1).status, "delivered"); assert.equal(out.body.shipment.siteId, "nanjing");
   const state = await s.readPersistedState(); assert.equal(fish(state).tankTransfer.status, "dispatched");
   assert.equal(fish(state).subTankId, "");
   assert.equal(state.bioRecords.filter((record) => record.sourceType === "stockTransferReceived").length, 0);

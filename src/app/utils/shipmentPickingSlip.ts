@@ -1,0 +1,97 @@
+/** Operational picking facts only. Do not add customer or financial fields. */
+export type ShipmentPickingItem = {
+  stockItemId: string;
+  fishCode: string;
+  productId: string;
+  productName: string;
+  size: string;
+  origin: string;
+  imageUrl: string;
+  siteId: string;
+  siteName: string;
+  tankGroupId: string;
+  tankGroupName: string;
+  subTankId: string;
+  subTankName: string;
+  location: string;
+  locationKind: "tank" | "transfer" | "unknown";
+};
+
+export type ShipmentPickingSlip = {
+  version: 1;
+  id: string;
+  shipmentId: string;
+  orderId: string;
+  orderNo: string;
+  createdAt: string;
+  createdBy: string;
+  createdByName: string;
+  siteId: string;
+  siteName: string;
+  shipMethod: "express" | "pickup";
+  carrier: string;
+  notes: string;
+  historicalFallback?: boolean;
+  items: ShipmentPickingItem[];
+};
+
+export type PickingSafeShipment = {
+  id: string;
+  orderId: string;
+  orderNo?: string;
+  siteId?: string;
+  status: string;
+  shipMethod?: "express" | "pickup";
+  carrier?: string;
+  trackingNo?: string;
+  createdAt?: string;
+  outboundDate?: string;
+  shipDate?: string;
+  shippedAt?: string;
+  deliveredAt?: string;
+  notes?: string;
+  packingWorkflowVersion?: 1;
+  packingProof?: string[];
+  packingVideos?: string[];
+  packingProofUpdatedAt?: string;
+  packingProofUpdatedBy?: string;
+  packingProofUpdatedByName?: string;
+};
+
+export type ShipmentPickingEntry = { shipment: PickingSafeShipment; pickingSlip: ShipmentPickingSlip };
+
+export function isPickingEntryForShipment(value: unknown, shipmentId: string): value is ShipmentPickingEntry {
+  if (!value || typeof value !== "object") return false;
+  const { shipment, pickingSlip: slip } = value as Partial<ShipmentPickingEntry>;
+  if (!shipment || !slip || shipment.id !== shipmentId || slip.shipmentId !== shipmentId
+    || shipment.orderId !== slip.orderId || slip.version !== 1 || !Array.isArray(slip.items) || !slip.items.length) return false;
+  const ids = new Set<string>();
+  return slip.items.every(item => {
+    if (!item || typeof item.stockItemId !== "string" || !item.stockItemId.trim() || ids.has(item.stockItemId)
+      || typeof item.productName !== "string" || typeof item.location !== "string"
+      || !["tank", "transfer", "unknown"].includes(item.locationKind)) return false;
+    ids.add(item.stockItemId);
+    return true;
+  });
+}
+
+/** Group only the fish on this shipment, keeping each fish independently identifiable. */
+export function groupPickingItems(items: ShipmentPickingItem[]) {
+  const groups = new Map<string, { key: string; location: string; kind: ShipmentPickingItem["locationKind"]; items: ShipmentPickingItem[] }>();
+  for (const item of items) {
+    const key = JSON.stringify([item.siteId, item.tankGroupId, item.subTankId, item.locationKind, item.location]);
+    if (!groups.has(key)) groups.set(key, { key, location: item.location || "位置待核对", kind: item.locationKind, items: [] });
+    groups.get(key)!.items.push(item);
+  }
+  return [...groups.values()].sort((a, b) => a.location.localeCompare(b.location, "zh-CN", { numeric: true }));
+}
+
+export function pickingRecordedTime(value?: string) {
+  const raw = String(value || "").trim();
+  if (!raw) return "未留存";
+  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(raw)) {
+    const timestamp = Date.parse(raw);
+    if (Number.isFinite(timestamp)) return new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace("T", " ");
+  }
+  return raw.replace("T", " ").slice(0, 16);
+}

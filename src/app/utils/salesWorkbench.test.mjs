@@ -44,6 +44,12 @@ test("actually dispatched, delivered pickup and removed fish do not become shipp
   for (const status of ["completed", "cancelled"]) assert.equal(salesPendingShipment(order({ status }), [shipment({ status: "outbound" })]).pending, false);
 });
 
+test("pickup remains a dispatch task after outbound and video upload until collection is confirmed", () => {
+  const pickup = shipment({ shipMethod: "pickup", status: "outbound", packingWorkflowVersion: 1, packingVideos: ["/uploads/before-packing.mp4"] });
+  assert.deepEqual(salesPendingShipment(order({ source: "线下自提" }), [pickup]), { pending: true, label: "待确认自提" });
+  assert.equal(salesPendingShipment(order({ source: "线下自提" }), [{ ...pickup, status: "delivered" }]).pending, false);
+});
+
 test("unverified actual shipping time remains visible for checking, without changing the shipment", () => {
   const source = shipment({ fulfillmentCorrection: { shippingTimeStatus: "unknown", receiptStatus: "unknown" } });
   const before = structuredClone(source);

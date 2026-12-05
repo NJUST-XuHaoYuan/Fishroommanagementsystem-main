@@ -1,3 +1,4 @@
+import { writePackingMedia } from "./test-support/packing-media.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -29,6 +30,7 @@ function fixture() {
 async function setup(t, customize = () => {}) {
   const data = fixture(); customize(data.state);
   const s = await startMutableRouteServer(data); t.after(s.stop);
+  await writePackingMedia(s.uploadDir, proofs);
   const tokens = {};
   for (const [role, username] of Object.entries({ owner: OWNER_ID, coworker: "pricing-editor", admin: "pricing-admin", finance: "boundary-finance" })) {
     tokens[role] = await s.login(username, FULFILLMENT_TEST_PASSWORD);
@@ -95,8 +97,9 @@ test("non-owner may dispatch, save packing and tracking details, record actual f
   const shipment = await s.outbound();
   let state = await s.readPersistedState();
   ok(await s.post("/api/state/patch", { basePatch: { shipments: state.shipments }, patch: {
-    shipments: state.shipments.map(item => item.id === shipment.id ? { ...item, trackingNo: "SF-OWNERSHIP-QA", packingProof: proofs } : item),
+    shipments: state.shipments.map(item => item.id === shipment.id ? { ...item, trackingNo: "SF-OWNERSHIP-QA" } : item),
   } }));
+  ok(await s.post("/api/shipments/packing-proof", { shipmentId: shipment.id, packingProof: proofs, expectedPackingProof: [], expectedPackingVideos: [] }));
   ok(await s.post("/api/shipments/confirm", { shipmentId: shipment.id, packingProof: proofs }));
   ok(await s.post("/api/shipments/actual-shipping-fee", { shipmentId: shipment.id, actualShippingFee: 18,
     expectedActualShippingFee: 0, expectedActualShippingFeeRecordedAt: "" }));
@@ -144,7 +147,7 @@ test("a shipping coworker cannot cancel outbound inventory even with a valid rev
 
 test("a shipping coworker cannot record logistics damage and reduce receivable; the owner can", async t => {
   const s = await setup(t); const shipment = await s.outbound();
-  ok(await s.post("/api/shipments/confirm", { shipmentId: shipment.id, packingProof: proofs }));
+  ok(await s.post("/api/shipments/confirm", { shipmentId: shipment.id, packingProof: proofs, expectedPackingProof: [], expectedPackingVideos: [] }));
   const body = { shipmentId: shipment.id, resolution: "refund", damagedItemStockIds: ["moved-fish"], refundAmount: 20,
     proof: ["/uploads/actual-damage.jpg"], notes: "actual damage" };
   const before = await s.readPersistedState();

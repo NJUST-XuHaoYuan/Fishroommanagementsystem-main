@@ -486,7 +486,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
             </Button>
             {isWorkbench ? (
               <div className="min-w-0 py-1">
-                <h1 className="text-base font-semibold leading-6 text-foreground">{view === "workbench" ? "维护工作台" : "工作台"}</h1>
+                <h1 className="text-base font-semibold leading-6 text-foreground">工作台</h1>
               </div>
             ) : (
               <>

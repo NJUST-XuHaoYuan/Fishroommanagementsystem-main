@@ -208,6 +208,7 @@ import {
   sickMinimumReturnExemption,
 } from "./order-pricing-rules.mjs";
 import { isSupportedImageMime, validateImageUploadBuffer } from "./media-upload-rules.mjs";
+import { buildPickingSlip, shippingWorkbenchEntry, sanitizePickingSlipForVisibleSites, normalizePackingMedia, assertPackingMediaCount, videoHeaderMatchesMime } from "./shipment-picking.mjs";
 import { createConcurrencyLimiter } from "./concurrency-limiter.mjs";
 import { createPublicCosStreamHandler } from "./public-cos-stream.mjs";
 import { resolveCreateRecordId } from "./record-id-rules.mjs";
@@ -720,7 +721,12 @@ function acceptsGzip(req) {
 }
 
 function sendJson(req, res, status, body, extraHeaders = {}) {
-  const payload = Buffer.from(JSON.stringify(body));
+  // A cross-site order may retain an immutable physical-location snapshot.
+  // Apply the same site redaction to every response path, including bootstrap,
+  // mutation echoes and historical audits, without changing stored evidence.
+  const siteIds = normalizeVisibleSiteIds(req?.auth?.account?.visibleSiteIds);
+  const redact = req?.auth?.account && req.auth.account.accessRole !== "admin";
+  const payload = Buffer.from(JSON.stringify(body, redact ? (key, value) => key === "pickingSlip" ? sanitizePickingSlipForVisibleSites(value, siteIds) : value : undefined));
   res._logicalResponseBytes = payload.length;
   const startedAt = req?._requestStartedAt;
   const elapsedMs = typeof startedAt === "bigint"
@@ -1833,7 +1839,7 @@ function buildPublicBioRecordsForStock(state = {}, siteId = ALL_SITE_ID, stockIt
 }
 
 function normalizePickupShipmentRecord(shipment = {}) {
-  if (shipment?.shipMethod !== "pickup") return shipment;
+  if (shipment?.shipMethod !== "pickup" || shipment?.packingWorkflowVersion === 1) return shipment;
   const next = {
     ...shipment,
     carrier: String(shipment.carrier ?? "").trim() || "上门自取",
@@ -4970,12 +4976,14 @@ function findProductById(state = {}, productId = "") {
     .find((product) => String(product?.id ?? "") === id);
 }
 
-async function assertUploadedReceiptImages(proof) {
+async function assertUploadedReceiptImages(proof, { fingerprints = false } = {}) {
+  const hashes = [];
   if (!Array.isArray(proof) || !proof.length || proof.length > 30 || proof.some(value => !isReceiptProofImageUrl(value))) {
     throw httpError(400, "登记收款必须上传真实的图片凭证，请先上传图片", "PAYMENT_PROOF_EVIDENCE_REQUIRED");
   }
   for (const value of proof) {
     try {
+      let fingerprint;
       if (value.startsWith("/uploads/")) {
         const path = localUploadPathFromUrl(new URL(value, "https://fishroom.invalid").pathname);
         if (!path) throw new Error("Invalid proof path");
@@ -4985,18 +4993,68 @@ async function assertUploadedReceiptImages(proof) {
           if (!metadata.isFile() || metadata.size <= 0) throw new Error("Empty image");
           const bytes = Buffer.alloc(64); const read = await handle.read(bytes, 0, 64, 0);
           validateImageUploadBuffer(bytes.subarray(0, read.bytesRead), mimeForExtension(extname(path)));
+          if (fingerprints) {
+            const sha = createHash("sha256"), md5 = createHash("md5");
+            for await (const chunk of createReadStream(path, { fd: handle.fd, start: 0, autoClose: false })) { sha.update(chunk); md5.update(chunk); }
+            fingerprint = { sha256: sha.digest("hex").slice(0, 24), md5: md5.digest("hex") };
+          }
         } finally { await handle.close(); }
       } else {
         const key = cosKeyFromUrl(value), client = getCosClient("download");
         if (!key || !client) throw new Error("Untrusted proof source");
-        await new Promise((resolveProof, rejectProof) => client.headObject({ Bucket: cosConfig.bucket, Region: cosConfig.region, Key: key }, (error, data = {}) => {
+        fingerprint = await new Promise((resolveProof, rejectProof) => client.headObject({ Bucket: cosConfig.bucket, Region: cosConfig.region, Key: key }, (error, data = {}) => {
           const size = Number(data.ContentLength || upstreamHeader(data.headers, "content-length"));
           const mime = normalizeMediaMime(data.ContentType || upstreamHeader(data.headers, "content-type"));
           if (error || !Number.isSafeInteger(size) || size <= 0 || !isSupportedImageMime(mime)) rejectProof(error || new Error("Invalid uploaded image"));
-          else resolveProof();
+          else {
+            const etag = String(data.ETag || upstreamHeader(data.headers, "etag") || "").replaceAll('"', "").trim().toLowerCase();
+            const contentHash = /(?:^|\/)([a-f0-9]{24})\.[a-z0-9]+$/i.exec(key)?.[1]?.toLowerCase();
+            if (fingerprints && !contentHash && !/^[a-f0-9]{32}$/.test(etag)) rejectProof(new Error("Missing uploaded image fingerprint"));
+            else resolveProof({ ...(contentHash ? { sha256: contentHash } : {}), ...(/^[a-f0-9]{32}$/.test(etag) ? { md5: etag } : {}) });
+          }
         }));
       }
+      if (fingerprints) hashes.push(fingerprint);
     } catch { throw httpError(400, "收款凭证图片不存在或格式无效，请重新上传后登记", "PAYMENT_PROOF_EVIDENCE_REQUIRED"); }
+  }
+  return hashes;
+}
+
+async function assertUploadedPackingMedia(pictures, videos) {
+  if (pictures.length) {
+    let fingerprints;
+    try { fingerprints = await assertUploadedReceiptImages(pictures, { fingerprints: true }); }
+    catch { throw httpError(400, "打包照片不存在或格式无效，请重新上传", "PACKING_PHOTO_INVALID"); }
+    const seen = new Set();
+    for (const fingerprint of fingerprints) {
+      const identities = Object.entries(fingerprint || {}).map(([kind, hash]) => `${kind}:${hash}`);
+      if (identities.some(identity => seen.has(identity))) throw httpError(400, "请拍摄两张不同的打包照片，同一张图片不能重复使用", "PACKING_MEDIA_DUPLICATED");
+      identities.forEach(identity => seen.add(identity));
+    }
+  }
+  for (const value of videos) {
+    try {
+      if (value.startsWith("/uploads/")) {
+        const path = localUploadPathFromUrl(new URL(value, "https://fishroom.invalid").pathname);
+        if (!path) throw new Error("Invalid video path");
+        const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+        try {
+          const stat = await handle.stat();
+          if (!stat.isFile() || stat.size <= 0) throw new Error("Empty video");
+          const bytes = Buffer.alloc(64), read = await handle.read(bytes, 0, 64, 0);
+          if (!videoHeaderMatchesMime(bytes.subarray(0, read.bytesRead), mimeForExtension(extname(path)))) throw new Error("Invalid video");
+        } finally { await handle.close(); }
+      } else {
+        const key = cosKeyFromUrl(value), client = getCosClient("download");
+        if (!key || !client) throw new Error("Untrusted video source");
+        await new Promise((resolveVideo, rejectVideo) => client.headObject({ Bucket: cosConfig.bucket, Region: cosConfig.region, Key: key }, (error, data = {}) => {
+          const size = Number(data.ContentLength || upstreamHeader(data.headers, "content-length"));
+          const mime = normalizeMediaMime(data.ContentType || upstreamHeader(data.headers, "content-type"));
+          if (error || !Number.isSafeInteger(size) || size <= 0 || !SUPPORTED_VIDEO_MIMES.has(mime)) rejectVideo(error || new Error("Invalid video"));
+          else resolveVideo();
+        }));
+      }
+    } catch { throw httpError(400, "自提视频不存在或格式无效，请重新上传打包前鱼只视频", "PACKING_VIDEO_INVALID"); }
   }
 }
 
@@ -6385,6 +6443,9 @@ function applyAutomaticOrderTransitions(state = {}) {
     if (shipment.fulfillmentCorrection && fulfillmentCorrectionBlocksProgress(shipment)) return shipment;
     const status = String(shipment?.status ?? "");
     if (status === "outbound") {
+      // New packing workflows require an explicit human confirmation after
+      // photo/video evidence; elapsed time must never ship an unpacked order.
+      if (shipment.packingWorkflowVersion === 1) return shipment;
       const outboundDate = datePart(shipment.fulfillmentCorrection?.actualShippedAt || shipment.outboundDate || shipment.createdAt || shipment.shipDate);
       if (isDateOnOrBefore(outboundDate, outboundThreshold)) {
         const order = orders.find((item) => String(item?.id ?? "") === String(shipment?.orderId ?? ""));
@@ -6763,6 +6824,14 @@ function validateOrderStatePatch(req, current = {}, next = {}, changedKeys = [])
     if (stableJson(businessFields(currentShipment)) !== stableJson(businessFields(nextShipment)) ||
         (currentShipment.status !== nextShipment.status && !["shipped", "delivered"].includes(nextShipment.status))) {
       assertOrderBusinessMutationOwner(current, currentRelatedOrder, req.auth.account);
+    }
+    for (const key of ["pickingSlip", "packingWorkflowVersion", "packingProof", "packingVideos", "packingProofUpdatedAt", "packingProofUpdatedBy", "packingProofUpdatedByName"]) {
+      if (stableJson(currentShipment[key]) !== stableJson(nextShipment[key])) {
+        throw httpError(409, "出库单和打包凭证只能通过发货专用入口更新", "SHIPMENT_PACKING_DEDICATED_REQUIRED");
+      }
+    }
+    if (currentShipment.status === "outbound" && ["shipped", "delivered"].includes(nextShipment.status)) {
+      throw httpError(409, "请上传打包凭证后通过确认发货入口操作", "SHIPMENT_CONFIRM_DEDICATED_REQUIRED");
     }
     assertFulfillmentCorrectionUnchanged(currentShipment, nextShipment);
     for (const key of ["damageEvents", "damageReplacements", "damageAmount", "damageRefundAmount", "damagedAt"]) {
@@ -14502,6 +14571,88 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (["/api/shipping-workbench", "/api/shipments/picking-slip"].includes(url.pathname) && req.method === "GET") {
+    try {
+      const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
+      const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
+      refreshLockedOrderMutationAuth(req, state);
+      if (!orderPermissionAllowedForAccount(req.auth.account, "update")) throw httpError(403, "当前账号没有发货操作权限", "SHIPMENT_PERMISSION_REQUIRED");
+      const visibleSiteIds = visibleSiteIdsForAccount(req.auth.account, state);
+      if (url.pathname === "/api/shipments/picking-slip") {
+        const { shipment, order } = resolveAuthorizedLockedShipmentTarget(req, state, String(url.searchParams.get("shipmentId") ?? "").trim());
+        sendJson(req, res, 200, { ok: true, ...shippingWorkbenchEntry(state, order, shipment, visibleSiteIds) }, { "Cache-Control": "no-store, private" });
+      } else {
+        const siteId = String(url.searchParams.get("siteId") ?? "").trim();
+        if (siteId && siteId !== ALL_SITE_ID) requireVisibleSiteForAuth(req, state, siteId);
+        const status = String(url.searchParams.get("status") || "outbound");
+        if (!["outbound", "shipped", "all"].includes(status)) throw httpError(400, "发货状态筛选不正确");
+        const rawOffset = Number(url.searchParams.get("offset") || 0), rawLimit = Number(url.searchParams.get("limit") || 30);
+        if (!Number.isSafeInteger(rawOffset) || rawOffset < 0 || !Number.isSafeInteger(rawLimit) || rawLimit < 1) throw httpError(400, "分页参数不正确");
+        const offset = Math.min(rawOffset, 1000000), limit = Math.min(rawLimit, 50);
+        const search = String(url.searchParams.get("search") || url.searchParams.get("q") || "").trim().slice(0, 120).toLocaleLowerCase();
+        const matching = [];
+        let unavailableCount = 0;
+        for (const shipment of Array.isArray(state.shipments) ? state.shipments : []) {
+          if (!["outbound", "shipped", "delivered", "damaged"].includes(shipment.status)) continue;
+          if (status === "outbound" && shipment.status !== "outbound" || status === "shipped" && shipment.status === "outbound") continue;
+          let order;
+          try { ({ order } = resolveUniqueShipmentMutationTarget(state, shipment.id)); }
+          catch (error) {
+            // A malformed historical row must not hide every actionable ticket.
+            // Never infer its order or authorize mutations from a duplicate ID.
+            if (![404, 409].includes(error?.statusCode)) throw error;
+            if (visibleSiteIds.includes(String(shipment.siteId)) && (!siteId || siteId === ALL_SITE_ID || String(shipment.siteId) === siteId)) unavailableCount += 1;
+            continue;
+          }
+          if (!visibleSiteIds.includes(String(order.siteId)) || siteId && siteId !== ALL_SITE_ID && String(order.siteId) !== siteId) continue;
+          if (["cancelled", "completed"].includes(order.status) && shipment.status === "outbound") continue;
+          const entry = shippingWorkbenchEntry(state, order, shipment, visibleSiteIds);
+          const haystack = [order.orderNo, shipment.carrier, shipment.trackingNo, ...entry.pickingSlip.items.flatMap(item => [item.fishCode, item.productName, item.location])].join(" ").toLocaleLowerCase();
+          if (!search || haystack.includes(search)) matching.push(entry);
+        }
+        matching.sort((a, b) => String(b.shipment.createdAt || b.shipment.outboundDate || "").localeCompare(String(a.shipment.createdAt || a.shipment.outboundDate || "")) || String(a.shipment.id).localeCompare(String(b.shipment.id)));
+        const items = matching.slice(offset, offset + limit), hasMore = offset + items.length < matching.length;
+        sendJson(req, res, 200, { ok: true, items, total: matching.length, offset, limit, hasMore, nextOffset: hasMore ? offset + items.length : null,
+          warnings: unavailableCount ? [{ code: "SHIPMENT_HISTORY_UNAVAILABLE", count: unavailableCount, message: "部分历史发货记录缺少订单或编号重复，已暂不展示，请联系管理员核对" }] : [] }, { "Cache-Control": "no-store, private" });
+      }
+    } catch (error) {
+      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: error.message }, { "Cache-Control": "no-store, private" });
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/shipments/packing-proof" && req.method === "POST") {
+    const client = await pool.connect();
+    try {
+      const body = await externalizeDataUrls(JSON.parse(await readBody(req) || "{}"));
+      const result = await updateLockedAppState(client, stateId, async rawState => {
+        const state = normalizePickupShipmentsForState(rawState);
+        refreshLockedOrderMutationAuth(req, state);
+        if (!orderPermissionAllowedForAccount(req.auth.account, "update")) throw httpError(403, "当前账号没有发货操作权限", "SHIPMENT_PERMISSION_REQUIRED");
+        const { shipment, shipments, order } = resolveAuthorizedLockedShipmentTarget(req, state, body.shipmentId);
+        if (shipment.status !== "outbound" || ["completed", "cancelled"].includes(order.status)) throw httpError(409, "只有待发货的出库单可以保存打包凭证", "PACKING_STATUS_CONFLICT");
+        const packingProof = normalizePackingMedia(body.packingProof ?? shipment.packingProof ?? [], "打包照片");
+        const packingVideos = normalizePackingMedia(body.packingVideos ?? shipment.packingVideos ?? [], "自提视频");
+        const oldProof = shipment.packingProof ?? [], oldVideos = shipment.packingVideos ?? [];
+        const same = stableJson(packingProof) === stableJson(oldProof) && stableJson(packingVideos) === stableJson(oldVideos);
+        if (!same && (stableJson(body.expectedPackingProof) !== stableJson(oldProof) || stableJson(body.expectedPackingVideos ?? []) !== stableJson(oldVideos))) {
+          throw httpError(409, "其他人已更新打包凭证，请刷新后继续，已上传文件不会覆盖", "PACKING_PROOF_CONFLICT");
+        }
+        await assertUploadedPackingMedia(packingProof, packingVideos);
+        if (same) return { nextState: state, shipment, idempotent: true };
+        const updatedShipment = { ...shipment, packingWorkflowVersion: 1, packingProof, packingVideos, packingProofUpdatedAt: nowDatetimeInChina(),
+          packingProofUpdatedBy: authenticatedOperator(req), packingProofUpdatedByName: authenticatedOperatorName(req) };
+        const operationLog = createOperationLog(req, "订单管理", "修改记录", `订单「${order.orderNo}」保存打包凭证：照片 ${packingProof.length} 张、视频 ${packingVideos.length} 个`);
+        return { nextState: { ...state, shipments: shipments.map(item => String(item.id) === String(shipment.id) ? updatedShipment : item),
+          operationLogs: pushOperationLog(state.operationLogs, operationLog) }, shipment: updatedShipment, operationLog };
+      });
+      sendJson(req, res, 200, { ok: true, shipment: result.shipment, ...(result.idempotent ? { idempotent: true } : {}), ...(result.operationLog ? { operationLog: result.operationLog } : {}) });
+    } catch (error) {
+      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: error.message || "保存打包凭证失败" });
+    } finally { client.release(); }
+    return;
+  }
+
   if (url.pathname === "/api/shipments/outbound" && req.method === "POST") {
     const client = await pool.connect();
     try {
@@ -14584,7 +14735,10 @@ async function handleApi(req, res, url) {
         shipDate,
         carrier,
         trackingNo: "",
-        status: isPickup ? "delivered" : "outbound",
+        status: "outbound",
+        packingWorkflowVersion: 1,
+        packingProof: [],
+        packingVideos: [],
         notes: String(body.notes ?? ""),
         shipMethod,
         actualShippingFee,
@@ -14593,8 +14747,8 @@ async function handleApi(req, res, url) {
           siteId: transferDispatchPlan.siteId,
           items: transferDispatchPlan.items.map((item) => ({ stockItemId: String(item.id), transferId: stockTransferId(item) })),
         } } : {}),
-        ...(isPickup ? { shippedAt: createdAt, deliveredAt: createdAt } : {}),
       };
+      shipment.pickingSlip = buildPickingSlip(state, order, shipment, { operator, operatorName: authenticatedOperatorName(req), transferDispatchPlan });
       assertActiveShipmentInventoryAssignment(shipment, {
         orders,
         stock: state.stock,
@@ -14635,7 +14789,7 @@ async function handleApi(req, res, url) {
         module: "订单管理",
         action: "修改记录",
         detail: isPickup
-          ? `订单「${order.orderNo}」上门自取签收 ${selectedItemIds.length} 条商品`
+          ? `订单「${order.orderNo}」自提出库 ${selectedItemIds.length} 条商品，等待打包前视频及确认自提`
           : `订单「${order.orderNo}」出库 ${selectedItemIds.length} 条商品${transferDispatchPlan ? `，其中在途直接出库 ${transferDispatchPlan.items.length} 条，实际发货场地「${transferDispatchPlan.siteName}」（未入缸）` : ""}`,
       };
       const nextState = {
@@ -14731,11 +14885,7 @@ async function handleApi(req, res, url) {
       const body = await externalizeDataUrls(rawBody);
       const operator = authenticatedOperator(req);
       const requestedShipmentId = String(body.shipmentId ?? "").trim();
-      const packingProof = Array.isArray(body.packingProof)
-        ? body.packingProof.map((item) => String(item ?? "")).filter(Boolean)
-        : [];
       if (!requestedShipmentId) throw new Error("缺少发货单信息，请刷新后重试");
-      if (packingProof.length < 2) throw new Error("请至少上传 2 张打包凭证");
 
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
@@ -14745,8 +14895,28 @@ async function handleApi(req, res, url) {
 
       const { shipment, shipments, order, orders } = resolveAuthorizedLockedShipmentTarget(req, state, requestedShipmentId);
       const shipmentId = String(shipment.id ?? "");
-      assertStockIdsNotInTransfer(state, shipment.itemStockIds, "发货单包含移缸在途的鱼，不能确认发货");
       assertFulfillmentCorrectionAllowsProgress(shipment, "shipped");
+      const packingProof = normalizePackingMedia(body.packingProof ?? shipment.packingProof ?? [], "打包照片");
+      const packingVideos = normalizePackingMedia(body.packingVideos ?? shipment.packingVideos ?? [], "自提视频");
+      const changesPackingMedia = stableJson(packingProof) !== stableJson(shipment.packingProof ?? []) ||
+        stableJson(packingVideos) !== stableJson(shipment.packingVideos ?? []);
+      if (changesPackingMedia && (!Object.hasOwn(body, "expectedPackingProof") || !Object.hasOwn(body, "expectedPackingVideos"))) {
+        throw httpError(409, "请先保存打包凭证，刷新核对后再确认发货", "PACKING_PROOF_CONFLICT");
+      }
+      if ((Object.hasOwn(body, "expectedPackingProof") && stableJson(body.expectedPackingProof) !== stableJson(shipment.packingProof ?? [])) ||
+          (Object.hasOwn(body, "expectedPackingVideos") && stableJson(body.expectedPackingVideos) !== stableJson(shipment.packingVideos ?? []))) {
+        throw httpError(409, "打包凭证已被更新，请刷新核对后重新确认发货", "PACKING_PROOF_CONFLICT");
+      }
+      if (["shipped", "delivered"].includes(shipment.status) &&
+          stableJson(packingProof) === stableJson(shipment.packingProof ?? []) && stableJson(packingVideos) === stableJson(shipment.packingVideos ?? [])) {
+        await client.query("ROLLBACK");
+        const visible = siteVisibilityFilteredState(state, req.auth.account);
+        sendJson(req, res, 200, { ok: true, idempotent: true, shipment, orders: visible.orders, shipments: visible.shipments });
+        return;
+      }
+      assertPackingMediaCount(shipment, packingProof, packingVideos);
+      await assertUploadedPackingMedia(packingProof, packingVideos);
+      assertStockIdsNotInTransfer(state, shipment.itemStockIds, "发货单包含移缸在途的鱼，不能确认发货");
       if (shipment.status !== "outbound") throw new Error("只有已出库的发货单可以确认发货");
 
       if (order.status === "completed") throw new Error("已完成订单不能再确认发货");
@@ -14769,6 +14939,11 @@ async function handleApi(req, res, url) {
         ...shipment,
         status: shipMethod === "pickup" ? "delivered" : "shipped",
         packingProof,
+        packingVideos,
+        ...(shipMethod === "pickup" ? { deliveredAt: now } : {}),
+        packingProofUpdatedAt: now,
+        packingProofUpdatedBy: operator,
+        packingProofUpdatedByName: authenticatedOperatorName(req),
         shippedAt: shipment.fulfillmentCorrection ? shipment.shippedAt || now : now,
         shipDate: shipment.fulfillmentCorrection ? shipment.shipDate || todayInChina() : todayInChina(),
         actualShippingFee: shipMethod === "pickup" ? 0 : shipment.actualShippingFee,
@@ -14858,6 +15033,7 @@ async function handleApi(req, res, url) {
         });
         return;
       }
+      if (shipment.status === "outbound") throw httpError(409, "请先上传打包凭证并确认发货或自提", "SHIPMENT_CONFIRM_DEDICATED_REQUIRED");
       const nextShipment = {
         ...shipment,
         status: "delivered",

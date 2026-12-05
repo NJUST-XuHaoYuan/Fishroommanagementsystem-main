@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { PublicCatalogPolicy } from "./utils/publicCatalogPolicy";
 import type { NewCustomerApprovalRecord } from "./utils/notificationCenter";
+import type { ShipmentPickingSlip } from "./utils/shipmentPickingSlip";
 import { copyPublicCatalogPolicy } from "./utils/publicCatalogPolicy";
 
 export type { PublicCatalogPolicy } from "./utils/publicCatalogPolicy";
@@ -936,6 +937,13 @@ export type Shipment = {
   damageProof?: string[];
   /** 出库后、真正发货前上传的打包凭证。 */
   packingProof?: string[];
+  /** 自提时在打包前拍摄的鱼只视频。 */
+  packingVideos?: string[];
+  packingWorkflowVersion?: 1;
+  pickingSlip?: ShipmentPickingSlip;
+  packingProofUpdatedAt?: string;
+  packingProofUpdatedBy?: string;
+  packingProofUpdatedByName?: string;
 };
 
 export type CustomerSource = "抖音" | "微信" | "线下" | "鱼友介绍";

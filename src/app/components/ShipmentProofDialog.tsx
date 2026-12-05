@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Camera, ChevronLeft, ChevronRight, Download, Maximize2, Loader2 } from "lucide-react";
+import { AlertTriangle, Camera, ChevronLeft, ChevronRight, Download, Maximize2, Loader2, Video } from "lucide-react";
 import type { Shipment } from "../store";
 import { downloadMedia, useResolvedMediaUrl } from "../utils/media";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
@@ -7,6 +7,7 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { toast } from "sonner";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
+import { MediaVideo } from "./MediaVideo";
 
 function shipmentProofDate(shipment: Shipment): string {
   const raw = String(shipment.shippedAt || shipment.createdAt || shipment.shipDate || "").trim();
@@ -30,14 +31,21 @@ export function shipmentPackingProofs(shipment?: Shipment | null): string[] {
   return shipment.packingProof.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
 }
 
+export function shipmentPackingVideos(shipment?: Shipment | null): string[] {
+  if (!Array.isArray(shipment?.packingVideos)) return [];
+  return shipment.packingVideos.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
 function ShipmentProofImage({
   src,
   alt,
+  mediaType = "image",
   onLoaded,
   onFailed,
 }: {
   src: string;
   alt: string;
+  mediaType?: "image" | "video";
   onLoaded: (resolvedUrl: string) => void;
   onFailed: () => void;
 }) {
@@ -49,12 +57,19 @@ function ShipmentProofImage({
       <div className="flex max-w-sm flex-col items-center gap-3 px-6 text-center text-white/80">
         <AlertTriangle className="size-8 text-amber-400" />
         <div>
-          <div className="font-medium text-white">该照片文件已损坏或无法读取</div>
-          <div className="mt-1 text-xs text-white/60">历史记录仍保留，但原图内容无法恢复</div>
+          <div className="font-medium text-white">该凭证暂时无法读取</div>
+          <div className="mt-1 text-xs text-white/60">请重试或使用放大预览，历史记录仍保留</div>
         </div>
       </div>
     );
   }
+
+  if (mediaType === "video") return <div className="flex size-full flex-col items-center justify-center p-2">
+    <MediaVideo src={src} controls playsInline preload="metadata" allowCompatibilityFallback
+      aria-label={alt} className="max-h-full w-full object-contain"
+      onLoadedMetadata={() => { setStatus("loaded"); onLoaded(resolvedSrc || src); }}
+      onError={() => { setStatus("error"); onFailed(); }} />
+  </div>;
 
   return (
     <>
@@ -91,12 +106,15 @@ export function ShipmentProofDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const proofs = useMemo(() => shipmentPackingProofs(shipment), [shipment]);
+  const photos = useMemo(() => shipmentPackingProofs(shipment), [shipment]);
+  const videos = useMemo(() => shipmentPackingVideos(shipment), [shipment]);
+  const proofs = useMemo(() => [...photos, ...videos], [photos, videos]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [activeImageAvailable, setActiveImageAvailable] = useState(false);
   const boundedIndex = Math.min(activeIndex, Math.max(0, proofs.length - 1));
   const activeProof = proofs[boundedIndex];
+  const activeType = boundedIndex < photos.length ? "image" : "video";
 
   useEffect(() => {
     if (open) {
@@ -123,8 +141,8 @@ export function ShipmentProofDialog({
       const safeOrderNo = (orderNo || shipment.orderId || "订单").replace(/[^a-zA-Z0-9_-]+/g, "-");
       await downloadMedia(
         activeProof,
-        `${safeOrderNo}-发货凭证-${boundedIndex + 1}.${imageExtension(activeProof)}`,
-        { mediaType: "image" },
+        `${safeOrderNo}-发货凭证-${boundedIndex + 1}.${activeType === "image" ? imageExtension(activeProof) : activeProof.match(/\.(mp4|mov|webm)(?:[?#]|$)/i)?.[1] || "mp4"}`,
+        { mediaType: activeType },
       );
     } catch {
       toast.error("凭证下载失败，请刷新后重试");
@@ -145,7 +163,7 @@ export function ShipmentProofDialog({
             <span>{shipmentName}</span>
             <span>{method}</span>
             <span>{shipmentProofDate(shipment)}</span>
-            <span>{proofs.length} 张照片</span>
+            <span>{photos.length} 张照片{videos.length > 0 ? ` · ${videos.length} 段视频` : ""}</span>
           </div>
         </DialogHeader>
 
@@ -155,6 +173,7 @@ export function ShipmentProofDialog({
               <ShipmentProofImage
                 key={activeProof}
                 src={activeProof}
+                mediaType={activeType}
                 alt={`发货凭证 ${boundedIndex + 1}`}
                 onLoaded={() => {
                   setActiveImageAvailable(true);
@@ -170,7 +189,7 @@ export function ShipmentProofDialog({
                     type="button"
                     variant="secondary"
                     size="icon"
-                    className="absolute left-2 size-10 bg-white/90 shadow hover:bg-white"
+                    className="absolute left-2 top-2 size-11 bg-white/90 shadow hover:bg-white"
                     aria-label="上一张凭证"
                     onClick={() => setActiveIndex((boundedIndex - 1 + proofs.length) % proofs.length)}
                   >
@@ -180,7 +199,7 @@ export function ShipmentProofDialog({
                     type="button"
                     variant="secondary"
                     size="icon"
-                    className="absolute right-2 size-10 bg-white/90 shadow hover:bg-white"
+                    className="absolute right-2 top-2 size-11 bg-white/90 shadow hover:bg-white"
                     aria-label="下一张凭证"
                     onClick={() => setActiveIndex((boundedIndex + 1) % proofs.length)}
                   >
@@ -189,7 +208,7 @@ export function ShipmentProofDialog({
                 </>
               )}
 
-              <span className="absolute bottom-2 right-2 rounded bg-black/70 px-2 py-1 text-xs text-white">
+              <span className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 rounded bg-black/70 px-2 py-1 text-xs text-white">
                 {boundedIndex + 1} / {proofs.length}
               </span>
             </div>
@@ -199,34 +218,34 @@ export function ShipmentProofDialog({
                 <button
                   key={`${proof}-${index}`}
                   type="button"
-                  aria-label={`查看第 ${index + 1} 张凭证`}
+                  aria-label={`查看第 ${index + 1} 份凭证${index >= photos.length ? "：视频" : "：照片"}`}
                   aria-current={index === boundedIndex ? "true" : undefined}
                   className={`size-16 shrink-0 overflow-hidden rounded-md border-2 bg-muted transition-colors ${
                     index === boundedIndex ? "border-sky-700" : "border-transparent hover:border-slate-400"
                   }`}
                   onClick={() => setActiveIndex(index)}
                 >
-                  <ImageWithFallback src={proof} alt="" className="size-full object-cover" />
+                  {index < photos.length ? <ImageWithFallback src={proof} alt="" className="size-full object-cover" /> : <span className="flex size-full flex-col items-center justify-center gap-1 text-xs"><Video className="size-5" />视频</span>}
                 </button>
               ))}
             </div>
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-4">
-              <span className="text-sm text-muted-foreground">第 {boundedIndex + 1} 张，共 {proofs.length} 张</span>
+              <span className="text-sm text-muted-foreground">第 {boundedIndex + 1} 份，共 {proofs.length} 份</span>
               <div className="flex flex-wrap gap-2">
-                <MediaPreviewTrigger src={activeProof} mediaType="image" title={`发货凭证 ${boundedIndex + 1}`}
+                <MediaPreviewTrigger src={activeProof} mediaType={activeType} title={`发货凭证 ${boundedIndex + 1}`}
                   className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border bg-background px-4 text-sm font-medium hover:bg-accent">
                   <Maximize2 className="size-4" />放大预览
                 </MediaPreviewTrigger>
                 <Button type="button" variant="outline" disabled={downloading || !activeImageAvailable} onClick={downloadActiveProof}>
                   {downloading ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
-                  {downloading ? "下载中" : "下载当前照片"}
+                  {downloading ? "下载中" : activeType === "video" ? "下载当前视频" : "下载当前照片"}
                 </Button>
               </div>
             </div>
           </div>
         ) : (
-          <div className="px-5 py-12 text-center text-sm text-muted-foreground">该发货单没有保存凭证照片</div>
+          <div className="px-5 py-12 text-center text-sm text-muted-foreground">该发货单没有保存打包凭证</div>
         )}
       </DialogContent>
     </Dialog>

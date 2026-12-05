@@ -1,3 +1,4 @@
+import { writePackingMedia } from "./test-support/packing-media.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -14,6 +15,7 @@ const body = source => ({ id: "cashier-order", orderFormSchemaVersion: 4, siteId
 async function setup(t, customize = () => {}) {
   const fixture = paymentProofFixture(); fixture.state.orders = []; fixture.state.stock[0].sold = false; customize(fixture.state);
   const server = await startMutableRouteServer(fixture, { env: { PERSONNEL_DATA_KEYRING_JSON: EVIDENCE_TEST_KEYRING } }); t.after(server.stop);
+  await writePackingMedia(server.uploadDir, ["/uploads/synthetic-1.jpg", "/uploads/synthetic-2.jpg"]);
   const tokens = {};
   for (const name of ["pricing-editor", "pricing-admin", "finance-reviewer", "pricing-viewer"]) tokens[name] = await server.login(name, PRICING_TEST_PASSWORD);
   const request = (path, data, name = "pricing-editor") => server.request(path, { token: tokens[name], ...(data === undefined ? {} : { body: data }) });
@@ -118,7 +120,7 @@ test("v4 unpaid order can ship on credit; recording logistics never fabricates m
   assert.equal(out.body.shipment.paymentEvidenceSnapshot.verifiedAmount, 0);
   assert.equal(out.body.shipment.paymentEvidenceSnapshot.creditAmount, 1000 + order.packagingFee);
   const shipmentId = out.body.shipment.id;
-  ok(await s.request("/api/shipments/confirm", { shipmentId, packingProof: ["/uploads/synthetic-1.jpg", "/uploads/synthetic-2.jpg"] }, "pricing-admin"));
+  ok(await s.request("/api/shipments/confirm", { shipmentId, packingProof: ["/uploads/synthetic-1.jpg", "/uploads/synthetic-2.jpg"], expectedPackingProof: [], expectedPackingVideos: [] }, "pricing-admin"));
   const final = (await s.readPersistedState()).orders[0];
   assert.deepEqual(final.payments, []); assert.equal(final.paymentClaims, undefined); assert.equal(final.paymentChannel, undefined);
   assert.deepEqual(final.salesAmountSnapshot, order.salesAmountSnapshot);

@@ -1,3 +1,4 @@
+import { writePackingMedia } from "./test-support/packing-media.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -22,6 +23,7 @@ async function setup(t, mode, overrides = {}) {
   const fixture = fixtureFor(mode, overrides);
   const server = await startMutableRouteServer(fixture);
   t.after(() => server.stop());
+  await writePackingMedia(server.uploadDir, proofs);
   const admin = await server.login("pricing-admin", FULFILLMENT_TEST_PASSWORD);
   return { ...server, fixture, admin };
 }
@@ -39,7 +41,7 @@ for (const mode of ["prepaid", "free"]) {
     const missingProof = await s.request("/api/shipments/confirm", { token: s.admin, body: { shipmentId, packingProof: [] } });
     assert.equal(missingProof.response.status, 400);
     assert.match(missingProof.body.error, /2 张打包凭证/);
-    const shipped = await s.request("/api/shipments/confirm", { token: s.admin, body: { shipmentId, packingProof: proofs } });
+    const shipped = await s.request("/api/shipments/confirm", { token: s.admin, body: { shipmentId, packingProof: proofs, expectedPackingProof: [], expectedPackingVideos: [] } });
     ok(shipped);
     assert.equal(shipped.body.shipment.status, "shipped");
     assert.equal(shipped.body.shipment.actualShippingFee, 0);
@@ -94,7 +96,7 @@ for (const mode of ["prepaid", "free"]) {
     } });
     ok(saved);
     assert.equal(saved.body.shipment.status, "outbound");
-    assert.equal(saved.body.shipment.packingProof, undefined);
+    assert.deepEqual(saved.body.shipment.packingProof, []);
     const duplicate = await s.request("/api/shipments/outbound", { token: s.admin, body: outboundBody });
     assert.equal(duplicate.response.status, 400);
     assert.match(duplicate.body.error, /已经出库/);
@@ -109,7 +111,7 @@ test("prepaid: later actual fee allows credit shipment but completion requires v
   });
   const out = await s.request("/api/shipments/outbound", { token: s.admin, body: outboundBody }); ok(out);
   const shipmentId = out.body.shipment.id;
-  ok(await s.request("/api/shipments/confirm", { token: s.admin, body: { shipmentId, packingProof: proofs } }));
+  ok(await s.request("/api/shipments/confirm", { token: s.admin, body: { shipmentId, packingProof: proofs, expectedPackingProof: [], expectedPackingVideos: [] } }));
   ok(await s.request("/api/shipments/deliver", { token: s.admin, body: { shipmentId } }));
   ok(await s.request("/api/shipments/actual-shipping-fee", { token: s.admin, body: {
     shipmentId, expectedActualShippingFee: 0, actualShippingFee: 30,
@@ -133,7 +135,7 @@ test("free: delayed fee remains seller expense and does not create customer arre
   });
   const out = await s.request("/api/shipments/outbound", { token: s.admin, body: outboundBody }); ok(out);
   const shipmentId = out.body.shipment.id;
-  ok(await s.request("/api/shipments/confirm", { token: s.admin, body: { shipmentId, packingProof: proofs } }));
+  ok(await s.request("/api/shipments/confirm", { token: s.admin, body: { shipmentId, packingProof: proofs, expectedPackingProof: [], expectedPackingVideos: [] } }));
   ok(await s.request("/api/shipments/deliver", { token: s.admin, body: { shipmentId } }));
   ok(await s.request("/api/shipments/actual-shipping-fee", { token: s.admin, body: {
     shipmentId, expectedActualShippingFee: 0, actualShippingFee: 30,
