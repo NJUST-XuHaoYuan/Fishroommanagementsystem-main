@@ -8,7 +8,7 @@ import { PublicCatalogPage } from "./components/PublicCatalogPage";
 import { LogoLoader } from "./components/LogoLoader";
 import { Layout, ViewKey } from "./components/Layout";
 import { Dashboard } from "./components/Dashboard";
-import { WorkbenchView, type WorkbenchSection } from "./components/WorkbenchView";
+import { WorkbenchView } from "./components/WorkbenchView";
 import { MobileWorkbenchView } from "./components/MobileWorkbenchView";
 import { normalizePickupShipment } from "./utils/normalizePickupShipment";
 import { useIsMobile } from "./components/ui/use-mobile";
@@ -2199,18 +2199,18 @@ function AdminApp() {
   );
 
   const renderView = () => {
+    if (isMobileWorkbench && view === "finance") return <section className="mx-auto max-w-xl space-y-4 rounded-lg border bg-background p-5"><h2 className="text-base font-semibold">请在电脑端办理财务业务</h2><p className="text-sm leading-6 text-muted-foreground">手机端可创建订单。订单收银、付款凭证核验和发货，请登录电脑端继续办理。</p><button type="button" className="min-h-[44px] rounded-md border px-4 text-sm font-medium" onClick={() => handleSetView("orders")}>打开订单建单</button></section>;
     if (view === "workbench" || view === "workbenchSales" || view === "workbenchInventory") {
-      if (!isMobileWorkbench) return <div className="rounded-lg border bg-background p-6"><h2 className="font-semibold">请在手机上打开工作台</h2><p className="mt-2 text-sm text-muted-foreground">手机工作台可记录维护、拍摄鱼只和上传打包凭证。电脑端可在订单管理生成和打印出库单。</p><button type="button" className="mt-4 min-h-11 rounded-md border px-4" onClick={() => handleSetView("daily")}>打开日常管理</button></div>;
-      if (view === "workbench") return <MobileWorkbenchView key={`${currentUserKey}:${scopedSiteId}`} />;
-      const section: WorkbenchSection = view === "workbenchSales" ? "sales" : view === "workbenchInventory" ? "inventory" : "maintenance";
-      return <WorkbenchView section={section} onSectionChange={next => handleSetView(next === "sales" ? "workbenchSales" : next === "inventory" ? "workbenchInventory" : "workbench")}>
-        {section === "sales" && <OrdersView key={`workbench-sales:${currentUserKey}:${scopedSiteId}`} personalWorkspace allStock={state.stock} allTankGroups={state.tankGroups} />}
-        {section === "inventory" && <StockInView key={`workbench-inventory:${currentUserKey}:${scopedSiteId}`} allOrders={state.orders} onOpenOrder={requestOpenOrder} />}
+      if (!isMobileWorkbench) return <div className="rounded-lg border bg-background p-6"><h2 className="font-semibold">请在手机上打开工作台</h2><p className="mt-2 text-sm text-muted-foreground">手机工作台可记录维护、拍摄鱼只和创建订单。订单收银、出库和发货在电脑端办理。</p><button type="button" className="mt-4 min-h-11 rounded-md border px-4" onClick={() => handleSetView("daily")}>打开日常管理</button></div>;
+      if (view === "workbench") return <MobileWorkbenchView key={`${currentUserKey}:${scopedSiteId}`} onOpenOrders={() => handleSetView("orders")} />;
+      if (view === "workbenchSales") return <OrdersView key={`workbench-sales:${currentUserKey}:${scopedSiteId}`} allStock={state.stock} allTankGroups={state.tankGroups} />;
+      return <WorkbenchView section="inventory" onSectionChange={next => handleSetView(next === "sales" ? "orders" : next === "inventory" ? "workbenchInventory" : "workbench")}>
+        <StockInView key={`workbench-inventory:${currentUserKey}:${scopedSiteId}`} allOrders={state.orders} onOpenOrder={requestOpenOrder} />
       </WorkbenchView>;
     }
     switch (view) {
       case "dashboard":  return <Dashboard />;
-      case "notifications": return <NotificationCenterView onOpenOrder={requestOpenOrder} onOpenFinance={requestOpenFinanceOrder} />;
+      case "notifications": return <NotificationCenterView onOpenOrder={requestOpenOrder} onOpenFinance={isMobileWorkbench ? undefined : requestOpenFinanceOrder} financeOnDesktopOnly={isMobileWorkbench} />;
       case "species":    return <SpeciesView />;
       case "products":   return <ProductsView />;
       case "tankGroups": return <TankGroupsView />;
@@ -2285,6 +2285,7 @@ function AdminApp() {
   }
 
   function requestOpenFinanceOrder(orderId: string, siteId?: string) {
+    if (isMobileWorkbench) { toast.info("请在电脑端打开财务管理核验凭证。"); return; }
     const current = stateRef.current;
     if (!current.user) return;
     const targetOrder = current.orders.find(order => order.id === orderId);

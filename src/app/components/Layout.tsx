@@ -38,6 +38,7 @@ import { AIAssistantPanel } from "./AIAssistantPanel";
 import { NotificationNavBadge, useNotificationUnreadCount } from "./NotificationCenter";
 import { usePermission } from "../utils/permissions";
 import { canAccessDashboard, resolveDashboardView } from "../utils/dashboardAccess";
+import { useIsMobile } from "./ui/use-mobile";
 
 export type ViewKey =
   | "dashboard"
@@ -162,6 +163,7 @@ function Brand() {
 export function Layout({ view, setView, children, saveStatus }: Props) {
   const { state, activeSiteId, setActiveSiteId, setState } = useStore();
   const financePermission = usePermission("finance");
+  const isMobile = useIsMobile();
   const user = state.user!;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const notificationUnreadCount = useNotificationUnreadCount();
@@ -221,6 +223,8 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
   const currentLabel =
     view === "dashboard"
       ? "首页"
+      : isMobile && view === "workbenchSales"
+        ? "订单建单"
       : isWorkbench
         ? "工作台"
       : view === "notifications"
@@ -239,6 +243,8 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
         ? "订单与物流设置"
       : view === "waterQualitySettings"
         ? "水质参数管理"
+      : view === "orders" && isMobile
+        ? "订单建单"
       : NAV.flatMap((s) => s.items).find((i) => i.key === view)?.label ?? "";
 
   const currentSection =
@@ -290,13 +296,13 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
             <span>{user?.role === "admin" ? "首页概览" : "首页 · 我的提成"}</span>
           </button>
         )}
-        <button
+        {isMobile && <button
           onClick={() => navigate("workbench")}
-          className={`${navButtonClass(["workbench", "workbenchSales", "workbenchInventory"].includes(view), "main")} md:hidden`}
+          className={navButtonClass(["workbench", "workbenchSales", "workbenchInventory"].includes(view), "main")}
         >
           <ClipboardList className="size-4 shrink-0" />
           <span>工作台</span>
-        </button>
+        </button>}
         <button
           onClick={() => navigate("notifications")}
           className={navButtonClass(view === "notifications", "main")}
@@ -307,7 +313,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
           </span>
           <NotificationNavBadge unreadCount={notificationUnreadCount} />
         </button>
-        {NAV.filter((section) => section.title !== "财务管理" || canSeeFinance).map((section) => {
+        {NAV.filter((section) => section.title !== "财务管理" || (!isMobile && canSeeFinance)).map((section) => {
           const Icon = section.icon;
           return (
             <div key={section.title} className="fishroom-nav-section">
@@ -323,7 +329,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
                   onClick={() => navigate(item.key)}
                   className={navButtonClass(view === item.key)}
                 >
-                  <span>{item.label}</span>
+                  <span>{item.key === "orders" && isMobile ? "订单建单" : item.label}</span>
                   {view === item.key && <ChevronRight className="size-4 shrink-0" />}
                 </button>
               ))}
