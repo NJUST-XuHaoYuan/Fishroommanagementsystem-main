@@ -72,7 +72,7 @@ test("legacy receipts and ordinary refunds keep their own authorized preview ins
     assert.equal(count(entry, undefined, undefined, true), 1);
     assert.doesNotMatch(render(entry), /预览收款凭证|预览退款凭证/);
     const html = render(entry, { canViewStoredProof: true });
-    assert.match(html, type === "refund" ? /预览退款凭证（1 张）/ : /预览收款凭证（1 张）/);
+    assert.match(html, type === "refund" ? /预览退款凭证 1/ : /预览收款凭证 1/);
     assert.equal((html.match(/<button\b/g) || []).length, 1, "one enabled preview trigger, without nested buttons");
     assert.doesNotMatch(html, /<button[^>]*\sdisabled(?:=""|\s|>)/);
   }

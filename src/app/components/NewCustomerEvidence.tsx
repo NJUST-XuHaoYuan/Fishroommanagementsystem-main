@@ -15,8 +15,8 @@ import { Button } from "./ui/button";
 import { deletePaymentEvidence, fetchPaymentEvidence, uploadPaymentEvidence } from "../utils/orderPaymentProof";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 
-function EvidenceImage({ attachment, orderId, onRemove, disabled, payment = false }: {
-  attachment: NewCustomerEvidenceAttachment; orderId: string; onRemove?: () => void; disabled?: boolean; payment?: boolean;
+function EvidenceImage({ attachment, orderId, onRemove, disabled, payment = false, compact = false }: {
+  attachment: NewCustomerEvidenceAttachment; orderId: string; onRemove?: () => void; disabled?: boolean; payment?: boolean; compact?: boolean;
 }) {
   const [imageUrl, setImageUrl] = useState("");
   const [error, setError] = useState("");
@@ -42,11 +42,11 @@ function EvidenceImage({ attachment, orderId, onRemove, disabled, payment = fals
     };
   }, [attachment.id, orderId, attempt, payment]);
 
-  return <div className="min-w-0 rounded-md border bg-background p-2">
-    <button type="button" disabled={!imageUrl} aria-label={`放大凭证：${attachment.originalName}`} onClick={() => setPreview(true)} className="relative flex aspect-[4/3] min-h-20 w-full items-center justify-center overflow-hidden rounded border bg-muted/30 focus-visible:outline-2 focus-visible:outline-offset-2">
+  return <div className={compact ? "w-[96px] min-w-0" : "min-w-0 rounded-md border bg-background p-2"}>
+    <button type="button" disabled={!imageUrl} aria-label={`放大凭证：${attachment.originalName}`} title={`点击放大：${attachment.originalName}`} onClick={() => setPreview(true)} className={`relative flex w-full items-center justify-center overflow-hidden rounded border focus-visible:outline-2 focus-visible:outline-offset-2 ${compact ? "h-[96px] bg-background" : "aspect-[4/3] min-h-20 bg-muted/30"}`}>
       {imageUrl ? <><img src={imageUrl} alt={attachment.originalName} className="h-full w-full object-contain" /><span className="absolute bottom-1 right-1 rounded bg-background/90 p-1"><ZoomIn className="size-4" aria-hidden="true" /></span></> : error ? <span className="px-2 text-xs text-muted-foreground">图片未加载</span> : <Loader2 aria-label="正在加载凭证" className="size-5 animate-spin motion-reduce:animate-none" />}
     </button>
-    <p className="mt-1.5 break-all text-xs leading-5" title={attachment.originalName}>{attachment.originalName}</p>
+    <p className={`mt-1.5 text-xs leading-5 ${compact ? "truncate text-muted-foreground" : "break-all"}`} title={attachment.originalName}>{attachment.originalName}</p>
     {error && <div><p role="alert" className="mt-1 break-words text-xs text-destructive">{error}</p><Button type="button" variant="outline" className="mt-1 min-h-11 w-full" onClick={() => setAttempt(value => value + 1)}><RefreshCw className="size-4" />重试图片</Button></div>}
     {onRemove && <Button type="button" variant="ghost" disabled={disabled} aria-label={`删除凭证：${attachment.originalName}`} className="mt-1 min-h-11 w-full text-destructive" onClick={onRemove}><Trash2 className="size-4" aria-hidden="true" />删除</Button>}
     <Dialog open={preview && Boolean(imageUrl)} onOpenChange={open => { setPreview(open); setOriginalSize(false); }}>
@@ -60,12 +60,12 @@ function EvidenceImage({ attachment, orderId, onRemove, disabled, payment = fals
   </div>;
 }
 
-export function NewCustomerEvidenceGallery({ orderId, attachments, onRemove, disabled = false, payment = false }: {
-  orderId: string; attachments: NewCustomerEvidenceAttachment[]; onRemove?: (id: string) => void; disabled?: boolean; payment?: boolean;
+export function NewCustomerEvidenceGallery({ orderId, attachments, onRemove, disabled = false, payment = false, compact = false }: {
+  orderId: string; attachments: NewCustomerEvidenceAttachment[]; onRemove?: (id: string) => void; disabled?: boolean; payment?: boolean; compact?: boolean;
 }) {
   if (!attachments.length) return <p className="text-xs leading-5 text-muted-foreground">未上传图片凭证。</p>;
-  return <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3" aria-label={payment ? "付款图片凭证" : "新客审批图片凭证"}>
-    {attachments.map(attachment => <EvidenceImage key={`${orderId}:${attachment.id}`} orderId={orderId} attachment={attachment} disabled={disabled} payment={payment} onRemove={onRemove ? () => onRemove(attachment.id) : undefined} />)}
+  return <div className={compact ? "flex min-w-0 flex-wrap gap-2" : "grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3"} aria-label={payment ? "付款图片凭证" : "新客审批图片凭证"}>
+    {attachments.map(attachment => <EvidenceImage key={`${orderId}:${attachment.id}`} orderId={orderId} attachment={attachment} disabled={disabled} payment={payment} compact={compact} onRemove={onRemove ? () => onRemove(attachment.id) : undefined} />)}
   </div>;
 }
 

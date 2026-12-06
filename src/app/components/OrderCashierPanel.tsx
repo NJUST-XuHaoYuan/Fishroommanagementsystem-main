@@ -12,6 +12,7 @@ import { getRegisteredOrderCashSummary, getShippingSettlementSummary } from "../
 import { OrderShippingSettlementPanel, type ShippingRefundRecord, type ShippingSettlementDetail } from "./OrderShippingSettlementPanel";
 import { NewCustomerEvidenceGallery } from "./NewCustomerEvidence";
 import { useMediaPreview } from "./MediaPreviewDialog";
+import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -152,7 +153,8 @@ export function CashierEntryDetail({ orderId, entry, authorizedClaims, authorize
   const refundAttachments = entryRefundEvidence(entry, authorizedRefunds);
   const storedProofs = canViewStoredProof ? entry.payment?.proof ?? [] : [];
   const hasEvidence = claims.some(claim => claim.evidenceAttachments?.length) || refundAttachments.length > 0 || storedProofs.length > 0;
-  return <div className="mb-3 space-y-3 border-t px-1 pt-3 text-xs leading-5 sm:ml-11">
+  return <div className="mb-3 flex min-w-0 flex-wrap items-start gap-5 border-t px-1 pt-3 text-xs leading-5 sm:ml-11">
+    <div className="min-w-0 flex-[1_1_24rem] space-y-3">
     <dl className="grid min-w-0 grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
       <div><dt className="text-muted-foreground">{entry.direction === "in" ? "收款账户" : "退款账户"}</dt><dd className="break-words">{entry.account || "未登记"}</dd></div>
       <div><dt className="text-muted-foreground">流水号</dt><dd className="break-all">{record?.externalTransactionNo || "未登记"}</dd></div>
@@ -166,13 +168,20 @@ export function CashierEntryDetail({ orderId, entry, authorizedClaims, authorize
     {claims.map((claim, index) => <section key={claim.id} aria-label={`本笔付款凭证${claims.length > 1 ? ` ${index + 1}` : ""}`} className="space-y-2 border-t pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h5 className="font-medium">付款凭证{claims.length > 1 ? ` ${index + 1}` : ""}</h5><span className={claim.status === "rejected" ? "text-destructive" : "text-muted-foreground"}>{claim.status === "approved" ? "财务已核验" : claim.status === "rejected" ? "财务已驳回" : "待财务核验"}</span></div>
       <p className="break-words text-muted-foreground">{claim.submittedBy || "提交人未记录"} · {timeLabel(claim.submittedAt || claim.time)} 提交{claim.reviewedBy ? ` · ${claim.reviewedBy} ${timeLabel(claim.reviewedAt || "")} 核验` : ""}</p>
-      {claim.evidenceAttachments?.length > 0 && <div className="max-w-xl"><NewCustomerEvidenceGallery payment orderId={orderId} attachments={claim.evidenceAttachments} /></div>}
       {claim.rejectionReason && <p className="break-words whitespace-pre-wrap text-destructive">驳回原因：{claim.rejectionReason}</p>}
       {claim.status === "rejected" && claim.id === entry.claim?.id && onResubmit && <Button type="button" variant="outline" className="min-h-[44px]" onClick={() => onResubmit(claim)}>补充正确凭证并重提</Button>}
     </section>)}
-    {refundAttachments.length > 0 && <section aria-label="本笔退款凭证" className="space-y-2 border-t pt-3"><h5 className="font-medium">退款凭证</h5><div className="max-w-xl"><NewCustomerEvidenceGallery payment orderId={orderId} attachments={refundAttachments} /></div></section>}
-    {storedProofs.length > 0 && <div className="border-t pt-3"><Button type="button" variant="outline" className="min-h-[44px]" onClick={() => openPreview({ items: storedProofs.map((src, index) => ({ src, type: "image" as const, title: `${entry.direction === "out" ? "退款" : "收款"}凭证 ${index + 1}` })), title: entry.direction === "out" ? "退款凭证" : "收款凭证" })}>预览{entry.direction === "out" ? "退款" : "收款"}凭证（{storedProofs.length} 张）</Button></div>}
     {!hasEvidence && <p className="text-muted-foreground">{canViewStoredProof ? entry.payment?.refundCategory === "shipping_fee" && !authorizedRefunds ? "退款凭证正在按当前账号权限加载，可点击收支记录旁的刷新重试。" : "本笔记录暂无可查看的图片凭证。" : "图片凭证需按当前账号权限加载；仅订单负责人、管理员及有财务核验权限的人员可查看。"}</p>}
+    </div>
+    {hasEvidence && <aside aria-label="本笔收支凭证" className="min-w-0 basis-[280px] space-y-3">
+      <p className="font-medium">图片凭证 <span className="ml-1 font-normal text-muted-foreground">点击图片放大</span></p>
+      {claims.map((claim, index) => claim.evidenceAttachments?.length > 0 && <div key={claim.id} className="space-y-2">
+        {claims.length > 1 && <p className="text-muted-foreground">付款凭证 {index + 1} · {claim.status === "approved" ? "财务已核验" : claim.status === "rejected" ? "财务已驳回" : "待财务核验"}</p>}
+        <NewCustomerEvidenceGallery compact payment orderId={orderId} attachments={claim.evidenceAttachments} />
+      </div>)}
+      {refundAttachments.length > 0 && <section aria-label="本笔退款凭证"><NewCustomerEvidenceGallery compact payment orderId={orderId} attachments={refundAttachments} /></section>}
+      {storedProofs.length > 0 && <div className="flex min-w-0 flex-wrap gap-2">{storedProofs.map((src, index) => <button key={`${src}:${index}`} type="button" className="flex size-[96px] items-center justify-center overflow-hidden rounded border bg-background focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={`预览${entry.direction === "out" ? "退款" : "收款"}凭证 ${index + 1}`} title="点击放大凭证" onClick={() => openPreview({ items: storedProofs.map((src, itemIndex) => ({ src, type: "image" as const, title: `${entry.direction === "out" ? "退款" : "收款"}凭证 ${itemIndex + 1}` })), initialIndex: index, title: entry.direction === "out" ? "退款凭证" : "收款凭证" })}><ImageWithFallback src={src} alt={`${entry.direction === "out" ? "退款" : "收款"}凭证 ${index + 1}`} className="h-full w-full object-contain" /></button>)}</div>}
+    </aside>}
     {previewDialog}
   </div>;
 }
