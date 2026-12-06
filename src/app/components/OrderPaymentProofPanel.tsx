@@ -17,13 +17,19 @@ import { Badge } from "./ui/badge";
 
 const currency = (amount: number) => `¥${Number(amount || 0).toFixed(2)}`;
 const initialTime = () => new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 16);
-export type PaymentProofOpenRequest = { key: number; purpose: "order" | "shipping_fee"; paymentId?: string };
+export type PaymentProofOpenRequest = { key: number; purpose: "order" | "shipping_fee"; paymentId?: string; claimId?: string };
 type Draft = { purpose: "order" | "shipping_fee"; matchingPaymentId?: string; claimId: string; expectedVersion?: number; amount: string; time: string; paymentMethodId: string; externalTransactionNo: string; notes: string; attachments: NewCustomerEvidenceAttachment[] };
 const blankDraft = (): Draft => ({ purpose: "order", claimId: "", amount: "", time: initialTime(), paymentMethodId: "", externalTransactionNo: "", notes: "", attachments: [] });
+export const rejectedPaymentProofDraft = (claim: PaymentProofClaim): Draft => ({
+  purpose: claim.purpose || "order", matchingPaymentId: claim.matchingPaymentId, claimId: claim.id, expectedVersion: claim.version,
+  amount: String(claim.amount), time: claim.time.slice(0, 16),
+  paymentMethodId: claim.matchingPaymentId ? `existing-payment:${claim.matchingPaymentId}` : claim.paymentMethodId,
+  externalTransactionNo: claim.externalTransactionNo || "", notes: claim.notes || "", attachments: [],
+});
 
-export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false, allowSubmit = true, openRequest, presentation = "default", selectedClaimId, onDetailChange }: {
+export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false, allowSubmit = true, openRequest, presentation = "default", refreshRequest, onDetailChange }: {
   orderId: string; onApplied?: (result: { order?: Order; orders?: Order[]; operationLog?: Store["operationLogs"][number] }, session: NewCustomerSession) => void | Promise<void>; reviewOnly?: boolean; allowSubmit?: boolean; openRequest?: PaymentProofOpenRequest;
-  presentation?: "default" | "cashier"; selectedClaimId?: string; onDetailChange?: (detail: PaymentProofDetail | null) => void;
+  presentation?: "default" | "cashier" | "finance"; refreshRequest?: number; onDetailChange?: (detail: PaymentProofDetail | null) => void;
 }) {
   const { state } = useStore();
   const financePermission = usePermission("finance");
@@ -38,9 +44,13 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
   const fieldRefs = useRef<Partial<Record<PaymentProofDraftField, HTMLElement | null>>>({});
   const fieldId = useId();
   const handledOpenRequest = useRef<number | null>(null);
-  const identity = JSON.stringify([state.user?.username, state.user?.role, state.user?.visibleSiteIds, state.user?.account, captureNewCustomerSession()?.key, order?.contactPersonnelId, order?.contactPerson, allowSubmit]);
-  const [detail, setDetail] = useState<PaymentProofDetail | null>(null);
+  const handledRefreshRequest = useRef(refreshRequest);
+  const identity = JSON.stringify([state.user?.username, state.user?.role, state.user?.visibleSiteIds, state.user?.account, captureNewCustomerSession()?.key, order?.contactPersonnelId, order?.contactPerson, allowSubmit, reviewOnly, presentation]);
+  const detailContext = useRef("");
+  const [loadedDetail, setDetail] = useState<PaymentProofDetail | null>(null);
+  const detail = detailContext.current === `${orderId}:${identity}` ? loadedDetail : null;
   const canSubmit = Boolean(detail?.canSubmit && allowSubmit && !reviewOnly);
+  const canReview = Boolean(presentation === "finance" && reviewOnly && detail?.canReview && financePermission.canUpdate);
   const [loading, setLoading] = useState(true);
   const [privateOnly, setPrivateOnly] = useState(false);
   const [error, setError] = useState("");
@@ -67,7 +77,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
     pendingLoad.current?.abort();
     const controller = new AbortController(); pendingLoad.current = controller;
     const session = captureNewCustomerSession();
-    setLoading(true); setPrivateOnly(false); setDetail(null); detailSession.current = null; setReviewChoice({}); setReasons({});
+    setLoading(true); setPrivateOnly(false); setDetail(null); detailSession.current = null; detailContext.current = ""; setReviewChoice({}); setReasons({});
     const current = () => mounted.current && request === seq.current && currentContext.current === context && isNewCustomerSessionCurrent(session, viewer.current);
     try {
       const response = await fetch(`/api/orders/payment-proof/detail?orderId=${encodeURIComponent(orderId)}`, { headers: authJsonHeaders(), signal: controller.signal, cache: "no-store" });
@@ -76,7 +86,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
       if (response.status === 403) { setPrivateOnly(true); setError(""); setFormOpen(false); setDraft(blankDraft()); setFieldIssues([]); setSubmittedAmount(null); return; }
       if (!response.ok || !result.ok) throw new Error(result.error || "付款凭证加载失败。");
       if (result.orderId !== orderId || !Array.isArray(result.claims) || !Array.isArray(result.paymentMethods) || !Array.isArray(result.eligiblePayments) || !result.summary || !result.reviewToken) throw new Error("付款凭证信息不完整，请重新加载。");
-      detailSession.current = session; setDetail(result); setDraft(currentDraft => ({ ...currentDraft, paymentMethodId: currentDraft.paymentMethodId || (cashierOrder ? "" : result.paymentMethods[0]?.id || "") }));
+      detailSession.current = session; detailContext.current = context; setDetail(result); setDraft(currentDraft => ({ ...currentDraft, paymentMethodId: currentDraft.paymentMethodId || (cashierOrder ? "" : result.paymentMethods[0]?.id || "") }));
     } catch (cause) { if (current() && !controller.signal.aborted) setError(cause instanceof Error ? cause.message : "加载失败，请重试。"); }
     finally { if (current()) setLoading(false); }
   }, [orderId, identity, financialDataKey]);
@@ -88,9 +98,15 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
   useEffect(() => { setError(""); setFieldIssues([]); setSubmittedAmount(null); setFormOpen(false); setDraft(blankDraft()); handledOpenRequest.current = null; }, [orderId, identity]);
 
   useEffect(() => { onDetailChange?.(detail); }, [detail, onDetailChange]);
+  useEffect(() => {
+    if (handledRefreshRequest.current === refreshRequest) return;
+    handledRefreshRequest.current = refreshRequest;
+    if (formOpen || busy || uploading) { setError("请先提交或取消正在填写的收款，再刷新记录。"); return; }
+    setError(""); void load();
+  }, [refreshRequest, formOpen, busy, uploading, load]);
 
   const write = async (path: string, body: unknown) => {
-    if (lock.current || uploading || (path === "submit" && !canSubmit)) return;
+    if (lock.current || uploading || (path === "submit" && !canSubmit) || (path === "review" && !canReview)) return;
     const session = captureNewCustomerSession();
     const current = () => mounted.current && currentContext.current === context && isNewCustomerSessionCurrent(session, viewer.current);
     if (!isNewCustomerSessionCurrent(session, viewer.current)) { setError("登录状态已变化，请重新打开订单。"); return; }
@@ -123,7 +139,13 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
     if (formOpen) {
       formRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
       fieldRefs.current.amount?.focus({ preventScroll: true });
-      if (draft.purpose !== openRequest.purpose || (draft.matchingPaymentId || "") !== (openRequest.paymentId || "")) setError("请先提交或取消当前付款凭证，再登记另一笔收款。");
+      if (draft.purpose !== openRequest.purpose || (draft.claimId || "") !== (openRequest.claimId || "") || (!openRequest.claimId && (draft.matchingPaymentId || "") !== (openRequest.paymentId || ""))) setError("请先提交或取消当前付款凭证，再登记另一笔收款。");
+      return;
+    }
+    if (openRequest.claimId) {
+      const claim = detail.claims.find(item => item.id === openRequest.claimId && item.status === "rejected");
+      if (!claim) { setError("这笔凭证状态已变化，请刷新收支记录后核对。"); return; }
+      setDraft(rejectedPaymentProofDraft(claim)); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null);
       return;
     }
     const receipt = openRequest.paymentId ? detail.receiptCandidates?.find(payment => payment.id === openRequest.paymentId) : null;
@@ -180,7 +202,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
   const fieldError = (field: PaymentProofDraftField) => fieldIssues.find(issue => issue.field === field)?.message;
   const fieldErrorId = (field: PaymentProofDraftField) => `${fieldId}-${field}-error`;
   const review = (claim: PaymentProofClaim, decision: "approve" | "reject") => {
-    if (!detail?.canReview || !financePermission.canUpdate) return setError("付款凭证由财务岗位或管理员核验。");
+    if (!canReview || !detail) return setError("请进入财务模块核验付款凭证。");
     const choice = paymentProofReviewChoice(claim, detail.eligiblePayments, reviewChoice[claim.id]);
     const selected = choice.value; const reason = reasons[claim.id]?.trim();
     if (decision === "approve" && !selected) return setError(choice.mode === "unavailable" ? "原收款流水已变化，请刷新凭证后重新核对。" : "找到多笔同金额、同账户流水，请选择这张凭证对应的一笔。");
@@ -188,15 +210,16 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
     void write("review", { orderId, claimId: claim.id, expectedVersion: claim.version, reviewToken: detail?.reviewToken, decision, reason: reason || "", ...(decision === "approve" && selected !== "new" ? { existingPaymentId: selected } : {}) });
   };
 
+  if (presentation === "cashier" && !loading && detail && !formOpen && !error && submittedAmount === null) return null;
+
   return <section aria-label="订单付款凭证" aria-busy={loading || busy || uploading} className={presentation === "cashier" ? "min-w-0 space-y-3 border-t pt-4" : "min-w-0 space-y-3 rounded-lg border bg-card p-3 sm:p-4"}>
-    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-sm font-semibold sm:text-base">{presentation === "cashier" ? "收款登记与凭证核验" : "付款凭证与财务核验"}</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">{reviewOnly ? "核对图片、金额和真实到账后，点击核验通过；无需另行补录同一笔收款。" : "负责人登记实付金额和图片，财务核验真实到账。"}</p></div><Button type="button" variant="ghost" className="min-h-11" disabled={busy || uploading || loading} onClick={() => { setError(""); void load(); }} aria-label="刷新付款凭证"><RefreshCw className="size-4" /></Button></div>
+    {presentation !== "cashier" && <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-sm font-semibold sm:text-base">{presentation === "finance" ? "付款凭证与财务核验" : "付款凭证"}</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">{canReview ? "核对图片、金额和真实到账后，点击核验通过；无需另行补录同一笔收款。" : "凭证和核验结果可在此查看，核验操作在财务模块完成。"}</p></div><Button type="button" variant="ghost" className="min-h-[44px]" disabled={busy || uploading || loading || formOpen} onClick={() => { setError(""); void load(); }} aria-label="刷新付款凭证"><RefreshCw className="size-4" /></Button></div>}
     {(!formOpen || !canSubmit || loading || privateOnly || reviewOnly) && error && <p role="alert" className="break-words rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">{error}</p>}
     {submittedAmount !== null && <div ref={submittedRef}><PaymentProofSubmissionFeedback submittedAmount={submittedAmount} /></div>}
     {loading ? <p role="status" className="py-3 text-sm text-muted-foreground">正在加载付款凭证…</p> : privateOnly ? <p className="text-sm leading-6 text-muted-foreground">付款图片仅由当前订单负责人、管理员及有财务核验权限的人员查看。</p> : !detail ? <Button type="button" variant="outline" className="min-h-11" onClick={() => void load()}>重新加载</Button> : <>
-      <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-md bg-muted/30 p-3 text-xs leading-5"><span>已确认到账 <strong>{currency(detail.summary.verifiedAmount)}</strong></span><span>凭证待核验 <strong>{currency(detail.summary.pendingProofAmount)}</strong></span><span>未被凭证或到账覆盖 <strong>{currency(detail.summary.creditAmount)}</strong></span></div>
+      {presentation !== "cashier" && <><div className="flex flex-wrap gap-x-5 gap-y-2 rounded-md bg-muted/30 p-3 text-xs leading-5"><span>已确认到账 <strong>{currency(detail.summary.verifiedAmount)}</strong></span><span>凭证待核验 <strong>{currency(detail.summary.pendingProofAmount)}</strong></span><span>未被凭证或到账覆盖 <strong>{currency(detail.summary.creditAmount)}</strong></span></div>
       {detail.claims.length === 0 && <p className="text-sm text-muted-foreground">尚未上传付款凭证。无凭证也可发货，未确认到账的部分会自动登记赊销。</p>}
-      {presentation === "cashier" && !selectedClaimId && detail.claims.length > 0 && !formOpen && <p className="text-sm text-muted-foreground">点击上方收支记录，可查看该笔凭证和核验详情。</p>}
-      <div className="space-y-3">{detail.claims.filter(claim => presentation !== "cashier" || claim.id === selectedClaimId).map(claim => {
+      <div className="space-y-3">{detail.claims.map(claim => {
         const choice = paymentProofReviewChoice(claim, detail.eligiblePayments, reviewChoice[claim.id]);
         const eligible = choice.eligible;
         return <article key={claim.id} className="min-w-0 space-y-3 rounded-md border p-3">
@@ -207,8 +230,8 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
           <NewCustomerEvidenceGallery payment orderId={orderId} attachments={claim.evidenceAttachments || []} />
           {claim.status === "rejected" && <p className="break-words text-sm text-destructive">驳回原因：{claim.rejectionReason || "请联系财务核对"}</p>}
           {claim.reviewedBy && <p className="text-xs text-muted-foreground">核验人：{claim.reviewedBy} · {String(claim.reviewedAt || "").replace("T", " ")}</p>}
-          {claim.status === "rejected" && canSubmit && <Button type="button" variant="outline" className="min-h-11" disabled={busy || uploading} onClick={() => { setDraft({ purpose: claim.purpose || "order", matchingPaymentId: claim.matchingPaymentId, claimId: claim.id, expectedVersion: claim.version, amount: String(claim.amount), time: claim.time.slice(0, 16), paymentMethodId: claim.matchingPaymentId ? `existing-payment:${claim.matchingPaymentId}` : claim.paymentMethodId, externalTransactionNo: claim.externalTransactionNo || "", notes: claim.notes || "", attachments: [] }); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null); }}>补充正确凭证并重提</Button>}
-          {claim.status === "pending" && detail.canReview && financePermission.canUpdate && <div className="space-y-3 border-t pt-3">
+          {claim.status === "rejected" && canSubmit && <Button type="button" variant="outline" className="min-h-[44px]" disabled={busy || uploading} onClick={() => { setDraft(rejectedPaymentProofDraft(claim)); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null); }}>补充正确凭证并重提</Button>}
+          {claim.status === "pending" && canReview && <div className="space-y-3 border-t pt-3">
             {choice.mode === "new" && <p className="rounded-md bg-muted/40 p-3 text-sm leading-6"><strong className="block font-medium">核验通过后自动生成收款流水</strong><span className="text-muted-foreground">本笔尚无对应流水，核验后确认到账 {currency(claim.amount)}。</span></p>}
             {choice.mode === "existing" && <div className="rounded-md bg-muted/40 p-3 text-sm leading-6"><p className="font-medium">已匹配现有收款，核验后不会重复入账</p><p className="break-words text-xs text-muted-foreground">{String(eligible[0].time).replace("T", " ")} · {currency(eligible[0].amount)} · {eligible[0].externalTransactionNo || eligible[0].id} · {eligible[0].verificationStatus === "pending" ? "待核验" : "已核验"}</p></div>}
             {choice.mode === "unavailable" && <p role="alert" className="text-sm text-destructive">原收款流水已变化，请刷新凭证后重新核对。</p>}
@@ -217,7 +240,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
             <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={busy || uploading} onClick={() => review(claim, "reject")}><X className="size-4" />驳回凭证</Button><Button type="button" className="min-h-11" disabled={busy || uploading || choice.mode === "unavailable" || (choice.mode === "choose" && !choice.value)} onClick={() => review(claim, "approve")}><FileCheck2 className="size-4" />核验通过</Button></div>
           </div>}
         </article>;
-      })}</div>
+      })}</div></>}
       {presentation !== "cashier" && canSubmit && !formOpen && <Button type="button" variant="outline" className="min-h-11 w-full sm:w-auto" onClick={() => { setDraft(current => current.claimId ? { ...blankDraft(), paymentMethodId: cashierOrder ? "" : detail.paymentMethods[0]?.id || "" } : { ...current, paymentMethodId: current.paymentMethodId || (cashierOrder ? "" : detail.paymentMethods[0]?.id || "") }); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null); }}><Plus className="size-4" />上传本次付款凭证</Button>}
       {formOpen && canSubmit && <div ref={formRef} className="space-y-4 rounded-md border bg-muted/15 p-3">
         <h4 className="text-sm font-semibold">{draft.matchingPaymentId ? "补传已登记收款的付款凭证" : draft.claimId ? "补充凭证并重新提交" : draft.purpose === "shipping_fee" ? "登记运费收款" : "登记本次付款"}</h4>
@@ -239,7 +262,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
           {fieldError("attachments") && <p id={fieldErrorId("attachments")} className="mt-2 text-sm text-destructive">{fieldError("attachments")}</p>}
         </div>
         <PaymentProofSubmissionFeedback issues={fieldIssues} error={error} onFocusField={focusField} />
-        <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={busy || uploading} onClick={() => { setFormOpen(false); setError(""); setFieldIssues([]); }}>取消填写</Button><Button type="button" className="min-h-11" disabled={busy || uploading} onClick={submit}>{busy ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4" />}{busy ? "正在提交…" : "提交财务核验"}</Button></div>
+        <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" className="min-h-[44px]" disabled={busy || uploading} onClick={() => { setFormOpen(false); setError(""); setFieldIssues([]); }}>取消填写</Button><Button type="button" className="min-h-[44px]" disabled={busy || uploading} onClick={submit}>{busy ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4" />}{busy ? "正在提交…" : draft.claimId ? "重新提交凭证" : draft.matchingPaymentId ? "提交补传凭证" : "登记收款"}</Button></div>
       </div>}
       {!canSubmit && !reviewOnly && <p className="text-xs leading-5 text-muted-foreground">由当前订单负责人上传付款凭证。负责人转交未确认前，仍由原负责人提交。</p>}
     </>}

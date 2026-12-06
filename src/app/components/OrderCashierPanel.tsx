@@ -1,16 +1,17 @@
 import { receiptPaymentProofState } from "../../../server/order-completion-finance.mjs";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, RefreshCw, Wallet } from "lucide-react";
 import { useStore, type Order, type Shipment, type Store } from "../store";
-import { orderCashierEntries, orderCashierTotals, type CashierEntry } from "../utils/orderCashier";
-import type { PaymentProofDetail } from "../utils/orderPaymentProof";
+import { cashierEntryClaims, orderCashierEntries, orderCashierTotals, type CashierEntry } from "../utils/orderCashier";
+import type { PaymentProofClaim, PaymentProofDetail } from "../utils/orderPaymentProof";
 import { orderBusinessContext } from "../utils/orderBusinessOwnership";
 import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
 import type { NewCustomerSession } from "../utils/newCustomerEvidence";
 import { OrderPaymentProofPanel, type PaymentProofOpenRequest } from "./OrderPaymentProofPanel";
 import { getRegisteredOrderCashSummary, getShippingSettlementSummary } from "../utils/shippingSettlement";
-import { OrderShippingSettlementPanel } from "./OrderShippingSettlementPanel";
-import { MediaPreviewTrigger } from "./MediaPreviewDialog";
+import { OrderShippingSettlementPanel, type ShippingRefundRecord, type ShippingSettlementDetail } from "./OrderShippingSettlementPanel";
+import { NewCustomerEvidenceGallery } from "./NewCustomerEvidence";
+import { useMediaPreview } from "./MediaPreviewDialog";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -35,6 +36,9 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
   const contextKey = orderBusinessContext(state.user, order, canUpdate, captureNewCustomerSession()?.key);
   const [proofState, setProofState] = useState<{ context: string; detail: PaymentProofDetail | null } | null>(null);
   const proofDetail = proofState?.context === contextKey && proofState.detail?.orderId === order.id ? proofState.detail : null;
+  const [shippingState, setShippingState] = useState<{ context: string; detail: ShippingSettlementDetail | null } | null>(null);
+  const shippingDetail = shippingState?.context === contextKey && shippingState.detail?.orderId === order.id ? shippingState.detail : null;
+  const [refreshRequest, setRefreshRequest] = useState(0);
   const [openRequest, setOpenRequest] = useState<PaymentProofOpenRequest>();
   const [selectedId, setSelectedId] = useState("");
   const [refundChoiceOpen, setRefundChoiceOpen] = useState(false);
@@ -42,10 +46,10 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
   const freight = getShippingSettlementSummary(order, shipments, amountDue);
   const [direction, setDirection] = useState<"all" | "in" | "out">("all");
   const onDetailChange = useCallback((detail: PaymentProofDetail | null) => setProofState({ context: contextKey, detail }), [contextKey]);
-  useEffect(() => { setSelectedId(""); setDirection("all"); setProofState(null); setOpenRequest(undefined); setRefundChoiceOpen(false); setShippingRefundRequest(undefined); }, [contextKey]);
+  const onShippingDetailChange = useCallback((detail: ShippingSettlementDetail | null) => setShippingState({ context: contextKey, detail }), [contextKey]);
+  useEffect(() => { setSelectedId(""); setDirection("all"); setProofState(null); setShippingState(null); setOpenRequest(undefined); setRefundChoiceOpen(false); setShippingRefundRequest(undefined); }, [contextKey]);
   const entries = useMemo(() => orderCashierEntries(order, proofDetail?.claims), [order.payments, order.paymentClaims, proofDetail]);
   const totals = useMemo(() => orderCashierTotals(entries), [entries]);
-  const selected = entries.find(entry => entry.id === selectedId);
   const visibleEntries = entries.filter(entry => direction === "all" || entry.direction === direction);
   const canRecord = canUpdate && proofDetail?.canSubmit === true;
   const proofOrder = { ...order, paymentClaims: proofDetail?.claims ?? order.paymentClaims };
@@ -73,22 +77,25 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
     </dl>
 
     <div className="min-w-0">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">收支记录 <span className="font-normal text-muted-foreground">{entries.length} 笔</span></h4><div className="flex gap-1" role="group" aria-label="收支记录方向">{([["all", "全部"], ["in", "入账"], ["out", "出账"]] as const).map(([value, label]) => <Button key={value} type="button" size="sm" variant={direction === value ? "secondary" : "ghost"} className="min-h-11" aria-pressed={direction === value} onClick={() => { setDirection(value); setSelectedId(""); }}>{label}</Button>)}</div></div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><h4 className="text-sm font-semibold">收支记录 <span className="font-normal text-muted-foreground">{entries.length} 笔</span></h4><Button type="button" variant="ghost" size="sm" className="min-h-[44px] min-w-[44px]" aria-label="刷新收支记录与凭证" onClick={() => setRefreshRequest(current => current + 1)}><RefreshCw className="size-4" /><span className="sr-only">刷新</span></Button></div><div className="flex gap-1" role="group" aria-label="收支记录方向">{([["all", "全部"], ["in", "入账"], ["out", "出账"]] as const).map(([value, label]) => <Button key={value} type="button" size="sm" variant={direction === value ? "secondary" : "ghost"} className="min-h-[44px]" aria-pressed={direction === value} onClick={() => { setDirection(value); setSelectedId(""); }}>{label}</Button>)}</div></div>
       {visibleEntries.length === 0 ? <p className="border-y py-6 text-center text-sm text-muted-foreground">{entries.length ? "暂无此类收支记录" : "尚无收支记录。"}</p> : <div className="divide-y border-y">
-        {visibleEntries.map(entry => <div key={entry.id}>
+        {visibleEntries.map(entry => {
+          const evidenceCount = cashierEntryEvidenceCount(entry, proofDetail?.claims, shippingDetail?.refunds, proofDetail !== null);
+          return <div key={entry.id}>
           <button type="button" aria-expanded={selectedId === entry.id} aria-label={`查看${entry.label} ${currency(entry.amount)} ${timeLabel(entry.time)}`} onClick={() => setSelectedId(current => current === entry.id ? "" : entry.id)} className="flex min-h-16 w-full min-w-0 items-start gap-3 rounded-sm px-1 py-3 text-left transition-colors hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <span className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full ${entry.direction === "in" ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"}`}>{entry.direction === "in" ? <ArrowDownLeft className="size-4" /> : <ArrowUpRight className="size-4" />}</span>
-            <span className="min-w-0 flex-1"><span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span className="text-sm font-medium">{entry.label}</span><strong className="whitespace-nowrap text-sm tabular-nums">{entry.direction === "in" ? "+" : "−"}{currency(entry.amount)}</strong></span><span className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"><span className="break-words text-xs text-muted-foreground">{timeLabel(entry.time)} · {entry.method}</span><Badge variant="outline" className={entry.status === "rejected" || entry.status === "unmatched" ? "border-rose-200 text-rose-800" : entry.status === "pending" ? "border-amber-200 text-amber-800" : "border-emerald-200 text-emerald-800"}>{entry.statusLabel}</Badge></span></span>
+            <span className="min-w-0 flex-1"><span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span className="text-sm font-medium">{entry.label}</span><strong className="whitespace-nowrap text-sm tabular-nums">{entry.direction === "in" ? "+" : "−"}{currency(entry.amount)}</strong></span><span className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"><span className="break-words text-xs text-muted-foreground">{timeLabel(entry.time)} · {entry.method}{evidenceCount > 0 && <span className="ml-2">凭证 {evidenceCount} 张</span>}</span><Badge variant="outline" className={entry.status === "rejected" || entry.status === "unmatched" ? "border-rose-200 text-rose-800" : entry.status === "pending" ? "border-amber-200 text-amber-800" : "border-emerald-200 text-emerald-800"}>{entry.statusLabel}</Badge></span></span>
             {selectedId === entry.id ? <ChevronDown className="mt-1 size-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="mt-1 size-4 shrink-0 text-muted-foreground" />}
           </button>
-          {selectedId === entry.id && <CashierEntryDetail entry={entry} canViewProof={proofDetail !== null} />}
-        </div>)}
+          {selectedId === entry.id && <CashierEntryDetail orderId={order.id} entry={entry} authorizedClaims={proofDetail?.claims} authorizedRefunds={shippingDetail?.refunds} canViewStoredProof={proofDetail !== null}
+            onResubmit={canRecord ? claim => setOpenRequest({ key: Date.now(), purpose: claim.purpose || "order", claimId: claim.id }) : undefined} />}
+        </div>; })}
       </div>}
     </div>
 
-    <OrderPaymentProofPanel key={`cashier-proof:${contextKey}`} orderId={order.id} allowSubmit={canUpdate} onApplied={onApplied} openRequest={openRequest} presentation="cashier" selectedClaimId={selected?.claim?.id} onDetailChange={onDetailChange} />
+    <OrderPaymentProofPanel key={`cashier-proof:${contextKey}`} orderId={order.id} allowSubmit={canUpdate} onApplied={onApplied} openRequest={openRequest} presentation="cashier" onDetailChange={onDetailChange} refreshRequest={refreshRequest} />
 
-    <OrderShippingSettlementPanel key={`cashier-freight:${contextKey}`} order={order} shipments={shipments} canUpdate={canUpdate} onApplied={onApplied} onRecordActualFee={onRecordActualFee} refundOpenRequest={shippingRefundRequest} amountDue={amountDue} />
+    <OrderShippingSettlementPanel key={`cashier-freight:${contextKey}`} order={order} shipments={shipments} canUpdate={canUpdate} onApplied={onApplied} onRecordActualFee={onRecordActualFee} refundOpenRequest={shippingRefundRequest} amountDue={amountDue} onDetailChange={onShippingDetailChange} refreshRequest={refreshRequest} />
 
     <Dialog open={refundChoiceOpen} onOpenChange={setRefundChoiceOpen}>
       <DialogContent className="sm:max-w-md">
@@ -119,23 +126,54 @@ export function OrderAfterSalesRefundAction({ order, shipments, amountDue, canUp
   </Button>;
 }
 
-function CashierEntryDetail({ entry, canViewProof }: { entry: CashierEntry; canViewProof: boolean }) {
+function entryRefundEvidence(entry: CashierEntry, authorizedRefunds?: readonly ShippingRefundRecord[]) {
+  return entry.payment?.type === "refund" ? authorizedRefunds?.find(refund => refund.id === entry.payment?.id)?.evidenceAttachments ?? [] : [];
+}
+
+export function cashierEntryEvidenceCount(entry: CashierEntry, authorizedClaims?: readonly PaymentProofClaim[], authorizedRefunds?: readonly ShippingRefundRecord[], canViewStoredProof = false) {
+  return new Set([
+    ...cashierEntryClaims(entry, authorizedClaims).flatMap(claim => claim.evidenceAttachments ?? []).map(attachment => `attachment:${attachment.id}`),
+    ...entryRefundEvidence(entry, authorizedRefunds).map(attachment => `attachment:${attachment.id}`),
+    ...(canViewStoredProof ? entry.payment?.proof ?? [] : []).map(src => `url:${src}`),
+  ]).size;
+}
+
+export function CashierEntryDetail({ orderId, entry, authorizedClaims, authorizedRefunds, canViewStoredProof, onResubmit }: {
+  orderId: string; entry: CashierEntry; authorizedClaims?: readonly PaymentProofClaim[]; authorizedRefunds?: readonly ShippingRefundRecord[];
+  canViewStoredProof: boolean; onResubmit?: (claim: PaymentProofClaim) => void;
+}) {
+  const { openPreview, previewDialog } = useMediaPreview();
   const record = entry.payment || entry.claim;
   const shippingAmount = entry.payment?.shippingAmount ?? entry.claim?.shippingAmount;
   const recordedBy = entry.payment?.recordedBy || entry.claim?.submittedBy;
   const verifiedBy = entry.payment?.verifiedBy || entry.claim?.reviewedBy;
-  return <div className="mb-3 ml-11 space-y-2 border-t pt-3 text-xs leading-5">
+  const verifiedAt = entry.payment?.verifiedAt || entry.claim?.reviewedAt;
+  const claims = cashierEntryClaims(entry, authorizedClaims);
+  const refundAttachments = entryRefundEvidence(entry, authorizedRefunds);
+  const storedProofs = canViewStoredProof ? entry.payment?.proof ?? [] : [];
+  const hasEvidence = claims.some(claim => claim.evidenceAttachments?.length) || refundAttachments.length > 0 || storedProofs.length > 0;
+  return <div className="mb-3 space-y-3 border-t px-1 pt-3 text-xs leading-5 sm:ml-11">
     <dl className="grid min-w-0 grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
       <div><dt className="text-muted-foreground">{entry.direction === "in" ? "收款账户" : "退款账户"}</dt><dd className="break-words">{entry.account || "未登记"}</dd></div>
       <div><dt className="text-muted-foreground">流水号</dt><dd className="break-all">{record?.externalTransactionNo || "未登记"}</dd></div>
       {recordedBy && <div><dt className="text-muted-foreground">登记人</dt><dd>{recordedBy}</dd></div>}
       {verifiedBy && <div><dt className="text-muted-foreground">核验人</dt><dd>{verifiedBy}</dd></div>}
+      {verifiedAt && <div><dt className="text-muted-foreground">核验时间</dt><dd>{timeLabel(verifiedAt)}</dd></div>}
       {typeof shippingAmount === "number" && <div><dt className="text-muted-foreground">金额归属</dt><dd>商品及包装 {currency(Math.max(0, entry.amount - shippingAmount))} · 运费 {currency(shippingAmount)}</dd></div>}
       {entry.payment?.refundStage && <div><dt className="text-muted-foreground">退款阶段</dt><dd>{entry.payment.refundStage === "before_shipment" ? "发货前退款" : "发货后退款"}</dd></div>}
     </dl>
     {record?.notes && <p className="break-words whitespace-pre-wrap">{record.notes}</p>}
-    {entry.claim && <p className="text-muted-foreground">{canViewProof ? "本笔付款凭证与审核详情见下方。" : "付款凭证仅向订单负责人、管理员及有财务核验权限的人员开放。"}</p>}
-    {canViewProof && !entry.claim && Boolean(entry.payment?.proof?.length) && <MediaPreviewTrigger items={entry.payment!.proof.map((src, index) => ({ src, type: "image" as const, title: `收支凭证 ${index + 1}` }))} title="收支凭证"><Button type="button" variant="outline" className="min-h-11">预览凭证（{entry.payment!.proof.length}）</Button></MediaPreviewTrigger>}
+    {claims.map((claim, index) => <section key={claim.id} aria-label={`本笔付款凭证${claims.length > 1 ? ` ${index + 1}` : ""}`} className="space-y-2 border-t pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h5 className="font-medium">付款凭证{claims.length > 1 ? ` ${index + 1}` : ""}</h5><span className={claim.status === "rejected" ? "text-destructive" : "text-muted-foreground"}>{claim.status === "approved" ? "财务已核验" : claim.status === "rejected" ? "财务已驳回" : "待财务核验"}</span></div>
+      <p className="break-words text-muted-foreground">{claim.submittedBy || "提交人未记录"} · {timeLabel(claim.submittedAt || claim.time)} 提交{claim.reviewedBy ? ` · ${claim.reviewedBy} ${timeLabel(claim.reviewedAt || "")} 核验` : ""}</p>
+      {claim.evidenceAttachments?.length > 0 && <div className="max-w-xl"><NewCustomerEvidenceGallery payment orderId={orderId} attachments={claim.evidenceAttachments} /></div>}
+      {claim.rejectionReason && <p className="break-words whitespace-pre-wrap text-destructive">驳回原因：{claim.rejectionReason}</p>}
+      {claim.status === "rejected" && claim.id === entry.claim?.id && onResubmit && <Button type="button" variant="outline" className="min-h-[44px]" onClick={() => onResubmit(claim)}>补充正确凭证并重提</Button>}
+    </section>)}
+    {refundAttachments.length > 0 && <section aria-label="本笔退款凭证" className="space-y-2 border-t pt-3"><h5 className="font-medium">退款凭证</h5><div className="max-w-xl"><NewCustomerEvidenceGallery payment orderId={orderId} attachments={refundAttachments} /></div></section>}
+    {storedProofs.length > 0 && <div className="border-t pt-3"><Button type="button" variant="outline" className="min-h-[44px]" onClick={() => openPreview({ items: storedProofs.map((src, index) => ({ src, type: "image" as const, title: `${entry.direction === "out" ? "退款" : "收款"}凭证 ${index + 1}` })), title: entry.direction === "out" ? "退款凭证" : "收款凭证" })}>预览{entry.direction === "out" ? "退款" : "收款"}凭证（{storedProofs.length} 张）</Button></div>}
+    {!hasEvidence && <p className="text-muted-foreground">{canViewStoredProof ? entry.payment?.refundCategory === "shipping_fee" && !authorizedRefunds ? "退款凭证正在按当前账号权限加载，可点击收支记录旁的刷新重试。" : "本笔记录暂无可查看的图片凭证。" : "图片凭证需按当前账号权限加载；仅订单负责人、管理员及有财务核验权限的人员可查看。"}</p>}
+    {previewDialog}
   </div>;
 }
 

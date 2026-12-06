@@ -13,8 +13,10 @@ import {
   useStore,
 } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
-import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
+import { captureNewCustomerSession, isNewCustomerSessionCurrent, normalizeNewCustomerEvidence, type NewCustomerEvidenceAttachment } from "../utils/newCustomerEvidence";
+import { financeNavigationViewerKey, resolveFinanceOrderNavigation, type FinanceOrderOpenRequest } from "../utils/financeOrderNavigation";
 import { OrderPaymentProofPanel } from "./OrderPaymentProofPanel";
+import { NewCustomerEvidenceGallery } from "./NewCustomerEvidence";
 import { PaymentCorrectionDialog, PaymentCorrectionHistory } from "./PaymentCorrectionDialog";
 import type { CorrectablePayment, PaymentCorrection } from "../utils/paymentCorrection";
 import { PaymentProofQueue } from "./PaymentProofQueue";
@@ -582,6 +584,20 @@ function OrderFinanceDialog({
   const [proofDetail, setProofDetail] = useState<PaymentProofDetail | null>(null);
   const [proofRefreshKey, setProofRefreshKey] = useState(0);
   const [correctingPayment, setCorrectingPayment] = useState<FinancePayment | null>(null);
+  const [refundEvidenceAttempt, setRefundEvidenceAttempt] = useState(0);
+  const [refundEvidenceState, setRefundEvidenceState] = useState<{
+    context: string;
+    attachments: Record<string, NewCustomerEvidenceAttachment[]>;
+    error: string;
+  } | null>(null);
+  const refundEvidenceContext = JSON.stringify([order?.id, financeNavigationViewerKey(state.user), captureNewCustomerSession()?.key, open]);
+  const refundEvidenceContextRef = useRef(refundEvidenceContext);
+  refundEvidenceContextRef.current = refundEvidenceContext;
+  const refundEvidenceViewerRef = useRef(state.user);
+  refundEvidenceViewerRef.current = state.user;
+  const refundEvidence = refundEvidenceState?.context === refundEvidenceContext ? refundEvidenceState : null;
+  const refundPaymentsKey = JSON.stringify(order?.payments.filter(payment => payment.type === "refund").map(payment => [payment.id, payment.verificationStatus]));
+  const hasRefundPayments = Boolean(order?.payments.some(payment => payment.type === "refund"));
   const proofPanelRef = useRef<HTMLDivElement>(null);
   const pendingProofCount = proofDetail?.claims.filter(claim => claim.status === "pending").length || 0;
   const hasPendingProofForPayment = (payment: FinancePayment) => Boolean(proofDetail?.claims.some(claim => claim.status === "pending" && paymentProofReviewChoice(claim, [payment]).eligible.length > 0));
@@ -610,6 +626,29 @@ function OrderFinanceDialog({
     setCorrectingPayment(null);
     setProofDetail(null);
   }, [open, order?.id, state.user?.username]);
+
+  useEffect(() => {
+    setRefundEvidenceState(null);
+    if (!open || !order || !hasRefundPayments || !permission.canUpdate) return;
+    const orderId = order.id;
+    const controller = new AbortController();
+    const session = captureNewCustomerSession();
+    const current = () => !controller.signal.aborted && refundEvidenceContextRef.current === refundEvidenceContext &&
+      isNewCustomerSessionCurrent(session, refundEvidenceViewerRef.current);
+    void requestJson(`/api/orders/shipping-settlement?orderId=${encodeURIComponent(orderId)}`, { signal: controller.signal, cache: "no-store" })
+      .then(result => {
+        if (!current()) return;
+        if (result.orderId !== orderId || !Array.isArray(result.refunds)) throw new Error("退款凭证信息不完整，请重试。");
+        const attachments: Record<string, NewCustomerEvidenceAttachment[]> = {};
+        for (const refund of result.refunds) {
+          if (refund?.type === "refund" && typeof refund.id === "string") attachments[refund.id] = normalizeNewCustomerEvidence(refund.evidenceAttachments);
+        }
+        setRefundEvidenceState({ context: refundEvidenceContext, attachments, error: "" });
+      }).catch(cause => {
+        if (current()) setRefundEvidenceState({ context: refundEvidenceContext, attachments: {}, error: cause instanceof Error ? cause.message : "退款凭证加载失败，请重试。" });
+      });
+    return () => controller.abort();
+  }, [open, order?.id, hasRefundPayments, permission.canUpdate, refundEvidenceContext, refundPaymentsKey, refundEvidenceAttempt]);
 
   const availablePaymentMethods = configuredPaymentMethods(state.systemSettings);
   const orderPaymentAccount = String(order?.paymentAccount ?? "").trim();
@@ -794,7 +833,7 @@ function OrderFinanceDialog({
 
             <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1.35fr)_minmax(390px,0.65fr)]">
               <div className="min-w-0 lg:overflow-y-auto">
-                <div ref={proofPanelRef} tabIndex={-1} aria-label="待核验付款凭证" className="border-b px-4 py-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6"><OrderPaymentProofPanel key={`finance-proof:${order.id}:${state.user?.username}:${proofRefreshKey}`} orderId={order.id} reviewOnly onDetailChange={setProofDetail} onApplied={() => onRefresh()} /></div>
+                <div ref={proofPanelRef} tabIndex={-1} aria-label="待核验付款凭证" className="border-b px-4 py-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6"><OrderPaymentProofPanel key={`finance-proof:${order.id}:${state.user?.username}:${proofRefreshKey}`} orderId={order.id} presentation="finance" reviewOnly onDetailChange={setProofDetail} onApplied={() => onRefresh()} /></div>
                 <section className="border-b px-4 py-4 sm:px-6">
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <div>
@@ -1136,6 +1175,15 @@ function OrderFinanceDialog({
                                   ))}
                                 </div>
                               )}
+                              {payment.type === "refund" && (refundEvidence?.attachments[payment.id]?.length ?? 0) > 0 && <div className="mt-2">
+                                <p className="mb-2 text-xs font-medium">退款图片凭证</p>
+                                <NewCustomerEvidenceGallery orderId={order.id} attachments={refundEvidence!.attachments[payment.id]} payment />
+                              </div>}
+                              {payment.type === "refund" && payment.proof.length === 0 && !refundEvidence && <p role="status" className="mt-2 text-xs text-muted-foreground">正在加载退款凭证…</p>}
+                              {payment.type === "refund" && refundEvidence?.error && <div className="mt-2">
+                                <p role="alert" className="text-xs text-destructive">{refundEvidence.error}</p>
+                                <Button type="button" size="sm" variant="outline" className="mt-1 min-h-11" onClick={() => setRefundEvidenceAttempt(attempt => attempt + 1)}>重试退款凭证</Button>
+                              </div>}
                               {permission.canUpdate && payment.correctionBlockReason && !payment.canVoid && !payment.canCorrect && <p className="mt-2 text-xs leading-5 text-muted-foreground">{payment.correctionBlockReason}</p>}
                               {payment.paymentProofClaimId && <p className="mt-2 text-xs leading-5 text-muted-foreground">图片与核验记录见付款凭证区。核验有误可更正并退回负责人；实际退款请单独登记。</p>}
                             </div>
@@ -1961,12 +2009,25 @@ function CommissionSummarySection({ refreshKey }: { refreshKey: unknown }) {
   );
 }
 
-export function FinanceView({ onOpenOrder }: { onOpenOrder?: (orderId: string, siteId?: string) => void } = {}) {
+export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestHandled }: {
+  onOpenOrder?: (orderId: string, siteId?: string) => void;
+  openOrderRequest?: FinanceOrderOpenRequest | null;
+  onOpenOrderRequestHandled?: (requestId: number) => void;
+} = {}) {
   const { activeSiteId, state } = useStore();
   const permission = usePermission("finance");
   const canAccess = permission.isAdmin || permission.canCreate || permission.canUpdate || permission.canDelete;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [data, setData] = useState<FinanceOverview | null>(null);
+  const viewerKey = financeNavigationViewerKey(state.user);
+  const overviewContext = JSON.stringify([viewerKey, activeSiteId, canAccess, captureNewCustomerSession()?.key]);
+  const overviewContextRef = useRef(overviewContext);
+  overviewContextRef.current = overviewContext;
+  const viewerRef = useRef(state.user);
+  viewerRef.current = state.user;
+  const overviewRequestSequence = useRef(0);
+  const handledOrderRequest = useRef<number | null>(null);
+  const [overviewSnapshot, setOverviewSnapshot] = useState<{ context: string; data: FinanceOverview } | null>(null);
+  const data = overviewSnapshot?.context === overviewContext ? overviewSnapshot.data : null;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -1988,30 +2049,52 @@ export function FinanceView({ onOpenOrder }: { onOpenOrder?: (orderId: string, s
   const [importing, setImporting] = useState(false);
 
   const loadOverview = useCallback(async (quiet = false) => {
+    const sequence = ++overviewRequestSequence.current;
+    const session = captureNewCustomerSession();
+    const isCurrent = () => sequence === overviewRequestSequence.current &&
+      overviewContextRef.current === overviewContext && isNewCustomerSessionCurrent(session, viewerRef.current);
     if (!canAccess) {
+      setOverviewSnapshot(null);
       setLoading(false);
       return;
     }
     if (quiet) setRefreshing(true);
     else {
       setLoading(true);
-      setData(null);
+      setOverviewSnapshot(null);
     }
     setError("");
     try {
       const result = await requestJson(`/api/finance/overview?siteId=${encodeURIComponent(activeSiteId)}`);
-      setData(result as FinanceOverview);
+      if (isCurrent()) setOverviewSnapshot({ context: overviewContext, data: result as FinanceOverview });
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "财务数据加载失败");
+      if (isCurrent()) setError(loadError instanceof Error ? loadError.message : "财务数据加载失败");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (isCurrent()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [activeSiteId, canAccess]);
+  }, [activeSiteId, canAccess, overviewContext]);
 
   useEffect(() => {
     void loadOverview();
+    return () => { overviewRequestSequence.current += 1; };
   }, [loadOverview]);
+
+  useEffect(() => {
+    if (!openOrderRequest || handledOrderRequest.current === openOrderRequest.requestId) return;
+    const resolution = resolveFinanceOrderNavigation(openOrderRequest, {
+      viewerKey, siteId: activeSiteId, canReview: permission.canUpdate, orders: data?.orders ?? null,
+    });
+    if (resolution === "wait") return;
+    handledOrderRequest.current = openOrderRequest.requestId;
+    if (resolution === "open") {
+      setLedgerMode("orders");
+      setSelectedOrderId(openOrderRequest.orderId);
+    } else if (resolution === "missing") toast.error("订单不存在或无权查看，请核对所属场地");
+    onOpenOrderRequestHandled?.(openOrderRequest.requestId);
+  }, [activeSiteId, data, onOpenOrderRequestHandled, openOrderRequest, permission.canUpdate, viewerKey]);
 
   useEffect(() => {
     setCsvFile(null);

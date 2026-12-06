@@ -36,10 +36,11 @@ import { mergeWaterQualityRecordSave, type WaterQualityRecordSaveChange } from "
 import { CategorySettingsView } from "./components/CategorySettingsView";
 import { NotificationCenterView } from "./components/NotificationCenter";
 import { Toaster } from "./components/ui/sonner";
-import { normalizePermissions } from "./utils/permissions";
+import { normalizePermissions, permissionStateForUser } from "./utils/permissions";
 import { resolveDashboardView } from "./utils/dashboardAccess";
 import { buildLinkedOrderNavigation } from "./utils/linkedOrderNavigation";
 import type { LinkedOrderSourceView } from "./utils/linkedOrderNavigation";
+import { buildFinanceOrderNavigation, financeNavigationViewerKey, type FinanceOrderOpenRequest } from "./utils/financeOrderNavigation";
 import { isViewStateReady } from "./utils/viewReadiness";
 import type { LoadedViewState } from "./utils/viewReadiness";
 import { authJsonHeaders, clearAuthSession, getAuthSessionExpiresAt, getValidAuthSession, saveAuthSession } from "./utils/authSession";
@@ -638,6 +639,7 @@ function AdminApp() {
   const [viewLoading, setViewLoading] = useState(false);
   const [loadedKeys, setLoadedKeys] = useState<Set<PersistedKey>>(() => new Set());
   const [openOrderRequest, setOpenOrderRequest] = useState<OpenOrderRequest | null>(null);
+  const [openFinanceOrderRequest, setOpenFinanceOrderRequest] = useState<FinanceOrderOpenRequest | null>(null);
   const [batchDetailRequest, setBatchDetailRequest] = useState<{
     userKey: string;
     request: BatchDetailRequest;
@@ -2029,6 +2031,7 @@ function AdminApp() {
     setStateLoaded(false);
     setStateLoadError("");
     setOpenOrderRequest(null);
+    setOpenFinanceOrderRequest(null);
     setBatchDetailRequest(null);
     if (!state.user) {
       setStateBase((current) => current.user
@@ -2207,7 +2210,7 @@ function AdminApp() {
     }
     switch (view) {
       case "dashboard":  return <Dashboard />;
-      case "notifications": return <NotificationCenterView onOpenOrder={requestOpenOrder} />;
+      case "notifications": return <NotificationCenterView onOpenOrder={requestOpenOrder} onOpenFinance={requestOpenFinanceOrder} />;
       case "species":    return <SpeciesView />;
       case "products":   return <ProductsView />;
       case "tankGroups": return <TankGroupsView />;
@@ -2240,7 +2243,12 @@ function AdminApp() {
         />
       );
       case "catalogManagement": return <CatalogManagementView />;
-      case "finance":    return <FinanceView onOpenOrder={requestOpenOrder} />;
+      case "finance":    return <FinanceView
+        key={`finance:${currentUserKey}:${scopedSiteId}`}
+        onOpenOrder={requestOpenOrder}
+        openOrderRequest={openFinanceOrderRequest?.viewerKey === financeNavigationViewerKey(state.user) ? openFinanceOrderRequest : null}
+        onOpenOrderRequestHandled={(requestId) => setOpenFinanceOrderRequest(current => current?.requestId === requestId ? null : current)}
+      />;
       case "paymentMethods": return <PaymentMethodsView />;
       case "shippingCarriers": return <ShippingCarriersView />;
       case "waterQualitySettings": return <WaterQualitySettingsView />;
@@ -2272,7 +2280,34 @@ function AdminApp() {
     if (targetSiteId !== activeSiteId) setActiveSiteId(targetSiteId);
     orderRequestSequence.current += 1;
     setOpenOrderRequest({ ...request, requestId: orderRequestSequence.current });
+    setOpenFinanceOrderRequest(null);
     setView("orders");
+  }
+
+  function requestOpenFinanceOrder(orderId: string, siteId?: string) {
+    const current = stateRef.current;
+    if (!current.user) return;
+    const targetOrder = current.orders.find(order => order.id === orderId);
+    const financePermissions = permissionStateForUser(current.user);
+    const request = buildFinanceOrderNavigation({
+      orderId,
+      requestedSiteId: siteId,
+      cachedOrderSiteId: targetOrder ? normalizeSiteId(targetOrder.siteId) : undefined,
+      activeSiteId,
+      viewerKey: financeNavigationViewerKey(current.user),
+      requestId: orderRequestSequence.current + 1,
+      canReview: financePermissions.isAdmin || financePermissions.permissions.finance.update,
+      canAccessSite: targetSiteId => canUserAccessSite(current.user, current, targetSiteId),
+    });
+    if (!request) {
+      toast.error("没有该订单所属场地的财务核验权限");
+      return;
+    }
+    orderRequestSequence.current = request.requestId;
+    setOpenOrderRequest(null);
+    setOpenFinanceOrderRequest(request);
+    if (request.siteId !== activeSiteId) setActiveSiteId(request.siteId);
+    setView("finance");
   }
 
   function finishOpenOrderRequest() {
@@ -2289,6 +2324,7 @@ function AdminApp() {
   const handleSetView = (nextView: ViewKey) => {
     const allowedView = resolveDashboardView(nextView, state.user);
     if (allowedView !== "orders") setOpenOrderRequest(null);
+    if (allowedView !== "finance") setOpenFinanceOrderRequest(null);
     if (allowedView === viewRef.current) {
       loadedViewRef.current = null;
       setLoadedViewState(null);

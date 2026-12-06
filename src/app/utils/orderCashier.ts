@@ -20,6 +20,14 @@ export type CashierEntry = {
 const CHANNELS: Record<string, string> = { wechat: "微信", alipay: "支付宝", bank: "银行卡", cash: "现金", douyin: "抖音", xianyu: "闲鱼", weipaitang: "微拍堂" };
 const money = (value: unknown) => Number.isFinite(Number(value)) ? Math.round(Math.max(0, Number(value)) * 100) / 100 : 0;
 
+/** Resolve evidence only from the current authorized detail response, never public claim metadata. */
+export function cashierEntryClaims(entry: CashierEntry, authorizedClaims?: readonly PaymentProofClaim[]): PaymentProofClaim[] {
+  if (!authorizedClaims || entry.direction === "out") return [];
+  if (!entry.payment) return authorizedClaims.filter(claim => claim.id === entry.claim?.id);
+  const payment = entry.payment;
+  return authorizedClaims.filter(claim => claim.paymentId === payment.id || claim.matchingPaymentId === payment.id || payment.paymentProofClaimId === claim.id);
+}
+
 /** Link only by persisted IDs. Identical amounts are not evidence of one payment. */
 export function orderCashierEntries(order: Pick<Order, "payments" | "paymentClaims">, privateClaims?: PaymentProofClaim[]): CashierEntry[] {
   const payments = order.payments ?? [];

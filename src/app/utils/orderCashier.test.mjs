@@ -60,3 +60,28 @@ test("duplicate record identifiers do not inflate cashier totals", () => {
   const entries = api.orderCashierEntries({ payments: [receipt, { ...receipt }], paymentClaims: [proof, { ...proof }] });
   assert.equal(api.orderCashierTotals(entries).received, 126);
 });
+
+test("record evidence resolves only from authorized claims, not public entry metadata", () => {
+  const fallback = claim("c1", 100);
+  const [entry] = api.orderCashierEntries({ payments: [], paymentClaims: [fallback] });
+  assert.deepEqual(api.cashierEntryClaims(entry), []);
+  assert.deepEqual(api.cashierEntryClaims(entry, [claim("other", 100)]), []);
+  const authorized = claim("c1", 100, { evidenceAttachments: [{ id: "private-current" }] });
+  assert.deepEqual(api.cashierEntryClaims(entry, [authorized]), [authorized]);
+});
+
+test("a single cash row retains all authorized linked proof history without merging equal amounts", () => {
+  const approved = claim("approved", 100, { status: "approved", paymentId: "p1" });
+  const pending = claim("pending", 100, { matchingPaymentId: "p1" });
+  const rejected = claim("rejected", 100, { status: "rejected" });
+  const unrelated = claim("other", 100);
+  const authorized = [approved, pending, rejected, unrelated];
+  const entry = api.orderCashierEntries({ payments: [payment("p1", 100, { paymentProofClaimId: "rejected" })], paymentClaims: authorized }).find(entry => entry.payment);
+  assert.deepEqual(api.cashierEntryClaims(entry, authorized).map(claim => claim.id), ["approved", "pending", "rejected"]);
+  assert.equal(api.orderCashierTotals([entry]).received, 100);
+});
+
+test("refunds never inherit a payment claim through a coincidentally matching identifier", () => {
+  const [entry] = api.orderCashierEntries({ payments: [payment("r1", 100, { type: "refund", paymentProofClaimId: "c1" })] });
+  assert.deepEqual(api.cashierEntryClaims(entry, [claim("c1", 100, { paymentId: "r1" })]), []);
+});

@@ -5,7 +5,7 @@ import { useStore, type Order, type PaymentRecord, type Shipment, type Store } f
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerEvidenceAttachment, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import { getShippingSettlementSummary, shippingRefundDraftAmount, shippingSettlementStatusLabel, type ShippingSettlementSummary } from "../utils/shippingSettlement";
-import { NewCustomerEvidenceGallery, NewCustomerEvidenceUploader } from "./NewCustomerEvidence";
+import { NewCustomerEvidenceUploader } from "./NewCustomerEvidence";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -13,23 +13,25 @@ import { Textarea } from "./ui/textarea";
 
 const currency = (amount: number) => `¥${Number(amount || 0).toFixed(2)}`;
 const initialTime = () => new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 16);
-type RefundRecord = PaymentRecord & { evidenceAttachments?: NewCustomerEvidenceAttachment[] };
-type SettlementDetail = {
+export type ShippingRefundRecord = PaymentRecord & { evidenceAttachments?: NewCustomerEvidenceAttachment[] };
+export type ShippingSettlementDetail = {
   ok: true; orderId: string; shippingSettlement: ShippingSettlementSummary; canRefund: boolean;
-  paymentMethods: { id: string; name: string; account: string }[]; refunds?: RefundRecord[];
+  paymentMethods: { id: string; name: string; account: string }[]; refunds?: ShippingRefundRecord[];
 };
 type RefundDraft = { id: string; amount: string; time: string; paymentMethodId: string; notes: string; attachments: NewCustomerEvidenceAttachment[] };
 const blankRefund = (): RefundDraft => ({ id: `shipping-refund-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`, amount: "", time: initialTime(), paymentMethodId: "", notes: "", attachments: [] });
 
 type Applied = { order?: Order; orders?: Order[]; operationLog?: Store["operationLogs"][number] };
-export function OrderShippingSettlementPanel({ order, shipments, canUpdate, onApplied, onRecordActualFee, refundOpenRequest, amountDue }: {
+export function OrderShippingSettlementPanel({ order, shipments, canUpdate, onApplied, onRecordActualFee, refundOpenRequest, amountDue, onDetailChange, refreshRequest }: {
   order: Order; shipments: Shipment[]; canUpdate: boolean;
   onApplied?: (result: Applied, session: NewCustomerSession) => void | Promise<void>;
   onRecordActualFee?: () => void; refundOpenRequest?: number; amountDue?: number;
+  onDetailChange?: (detail: ShippingSettlementDetail | null) => void;
+  refreshRequest?: number;
 }) {
   const { state } = useStore();
   const fallback = getShippingSettlementSummary(order, shipments, amountDue);
-  const [detail, setDetail] = useState<SettlementDetail | null>(null);
+  const [detailState, setDetailState] = useState<{ context: string; detail: ShippingSettlementDetail } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refundOpen, setRefundOpen] = useState(false);
@@ -46,12 +48,14 @@ export function OrderShippingSettlementPanel({ order, shipments, canUpdate, onAp
   const viewer = useRef(state.user); viewer.current = state.user;
   const detailSession = useRef<NewCustomerSession | null>(null);
   const identity = JSON.stringify([state.user?.username, state.user?.role, state.user?.visibleSiteIds, state.user?.account, captureNewCustomerSession()?.key, order.contactPersonnelId, order.contactPerson, canUpdate]);
+  const context = JSON.stringify([order.id, identity]);
+  const detail = fallback.enabled && detailState?.context === context ? detailState.detail : null;
   const dataKey = JSON.stringify([order.id, order.status, order.shippingFee, order.shippingSettlementTiming, amountDue, order.items, order.payments, order.paymentClaims,
     shipments.filter(shipment => shipment.orderId === order.id).map(shipment => [shipment.id, shipment.status, shipment.actualShippingFee, shipment.actualShippingFeeRecordedAt])]);
   const onBusyChange = useCallback((value: boolean) => setUploading(value), []);
 
   const load = useCallback(async () => {
-    if (!fallback.enabled) return;
+    if (!fallback.enabled) { setDetailState(null); detailSession.current = null; setLoading(false); return; }
     const sequence = ++requestSequence.current;
     controllerRef.current?.abort();
     const controller = new AbortController(); controllerRef.current = controller;
@@ -64,17 +68,18 @@ export function OrderShippingSettlementPanel({ order, shipments, canUpdate, onAp
       if (!current()) return;
       if (!response.ok || !result.ok) throw new Error(result.error || "运费结算信息加载失败，请重试。");
       if (result.orderId !== order.id || !result.shippingSettlement?.version || !Array.isArray(result.paymentMethods)) throw new Error("运费结算信息不完整，请重新加载。");
-      setDetail(result); detailSession.current = session;
+      setDetailState({ context, detail: result }); detailSession.current = session;
     } catch (cause) {
-      if (current() && !controller.signal.aborted) { setDetail(null); detailSession.current = null; setError(cause instanceof Error ? cause.message : "运费结算加载失败。"); }
+      if (current() && !controller.signal.aborted) { setDetailState(null); detailSession.current = null; setError(cause instanceof Error ? cause.message : "运费结算加载失败。"); }
     } finally { if (current()) setLoading(false); }
-  }, [order.id, identity, fallback.enabled, dataKey]);
+  }, [order.id, context, fallback.enabled, dataKey]);
 
   useEffect(() => {
     alive.current = true; void load();
     return () => { alive.current = false; ++requestSequence.current; controllerRef.current?.abort(); };
-  }, [load]);
-  useEffect(() => { setRefundOpen(false); setDraft(blankRefund()); setDetail(null); handledRefundRequest.current = undefined; }, [order.id, identity]);
+  }, [load, refreshRequest]);
+  useEffect(() => { setRefundOpen(false); setDraft(blankRefund()); setDetailState(null); detailSession.current = null; handledRefundRequest.current = undefined; }, [context]);
+  useEffect(() => { onDetailChange?.(detail); }, [detail, onDetailChange]);
 
   const summary = detail?.shippingSettlement || fallback;
   const actionAllowed = canUpdate && detail?.canRefund && order.status !== "cancelled" && !loading && !saving && !uploading;
@@ -151,10 +156,5 @@ export function OrderShippingSettlementPanel({ order, shipments, canUpdate, onAp
       {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={saving || uploading} onClick={() => setRefundOpen(false)}>取消填写</Button><Button type="button" className="min-h-11" disabled={!actionAllowed} onClick={() => void submitRefund()}><Check className="size-4" />{saving ? "登记中…" : "登记已退款"}</Button></div>
     </div>}
-    {!!detail?.refunds?.length && <div className="space-y-3 border-t pt-3"><h4 className="text-sm font-medium">运费退款记录</h4>{detail.refunds.map(refund => <article key={refund.id} className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span>{currency(refund.amount)} · {String(refund.time || "").replace("T", " ")}</span><Badge variant="outline">{refund.verificationStatus === "pending" ? "出账待核验" : "出账已核验"}</Badge></div>
-      {refund.notes && <p className="text-xs text-muted-foreground">{refund.notes}</p>}
-      {refund.evidenceAttachments?.length ? <NewCustomerEvidenceGallery payment orderId={order.id} attachments={refund.evidenceAttachments} /> : null}
-    </article>)}</div>}
   </section>;
 }

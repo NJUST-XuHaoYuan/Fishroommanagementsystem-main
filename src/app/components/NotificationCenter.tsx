@@ -559,8 +559,11 @@ export function NotificationNavBadge({ unreadCount }: { unreadCount: number }) {
   );
 }
 
-export function NotificationCenterView({ onOpenOrder }: { onOpenOrder: (orderId: string) => void }) {
-  const { state, setState, setActiveSiteId } = useStore();
+export function NotificationCenterView({ onOpenOrder, onOpenFinance }: {
+  onOpenOrder: (orderId: string, siteId?: string) => void;
+  onOpenFinance?: (orderId: string, siteId?: string) => void;
+}) {
+  const { state, setState } = useStore();
   const financePermission = usePermission("finance");
   const viewerRef = useRef(state.user);
   viewerRef.current = state.user;
@@ -758,8 +761,7 @@ export function NotificationCenterView({ onOpenOrder }: { onOpenOrder: (orderId:
   const openOrder = (notification: StationNotification) => {
     void markRead(notification);
     if (!notification.orderId) return;
-    if (notification.siteId) setActiveSiteId(notification.siteId);
-    onOpenOrder(notification.orderId);
+    onOpenOrder(notification.orderId, notification.siteId);
   };
 
   const openNewCustomerApproval = (notification: StationNotification) => {
@@ -1336,7 +1338,10 @@ export function NotificationCenterView({ onOpenOrder }: { onOpenOrder: (orderId:
                         </Button>
                       )}
                       {notification.type === "credit_sale_confirmation" && <p className="text-xs text-muted-foreground">旧赊销审批已停用。未被到账或付款凭证覆盖的金额，发货时自动记录赊销。</p>}
-                      {notification.type === "payment_proof" && notification.orderId && <Button type="button" className="min-h-11" variant={pending ? "default" : "outline"} onClick={() => { setProofNotification(notification); void markRead(notification); }}><FileUser className="size-4" />{pending && notification.notificationRole === "approver" && financePermission.canUpdate ? "查看凭证并核验" : "查看付款凭证"}</Button>}
+                      {notification.type === "payment_proof" && notification.orderId && <>
+                        <Button type="button" className="min-h-11" variant="outline" onClick={() => { setProofNotification(notification); void markRead(notification); }}><FileUser className="size-4" />查看付款凭证</Button>
+                        {financePermission.canUpdate && onOpenFinance && <Button type="button" className="min-h-11" variant={pending ? "default" : "outline"} onClick={() => { void markRead(notification); onOpenFinance(notification.orderId!, notification.siteId); }}><ExternalLink className="size-4" />去财务核验</Button>}
+                      </>}
                       {pending && notification.type === "stock_approval" && notification.canApprove === true && (
                         <>
                           <Button
@@ -1381,14 +1386,16 @@ export function NotificationCenterView({ onOpenOrder }: { onOpenOrder: (orderId:
       </div>
 
       <Dialog open={!!proofNotification} onOpenChange={nextOpen => { if (!nextOpen) setProofNotification(null); }}>
-        <DialogContent aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader><DialogTitle>付款凭证核验 · {proofNotification?.orderNo || "订单"}</DialogTitle></DialogHeader>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>付款凭证 · {proofNotification?.orderNo || "订单"}</DialogTitle><DialogDescription>此处查看凭证与核验结果，核验操作请前往财务管理。</DialogDescription></DialogHeader>
           {proofNotification?.orderId && <OrderPaymentProofPanel key={`notice-proof:${proofNotification.orderId}:${state.user?.username}`} orderId={proofNotification.orderId}
-            onApplied={(result, session) => {
-              setState(current => !isNewCustomerSessionCurrent(session, current.user) ? current : ({ ...current,
-                orders: Array.isArray(result.orders) ? result.orders : result.order ? mergeEntityChanges<Order>(current.orders, [result.order]) : current.orders }));
-              void loadNotifications(true);
-            }} />}
+            allowSubmit={false} />}
+          {proofNotification?.orderId && financePermission.canUpdate && onOpenFinance && <DialogFooter>
+            <Button type="button" className="min-h-11" onClick={() => {
+              onOpenFinance(proofNotification.orderId!, proofNotification.siteId);
+              setProofNotification(null);
+            }}><ExternalLink className="size-4" />去财务核验</Button>
+          </DialogFooter>}
         </DialogContent>
       </Dialog>
 
