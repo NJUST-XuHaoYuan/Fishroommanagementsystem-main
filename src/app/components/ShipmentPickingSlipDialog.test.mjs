@@ -28,15 +28,15 @@ test("groups by actual site and tank while preserving distinct fish identifiers"
 
 test("partial shipment never adds other order fish and unnumbered fish retain their full stock id", () => {
   const html = render({ items: [fish("full-stock-identifier", "A-1", { fishCode: "" })] });
-  assert.match(html, /本次出库 1 条/);
+  assert.match(html, /出库数量/);
+  assert.match(html, /1 条 ·/);
   assert.match(html, /库存编号 full-stock-identifier/);
   assert.doesNotMatch(html, /鱼-one|鱼-two|鱼-three/);
 });
 
 test("historical fallback is clearly current lookup, never a historical snapshot", () => {
   const html = render({ historicalFallback: true, createdAt: "", createdByName: "", createdBy: "" });
-  assert.match(html, /按当前可查档案补显/);
-  assert.match(html, /不能作为当时缸位的依据/);
+  assert.match(html, /历史单：缸位按当前档案显示，请现场核对/);
   assert.doesNotMatch(html, /出库时间|出库时记录的位置/);
 });
 
@@ -44,7 +44,7 @@ test("transfer, changed carrier and cancelled tickets explain their operational 
   const html = render({ items: [fish("one", "", { locationKind: "transfer", location: "南京 · 移缸在途直接出库（未入缸）" })] }, { status: "preparing", carrier: "德邦" });
   assert.match(html, /转运人员核对实物/); assert.match(html, /请勿按此单捞鱼/);
   assert.match(html, /出库时承运方：顺丰/); assert.match(html, /德邦/);
-  assert.match(render({}, { shipMethod: "pickup" }), /自提需至少 1 段打包前鱼只视频/);
+  assert.match(render({}, { shipMethod: "pickup" }), /上门自提/);
 });
 
 test("response guard rejects another shipment or order, duplicate fish and incomplete records", () => {

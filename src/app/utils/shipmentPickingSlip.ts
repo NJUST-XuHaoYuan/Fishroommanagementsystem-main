@@ -1,4 +1,4 @@
-/** Operational picking facts only. Do not add customer or financial fields. */
+/** Fish-level picking facts only; order contact details are projected separately. */
 export type ShipmentPickingItem = {
   stockItemId: string;
   fishCode: string;
@@ -32,6 +32,15 @@ export type ShipmentPickingSlip = {
   carrier: string;
   notes: string;
   historicalFallback?: boolean;
+  /** Current contact information returned only by the authorized picking API. */
+  orderInfo?: {
+    ownerName: string;
+    customerName: string;
+    customerPhone: string;
+    shippingAddress: string;
+    source: string;
+    platformOrderNo: string;
+  };
   items: ShipmentPickingItem[];
 };
 

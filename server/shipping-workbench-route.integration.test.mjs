@@ -34,8 +34,11 @@ test("outbound persists an authoritative partial picking slip; reads are safe, b
   assert.equal(shipment.pickingSlip.items.length, 1); assert.equal(shipment.pickingSlip.items[0].location, "南京 / 南京测试缸 / N1");
   assert.equal(shipment.pickingSlip.createdBy, "pricing-editor");
   const reopened = await s.req(`/api/shipments/picking-slip?shipmentId=${shipment.id}`); ok(reopened);
-  assert.deepEqual(reopened.body.pickingSlip, shipment.pickingSlip);
-  assert.doesNotMatch(JSON.stringify(reopened.body), /basePrice|payments|discount|customer|actualShippingFee|commission/);
+  const { orderInfo, ...savedSnapshot } = reopened.body.pickingSlip;
+  assert.deepEqual(savedSnapshot, shipment.pickingSlip);
+  assert.equal(orderInfo.ownerName, "价格测试admin");
+  assert.equal(orderInfo.customerName, "抖音订单 MOVED-PLATFORM");
+  assert.doesNotMatch(JSON.stringify(reopened.body), /basePrice|payments|discount|actualShippingFee|commission/);
   assert.equal((await s.readPersistedState()).shipments[0].pickingSlip.items[0].fishCode, "MOVED-001");
   const second = await s.outbound(["unrelated-fish"]);
   const page = await s.req("/api/shipping-workbench?siteId=nanjing&limit=1"); ok(page);
@@ -117,6 +120,33 @@ test("legacy history produces a clearly labelled fallback and never persists an 
   assert.equal(r.body.pickingSlip.historicalFallback, true); assert.equal(r.body.pickingSlip.createdAt, "");
   assert.equal((await s.readPersistedState()).shipments[0].pickingSlip, undefined);
   assert.deepEqual(await s.readPersistedState(), before);
+});
+
+test("picking contacts are authorized read-time fields for new and historical slips", async t => {
+  const s = await setup(t, { customize: state => {
+    Object.assign(state.orders[0], { source: "私域线上", customerId: "fulfillment-customer", shippingAddress: "本单收件地址" });
+    state.orders[0].items.push({ ...state.orders[0].items[0], stockItemId: "historical-fish" });
+    Object.assign(state.customers[0], { phone: "13000000000", address: "默认地址", notes: "PRIVATE_CUSTOMER_NOTES", wechat: "PRIVATE_CUSTOMER_WECHAT" });
+    state.orders.push({ ...state.orders[0], id: "hidden-order", orderNo: "SO-HIDDEN", siteId: "jiangyin", shippingAddress: "PRIVATE_JY_ADDRESS", customerId: "hidden-customer" });
+    state.customers.push({ id: "hidden-customer", name: "PRIVATE_JY_CUSTOMER", phone: "PRIVATE_JY_PHONE" });
+    state.shipments = [
+      { id: "legacy-contacts", orderId: "moved-order", siteId: "nanjing", status: "delivered", itemStockIds: ["historical-fish"] },
+      { id: "hidden-contacts", orderId: "hidden-order", siteId: "jiangyin", status: "outbound", itemStockIds: ["unrelated-fish"] },
+    ];
+  } });
+  const before = await s.readPersistedState();
+  const legacy = await s.req("/api/shipments/picking-slip?shipmentId=legacy-contacts"); ok(legacy);
+  assert.deepEqual(legacy.body.pickingSlip.orderInfo, { ownerName: "价格测试admin", customerName: "履约测试客户", customerPhone: "13000000000", shippingAddress: "本单收件地址", source: "线上私域", platformOrderNo: "" });
+  assert.equal((await s.req("/api/shipments/picking-slip?shipmentId=hidden-contacts")).response.status, 403);
+  const rows = await s.req("/api/shipping-workbench?siteId=nanjing&status=all"); ok(rows);
+  assert.doesNotMatch(JSON.stringify(rows.body), /PRIVATE_JY_|PRIVATE_CUSTOMER_/);
+  assert.deepEqual(await s.readPersistedState(), before);
+  const created = await s.outbound();
+  assert.equal(created.pickingSlip.orderInfo, undefined);
+  const opened = await s.req(`/api/shipments/picking-slip?shipmentId=${created.id}`); ok(opened);
+  assert.equal(opened.body.pickingSlip.orderInfo.customerPhone, "13000000000");
+  const stored = (await s.readPersistedState()).shipments.find(row => row.id === created.id);
+  assert.deepEqual(stored.pickingSlip, created.pickingSlip);
 });
 
 test("parallel packing saves cannot overwrite another packer's evidence", async t => {

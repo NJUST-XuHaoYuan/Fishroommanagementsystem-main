@@ -1,12 +1,20 @@
 @media print {
+  @page shipment-picking {
+    size: A4;
+    margin: 0;
+  }
   body:has([data-shipment-picking-print]) {
     height: auto !important;
     overflow: visible !important;
+    background: white !important;
+    color: black !important;
   }
+  html:has([data-shipment-picking-print]) { background: white !important; }
   body:has([data-shipment-picking-print]) > :not([data-shipment-picking-print]) {
     display: none !important;
   }
   body [data-shipment-picking-print] {
+    page: shipment-picking;
     display: block !important;
     position: static !important;
     inset: auto !important;
@@ -22,7 +30,11 @@
     overflow: visible !important;
     border: 0 !important;
     border-radius: 0 !important;
-    padding: 0 !important;
+    /* Keep the browser's URL/header margin empty. Repeat our own safe inset
+       on every printed page, including long picking lists. */
+    padding: 12mm !important;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
     box-shadow: none !important;
     background: white !important;
     color: black !important;
@@ -32,7 +44,9 @@
   body [data-shipment-picking-print] > button {
     display: none !important;
   }
-  body [data-shipment-picking-print] .shipment-picking-content { margin-top: 16px; }
+  body [data-shipment-picking-print] .shipment-picking-content { margin-top: 10px; }
+  body [data-shipment-picking-print] .shipment-picking-content > header,
+  body [data-shipment-picking-print] .shipment-picking-content > footer { break-inside: avoid; }
   body [data-shipment-picking-print] .shipment-picking-row { break-inside: avoid; }
   body [data-shipment-picking-print] h3 { break-after: avoid; }
   body [data-shipment-picking-print] .shipment-picking-checkbox { display: block !important; border-color: black; }

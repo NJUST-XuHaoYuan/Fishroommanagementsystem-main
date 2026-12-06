@@ -1,3 +1,5 @@
+import { isPlatformOrderSource, orderSourceLabel, platformOrderNoForOrder } from "./order-source-rules.mjs";
+
 const text = value => String(value ?? "").trim();
 const list = value => Array.isArray(value) ? value : [];
 const recordIndexes = new WeakMap(), tankIndexes = new WeakMap();
@@ -61,7 +63,24 @@ export function buildPickingSlip(state, order, shipment, { operator = "", operat
 export function shippingWorkbenchEntry(state, order, shipment, visibleSiteIds) {
   const original = shipment.pickingSlip?.version === 1 ? shipment.pickingSlip
     : buildPickingSlip(state, order, shipment, { historicalFallback: true });
-  const pickingSlip = sanitizePickingSlipForVisibleSites(original, visibleSiteIds);
+  const { orderInfo: _storedOrderInfo, ...savedFacts } = original;
+  const pickingSlip = sanitizePickingSlipForVisibleSites(savedFacts, visibleSiteIds);
+  // Contact details are a current, authorized read projection. Keep the saved
+  // picking-location snapshot immutable, including for historical shipments.
+  if (list(visibleSiteIds).map(text).includes(text(order.siteId))) {
+    const customer = text(order.customerId) ? unique(state.customers, order.customerId) : undefined;
+    const owner = text(order.contactPersonnelId) ? unique(state.personnel, order.contactPersonnelId) : undefined;
+    const platform = isPlatformOrderSource(order.source);
+    const source = orderSourceLabel(order.source);
+    const platformOrderNo = platform ? platformOrderNoForOrder(order) : "";
+    pickingSlip.orderInfo = {
+      ownerName: text(owner?.name || order.contactPerson || owner?.username),
+      customerName: text(customer?.name) || (platform ? `${source || "平台"}订单${platformOrderNo ? ` ${platformOrderNo}` : ""}` : ""),
+      customerPhone: text(customer?.phone),
+      shippingAddress: platform ? "" : text(order.shippingAddress) || text(customer?.address),
+      source, platformOrderNo,
+    };
+  }
   const safeShipment = Object.fromEntries([
     "id", "orderId", "siteId", "status", "carrier", "shipMethod", "trackingNo", "createdAt", "outboundDate", "shipDate", "shippedAt", "deliveredAt", "notes",
     "packingWorkflowVersion", "packingProofUpdatedAt", "packingProofUpdatedBy", "packingProofUpdatedByName",
@@ -72,7 +91,10 @@ export function shippingWorkbenchEntry(state, order, shipment, visibleSiteIds) {
 export function sanitizePickingSlipForVisibleSites(original, visibleSiteIds) {
   if (!original || typeof original !== "object") return original;
   const allowed = new Set(list(visibleSiteIds).map(text));
-  return { ...original, items: list(original.items).map(item => allowed.has(text(item.siteId)) ? { ...item }
+  const { orderInfo, ...snapshot } = original;
+  const safeOrderInfo = allowed.has(text(original.siteId)) && orderInfo && typeof orderInfo === "object"
+    ? Object.fromEntries(["ownerName", "customerName", "customerPhone", "shippingAddress", "source", "platformOrderNo"].map(key => [key, typeof orderInfo[key] === "string" ? orderInfo[key] : ""])) : null;
+  return { ...snapshot, ...(safeOrderInfo ? { orderInfo: safeOrderInfo } : {}), items: list(original.items).map(item => allowed.has(text(item.siteId)) ? { ...item }
     : { ...item, siteId: "", siteName: "", tankGroupId: "", tankGroupName: "", subTankId: "", subTankName: "", location: "其他场地（无缸位查看权限）", locationKind: "unknown" }) };
 }
 

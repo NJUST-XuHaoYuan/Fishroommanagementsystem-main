@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ClipboardList, Loader2, MapPin, Printer, RefreshCw, Truck } from "lucide-react";
+import { AlertTriangle, ClipboardList, Loader2, MapPin, Printer, RefreshCw } from "lucide-react";
 import { useStore } from "../store";
 import { authHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
@@ -15,14 +15,23 @@ const statusLabels: Record<string, string> = { preparing: "已取消出库", out
 export function ShipmentPickingSlipContent({ slip, shipment }: { slip: ShipmentPickingSlip; shipment: PickingSafeShipment }) {
   const groups = groupPickingItems(slip.items);
   const pickup = shipment.shipMethod === "pickup";
+  const info = slip.orderInfo;
   return <article className="shipment-picking-content min-w-0 space-y-5 text-sm">
-    <header className="space-y-3 border-b pb-4">
+    <header className="space-y-3 border-b pb-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0"><h2 className="break-all text-xl font-semibold">{slip.orderNo || "订单编号未留存"}</h2><p className="mt-1 text-muted-foreground">本次出库 {slip.items.length} 条 · {groups.length} 个位置</p></div>
+        <div className="min-w-0"><h2 className="break-all text-xl font-semibold">{slip.orderNo || "订单编号未留存"}</h2></div>
         <span className="rounded-md border px-2 py-1 text-sm">{statusLabels[shipment.status] || "状态待核对"}</span>
       </div>
-      <div className="rounded-lg border p-3"><p className="flex items-center gap-2 text-base font-semibold"><Truck className="size-4 shrink-0" aria-hidden="true" />{pickup ? "上门自提" : shipment.carrier || "快递 / 物流待填写"}</p>{!pickup && <p className="mt-1 break-all text-muted-foreground">{shipment.trackingNo ? `运单号 ${shipment.trackingNo}` : "运单号待填写，可在打包完成后补录"}</p>}{slip.carrier && slip.carrier !== shipment.carrier && <p className="mt-1 text-xs text-muted-foreground">出库时承运方：{slip.carrier}</p>}</div>
-      {slip.historicalFallback ? <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>历史发货单未保存出库位置。下方按当前可查档案补显，请现场核对，不能作为当时缸位的依据。</span></p> : <p className="text-xs leading-5 text-muted-foreground">出库时间 {pickingRecordedTime(slip.createdAt)}{(slip.createdByName || slip.createdBy) && ` · 操作人 ${slip.createdByName || slip.createdBy}`}<br />下方为出库时记录的位置，按位置逐条核对鱼只。</p>}
+      <dl className="shipment-picking-summary grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+        <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-muted-foreground">订单负责人</dt><dd className="min-w-0 break-words font-medium">{info?.ownerName || "未登记"}</dd></div>
+        <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-muted-foreground">客户</dt><dd className="min-w-0 break-words font-medium">{info?.customerName || "未关联客户"}{info?.customerPhone && <span className="ml-2 font-normal">{info.customerPhone}</span>}</dd></div>
+        {info?.shippingAddress && <div className="flex min-w-0 gap-2 sm:col-span-2"><dt className="shrink-0 text-muted-foreground">收货地址</dt><dd className="min-w-0 whitespace-pre-wrap break-words">{info.shippingAddress}</dd></div>}
+        <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-muted-foreground">配送方式</dt><dd className="min-w-0 break-words font-medium">{pickup ? "上门自提" : shipment.carrier || "待填写"}</dd></div>
+        <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-muted-foreground">出库数量</dt><dd>{slip.items.length} 条 · {groups.length} 个位置</dd></div>
+        {!pickup && shipment.trackingNo && <div className="flex min-w-0 gap-2 sm:col-span-2"><dt className="shrink-0 text-muted-foreground">运单号</dt><dd className="min-w-0 break-all">{shipment.trackingNo}</dd></div>}
+      </dl>
+      {slip.carrier && slip.carrier !== shipment.carrier && <p className="text-xs text-muted-foreground">出库时承运方：{slip.carrier}</p>}
+      {slip.historicalFallback && <p className="flex items-start gap-2 text-sm text-amber-900"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>历史单：缸位按当前档案显示，请现场核对。</span></p>}
       {shipment.status === "preparing" && <p className="font-medium text-amber-800">本次出库已取消，请勿按此单捞鱼。</p>}
     </header>
     <div className="space-y-5">{groups.map(group => <section key={group.key} className="shipment-picking-group min-w-0">
@@ -35,7 +44,7 @@ export function ShipmentPickingSlipContent({ slip, shipment }: { slip: ShipmentP
         <span className="shrink-0 text-sm">1 条</span>
       </li>)}</ul>
     </section>)}</div>
-    <footer className="border-t pt-3 text-xs leading-5 text-muted-foreground"><p className="break-all">出库单号 {slip.id}</p><p>核对鱼只 → 拍摄打包凭证 → 确认{pickup ? "自提" : "发货"}。{pickup ? "自提需至少 1 段打包前鱼只视频。" : "快递 / 物流需至少 2 张打包照片。"}</p></footer>
+    <footer className="flex flex-wrap justify-between gap-x-4 gap-y-1 border-t pt-3 text-xs leading-5 text-muted-foreground"><span className="break-all">出库单号 {slip.id}</span>{!slip.historicalFallback && <span>出库时间 {pickingRecordedTime(slip.createdAt)}{(slip.createdByName || slip.createdBy) && ` · 出库人 ${slip.createdByName || slip.createdBy}`}</span>}</footer>
   </article>;
 }
 
