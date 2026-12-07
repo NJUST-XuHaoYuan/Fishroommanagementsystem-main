@@ -225,7 +225,7 @@ export function WaterQualitySettingsView() {
             <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
               <div>
                 <h2 className="text-base font-semibold">参数项目</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">修改只影响后续测量；删除参数也会保留历史记录。测试方法选填，每行一个，最多20项。</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">修改只影响后续测量；删除参数也会保留历史记录。显示小数位不足时补零，超出时完整保留，不四舍五入。测试方法选填，每行一个，最多20项。</p>
               </div>
               <Badge variant="secondary">{parameters.length} 项</Badge>
             </div>
@@ -235,7 +235,7 @@ export function WaterQualitySettingsView() {
                   <tr>
                     <th className="w-[22%] px-4 py-3 font-semibold">参数名称</th>
                     <th className="w-[16%] px-4 py-3 font-semibold">单位</th>
-                    <th className="w-28 px-4 py-3 font-semibold">小数位数</th>
+                    <th className="w-32 px-4 py-3 font-semibold">最少显示小数位</th>
                     <th className="px-4 py-3 font-semibold">可选测试方法</th>
                     <th className="w-20 px-4 py-3 text-center font-semibold">操作</th>
                   </tr>
@@ -250,7 +250,7 @@ export function WaterQualitySettingsView() {
                         <Input aria-label={`${parameter.name || "新参数"}单位`} disabled={saving} value={parameter.unit} onChange={(event) => updateParameter(parameter.id, { unit: event.target.value })} placeholder="例如：mg/L" />
                       </td>
                       <td className="px-4 py-3">
-                        <Input aria-label={`${parameter.name || "新参数"}小数位数`} disabled={saving} type="number" min={0} max={4} step={1} value={parameter.precision} onChange={(event) => updateParameter(parameter.id, { precision: Number(event.target.value) })} />
+                        <Input aria-label={`${parameter.name || "新参数"}最少显示小数位`} disabled={saving} type="number" min={0} max={4} step={1} value={parameter.precision} onChange={(event) => updateParameter(parameter.id, { precision: Number(event.target.value) })} />
                       </td>
                       <td className="px-4 py-3"><Textarea aria-label={`${parameter.name || "新参数"}可选测试方法`} disabled={saving} rows={2} value={parameter.testMethods.join("\n")} onChange={event => updateParameter(parameter.id, { testMethods: event.target.value.split("\n") })} placeholder="选填，每行一个方法" /></td>
                       <td className="px-4 py-3 text-center">
@@ -269,7 +269,7 @@ export function WaterQualitySettingsView() {
                   <Input value={parameter.name} onChange={(event) => updateParameter(parameter.id, { name: event.target.value })} placeholder="参数名称" className="col-span-2" />
                   <Input value={parameter.unit} onChange={(event) => updateParameter(parameter.id, { unit: event.target.value })} placeholder="单位" />
                   <div className="flex items-center gap-2">
-                    <Input type="number" min={0} max={4} step={1} value={parameter.precision} onChange={(event) => updateParameter(parameter.id, { precision: Number(event.target.value) })} aria-label={`${parameter.name || "水质参数"}小数位数`} />
+                    <Input type="number" min={0} max={4} step={1} value={parameter.precision} onChange={(event) => updateParameter(parameter.id, { precision: Number(event.target.value) })} aria-label={`${parameter.name || "水质参数"}最少显示小数位`} />
                     <Button type="button" variant="ghost" size="icon" onClick={() => removeParameter(parameter.id)} disabled={parameters.length <= 1 || saving} title="删除参数">
                       <Trash2 className="size-4" />
                     </Button>
@@ -354,7 +354,7 @@ export function WaterQualitySettingsView() {
                             <Checkbox checked={checked} onCheckedChange={(value) => toggleAssignment(selectedGroup.id, parameter.id, value === true)} />
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-sm font-medium">{parameter.name || "未命名参数"}</span>
-                              <span className="block truncate text-xs text-muted-foreground">{parameter.unit || "未填写单位"} · 保留 {parameter.precision} 位小数</span>
+                              <span className="block truncate text-xs text-muted-foreground">{parameter.unit || "未填写单位"} · 至少显示 {parameter.precision} 位小数</span>
                             </span>
                             {checked && <Check className="size-4 shrink-0 text-cyan-700" />}
                           </label>

@@ -100,6 +100,8 @@ function normalizedLog(log, { id, group, operator, now, current }) {
     photos: normalizeMaintenanceMedia(Object.hasOwn(log, "photos") ? log.photos : current?.photos, "照片"),
     videos: normalizeMaintenanceMedia(Object.hasOwn(log, "videos") ? log.videos : current?.videos, "视频"),
     createdBy: text(current?.createdBy || current?.operator) || normalizedOperator,
+    // Only the dedicated, audited visibility action changes public exposure.
+    ...(Object.hasOwn(current ?? {}, "publicHidden") ? { publicHidden: current.publicHidden === true } : {}),
   };
 }
 

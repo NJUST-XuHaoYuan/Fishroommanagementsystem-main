@@ -1,3 +1,4 @@
+import { MaintenancePublicVisibilityControl } from "./MaintenancePublicVisibilityControl";
 import { useState, useRef, useMemo, useEffect } from "react";
 import { useStore, BioRecord, DailyLog, MaintenanceSaveResult, Order, Shipment, StockStatus, StockItem, TankGroup, isPersonnelResigned, uid } from "../store";
 import { Button } from "./ui/button";
@@ -33,6 +34,7 @@ import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
 import { mobileFishFeeding, mobileFishFeedingType, mobileFishStatusSummary } from "../utils/mobileFishStatus";
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory, type StockOrderReleaseEvent } from "./StockOrderReleaseHistory";
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
+import { formatWaterQualityValue } from "../../../server/water-quality-value.mjs";
 import { isInheritedMaintenanceHistory, maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
 import { StockTransferDialog, StockTransferPoolButton, notifyStockTransfersChanged, stockTransferRecordLabel, type StockTransferTarget } from "./StockTransferDialog";
@@ -289,9 +291,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 
   const formatWaterSummary = (values: (typeof state.waterQualityRecords)[number]["values"]) => {
     const visibleValues = values.slice(0, 4).map((measurement) => {
-      const precision = Math.max(0, Math.min(4, Math.trunc(Number(measurement.precision ?? 0))));
-      const value = Number(measurement.value);
-      return `${measurement.parameterName || measurement.parameterId} ${Number.isFinite(value) ? value.toFixed(precision) : "—"}${measurement.unit ? ` ${measurement.unit}` : ""}`;
+      return `${measurement.parameterName || measurement.parameterId} ${formatWaterQualityValue(measurement.value, measurement.precision)}${measurement.unit ? ` ${measurement.unit}` : ""}`;
     });
     return `${visibleValues.join(" · ")}${values.length > visibleValues.length ? ` · 另 ${values.length - visibleValues.length} 项` : ""}`;
   };
@@ -832,6 +832,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
           photos: string[];
           videos: string[];
           sourceType?: string;
+          publicHidden?: boolean;
           tankGroupName?: string;
           subTankName?: string;
           operator?: string;
@@ -856,6 +857,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
         photos: r.photos,
         videos: r.videos ?? [],
         sourceType: r.sourceType,
+        publicHidden: r.publicHidden,
         tankGroupName: r.tankGroupName,
         subTankName: r.subTankName,
         operator: r.operator,
@@ -1869,6 +1871,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                       {ev.type === "record" && (
                         <>
                           {ev.text && <p className="text-foreground">{ev.text}</p>}
+                          <div className="mt-2"><MaintenancePublicVisibilityControl kind="bio" recordId={ev.id} hidden={ev.publicHidden} groupRecord={ev.sourceType === "dailyLog"} /></div>
                           {(stockTransferRecordLabel(ev.sourceType) || ev.sourceType === "shipmentCancellation") && <p className="mt-1 text-xs text-muted-foreground">系统留存记录，不可修改或删除{ev.operator ? `；操作员：${ev.operator}` : ""}</p>}
                           {ev.sourceType === "dailyLog" && (
                             <p className="mt-1 text-xs text-blue-700">

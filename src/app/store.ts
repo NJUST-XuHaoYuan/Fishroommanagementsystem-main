@@ -289,6 +289,8 @@ export type StockItem = {
 
 export type BioRecord = {
   id: string;
+  /** 仅控制小程序展示，内部记录和附件仍保留。 */
+  publicHidden?: boolean;
   siteId?: string;
   stockItemId: string;
   date: string;
@@ -398,6 +400,8 @@ export type MaintenanceSaveChange =
 
 export type DailyLog = {
   id: string;
+  /** 隐藏时，该日志同步到单鱼的维护记录也不对外展示。 */
+  publicHidden?: boolean;
   siteId?: string;
   /** 本地记录时间，精确到秒；兼容历史 YYYY-MM-DD 日期值。 */
   date: string;
@@ -1328,6 +1332,7 @@ export type StoreContextType = {
   saveLossReason: (change: LossReasonSaveChange) => Promise<MaintenanceSaveResult>;
   saveMaintenanceAction: (change: MaintenanceSaveChange) => Promise<MaintenanceSaveResult>;
   saveBioRecordChange: (change: BioRecordSaveChange) => Promise<BioRecordSaveResult>;
+  saveMaintenancePublicVisibility: (change: { kind: "bio" | "daily"; recordId: string; hidden: boolean; expectedHidden: boolean }) => Promise<BioRecordSaveResult>;
   saveTankGroupChange: (change: {
     mode: "upsertGroup" | "deleteGroup" | "upsertSubTank" | "deleteSubTank";
     group?: TankGroup;
@@ -1576,6 +1581,7 @@ export const StoreContext = createContext<StoreContextType>({
   saveLossReason: async () => ({ ok: false, error: "损耗原因保存功能尚未初始化" }),
   saveMaintenanceAction: async () => ({ ok: false, error: "维护保存功能尚未初始化" }),
   saveBioRecordChange: async () => ({ ok: false, error: "生物记录保存功能尚未初始化" }),
+  saveMaintenancePublicVisibility: async () => ({ ok: false, error: "展示设置尚未初始化" }),
   saveTankGroupChange: async () => false,
   saveDailyLog: async () => false,
   saveWaterQualitySettings: async () => false,

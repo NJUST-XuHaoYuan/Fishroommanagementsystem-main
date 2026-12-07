@@ -38,11 +38,17 @@ test("structured measurement carries chosen parameter, unit and optional method"
   assert.equal("testMethod" in water.mobileWaterMeasurement(parameter, "0"), false);
   assert.equal(water.mobileWaterMeasurement(parameter, " "), null);
 });
-test("confirmation preview matches server rounding instead of a different display-only rounding", () => {
-  assert.equal(water.mobileWaterDisplayValue(1.005, 2), "1.01");
-  assert.equal(water.mobileWaterDisplayValue(-150.5, 0), "-150");
+test("confirmation and history preserve measured decimals beyond configured display padding", () => {
+  assert.equal(water.mobileWaterDisplayValue(1.005, 2), "1.005");
+  assert.equal(water.mobileWaterDisplayValue(-150.5, 0), "-150.5");
   assert.equal(water.mobileWaterDisplayValue(0, 3), "0.000");
   assert.equal(water.mobileWaterDisplayValue(8.1, 2), "8.10");
+  for (const value of [0.01, 0.04, 0.06, 0.001, 0.00001]) {
+    assert.equal(water.mobileWaterDisplayValue(value, 1), String(value));
+    assert.equal(water.mobileWaterMeasurement({ id: "nitrate", name: "硝酸盐", unit: "mg/L", precision: 1 }, String(value)).value, value);
+  }
+  assert.equal(water.mobileWaterDisplayValue(0.0000001, 1), "0.0000001");
+  assert.equal(water.mobileWaterDisplayValue(Infinity, 1), "—");
 });
 
 test("UTC water records and local maintenance logs use the same local display and sort order", () => {

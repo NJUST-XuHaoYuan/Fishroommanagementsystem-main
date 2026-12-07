@@ -37,7 +37,7 @@ test("water quality parameter normalization clamps legacy precision", () => {
   ]), [{ id: "ph", name: "pH", unit: "pH", precision: 4, testMethods: [] }]);
 });
 
-test("record normalization stores rounded values and parameter snapshots", () => {
+test("record normalization preserves entered decimal values and parameter snapshots", () => {
   const record = normalizeWaterQualityRecord({
     id: "record-1",
     measuredAt: "2026-08-04T10:00:00.000Z",
@@ -50,10 +50,10 @@ test("record normalization stores rounded values and parameter snapshots", () =>
     operator: "admin",
     now: Date.parse("2026-08-04T11:00:00.000Z"),
   });
-  assert.equal(record.values[0].value, 8.13);
+  assert.equal(record.values[0].value, 8.126);
   assert.deepEqual(record.values[0], {
     parameterId: "ph",
-    value: 8.13,
+    value: 8.126,
     parameterName: "pH",
     unit: "pH",
     precision: 2,
@@ -86,7 +86,7 @@ test("editing a historical record preserves deleted parameter snapshots", () => 
     operator: "admin",
     now: Date.parse("2026-08-04T11:00:00.000Z"),
   });
-  assert.equal(record.values[0].value, 1.3);
+  assert.equal(record.values[0].value, 1.26);
   assert.equal(record.values[0].parameterName, "旧参数");
 });
 
@@ -121,7 +121,7 @@ test("blank, whitespace, boolean, NaN and infinite readings are rejected but zer
   for (const value of ["", " ", null, undefined, false, true, NaN, Infinity, "NaN", [], {}]) assert.throws(() => normalizeWaterQualityRecord(input(value), context));
   assert.equal(normalizeWaterQualityRecord(input(0), context).values[0].value, 0);
   assert.equal(normalizeWaterQualityRecord(input(-120), context).values[0].value, -120);
-  assert.throws(() => normalizeWaterQualityRecord({ ...input(1), values: [{ parameterId: "ammonia", value: 1e308 }] }, context), /数值过大/);
+  assert.equal(normalizeWaterQualityRecord({ ...input(1), values: [{ parameterId: "ammonia", value: Number.MAX_VALUE }] }, context).values[0].value, Number.MAX_VALUE);
 });
 
 test("historical names, units, precision and method survive config changes and stale editors", () => {
@@ -130,7 +130,7 @@ test("historical names, units, precision and method survive config changes and s
     group: { id: "g", subTanks: [{ id: "sub" }] }, operator: "editor", now: Date.parse("2026-08-04T11:00:00Z") };
   const input = { measuredAt: "2026-08-04T10:00:00Z", values: [{ parameterId: "ammonia", value: 0.1234, parameterName: "forged", unit: "forged", precision: 0 }] };
   const record = normalizeWaterQualityRecord(input, context);
-  assert.deepEqual(record.values[0], { ...old.values[0], value: 0.123 }); assert.equal(record.createdBy, "creator"); assert.equal(record.operator, "editor");
+  assert.deepEqual(record.values[0], { ...old.values[0], value: 0.1234 }); assert.equal(record.createdBy, "creator"); assert.equal(record.operator, "editor");
   assert.equal(record.subTankId, undefined); assert.equal(record.scope, "group"); assert.equal(record.recordedFromSubTankId, "sub"); assert.deepEqual(record.photos, old.photos);
   assert.throws(() => normalizeWaterQualityRecord({ ...input, values: [{ parameterId: "ammonia", value: 1, testMethod: "伪造方法" }] }, context), /已配置/);
   assert.equal(normalizeWaterQualityRecord({ ...input, values: [{ parameterId: "ammonia", value: 1, testMethod: "新试剂" }] }, context).values[0].testMethod, "新试剂");

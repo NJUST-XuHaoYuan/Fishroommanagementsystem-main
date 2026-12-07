@@ -254,6 +254,7 @@ function appStateRow(sql, values = []) {
     ["orders", "orders"],
     ["shipments", "shipments"],
     ["bioRecords", "bio_records"],
+    ["logs", "logs"],
     ["lossRecords", "loss_records"],
     ["customers", "customers"],
   ]) {

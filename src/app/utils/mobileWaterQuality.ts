@@ -1,5 +1,6 @@
 import { isoToDatetimeLocal, normalizeBioRecordTime } from "./localDateTime";
 import type { WaterQualityMeasurement, WaterQualityParameterSetting } from "../store";
+import { formatWaterQualityValue } from "../../../server/water-quality-value.mjs";
 
 /** Keep every configured parameter available; group preferences only affect order. */
 export function orderMobileWaterParameters(parameters: WaterQualityParameterSetting[], preferredIds: string[]) {
@@ -26,7 +27,6 @@ export function toggleMobileWaterValueSign(raw: string) {
 export function mobileWaterMeasurement(parameter: WaterQualityParameterSetting, raw: string, testMethod = ""): WaterQualityMeasurement | null {
   const parsed = parseMobileWaterValue(raw);
   if (parsed.value === null) return null;
-  if (!Number.isFinite((parsed.value + Number.EPSILON) * 10 ** parameter.precision)) return null;
   return {
     parameterId: parameter.id, parameterName: parameter.name, unit: parameter.unit, precision: parameter.precision,
     value: parsed.value,
@@ -35,11 +35,7 @@ export function mobileWaterMeasurement(parameter: WaterQualityParameterSetting, 
 }
 
 export function mobileWaterDisplayValue(value: number, precision: number) {
-  if (!Number.isFinite(value)) return "—";
-  const digits = Math.max(0, Math.min(4, Math.trunc(precision || 0)));
-  // Match the server's established rounding, including negative ORP halves.
-  const factor = 10 ** digits;
-  return (Math.round((value + Number.EPSILON) * factor) / factor).toFixed(digits);
+  return formatWaterQualityValue(value, precision);
 }
 
 /** Legacy maintenance timestamps are local; structured water records carry an offset. */

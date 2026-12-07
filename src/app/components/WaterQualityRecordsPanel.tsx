@@ -1,3 +1,4 @@
+import { MaintenancePublicVisibilityControl } from "./MaintenancePublicVisibilityControl";
 import { isInheritedMaintenanceHistory, maintenanceHistoryGroupIds, maintenanceHistoryScopeLabel } from "../utils/maintenanceGroupHistory";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -31,6 +32,7 @@ import { formatBioRecordTime, isoToDatetimeLocal, normalizeBioRecordTime, nowDat
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
+import { formatWaterQualityValue } from "../../../server/water-quality-value.mjs";
 
 type WaterRecordDraft = {
   id: string;
@@ -69,9 +71,7 @@ function formatMeasuredAt(value: string) {
 }
 
 export function formatMeasurement(measurement: WaterQualityMeasurement) {
-  const precision = Math.max(0, Math.min(4, Math.trunc(Number(measurement.precision ?? 0))));
-  const value = Number(measurement.value);
-  return `${measurement.parameterName || measurement.parameterId} ${Number.isFinite(value) ? value.toFixed(precision) : "—"} ${measurement.unit}${measurement.testMethod ? ` · ${measurement.testMethod}` : ""}`;
+  return `${measurement.parameterName || measurement.parameterId} ${formatWaterQualityValue(measurement.value, measurement.precision)} ${measurement.unit}${measurement.testMethod ? ` · ${measurement.testMethod}` : ""}`;
 }
 
 /** A renamed or deleted setting must never overwrite a historical measurement. */
@@ -465,6 +465,7 @@ export function WaterQualityRecordsPanel({
                 <div className="whitespace-pre-wrap text-sm text-muted-foreground">{item.kind === "water" ? item.record.notes : item.log.notes}</div>
               )}
               <TankRecordMedia record={item.kind === "water" ? item.record : item.log} />
+            {item.kind === "maintenance" && <MaintenancePublicVisibilityControl kind="daily" recordId={item.id} hidden={item.log.publicHidden} disabled={isRecordSaving} />}
             </div>
           ))}
         </div>
@@ -511,6 +512,7 @@ export function WaterQualityRecordsPanel({
                     <div className="text-sm font-medium">{item.log.action || "未填写操作"}</div>
                   )}
                   <TankRecordMedia record={item.kind === "water" ? item.record : item.log} />
+                  {item.kind === "maintenance" && <MaintenancePublicVisibilityControl kind="daily" recordId={item.id} hidden={item.log.publicHidden} disabled={isRecordSaving} />}
                 </td>
                 <td className="px-4 py-3 text-sm">{item.kind === "water" ? item.record.operator || "—" : item.log.operator || "—"}</td>
                 <td className="px-4 py-3 text-sm text-muted-foreground">{item.kind === "water" ? item.record.notes || "—" : item.log.notes || "—"}</td>
@@ -590,7 +592,7 @@ export function WaterQualityRecordsPanel({
                   <div key={measurement.parameterId} className="rounded-md border bg-muted/30 px-2.5 py-2">
                     <div className="truncate text-xs text-muted-foreground">{measurement.parameterName}</div>
                     <div className="mt-0.5 text-sm font-semibold">
-                      {Number(measurement.value).toFixed(Math.max(0, Math.min(4, Math.trunc(Number(measurement.precision ?? 0)))))} <span className="text-xs font-normal text-muted-foreground">{measurement.unit}</span>
+                      {formatWaterQualityValue(measurement.value, measurement.precision)} <span className="text-xs font-normal text-muted-foreground">{measurement.unit}</span>
                     </div>
                     {measurement.testMethod && <div className="mt-1 break-words text-xs text-muted-foreground">{measurement.testMethod}</div>}
                   </div>
@@ -603,6 +605,7 @@ export function WaterQualityRecordsPanel({
               <div className="whitespace-pre-wrap text-sm text-muted-foreground">{item.kind === "water" ? item.record.notes : item.log.notes}</div>
             )}
             <TankRecordMedia record={item.kind === "water" ? item.record : item.log} />
+            {item.kind === "maintenance" && <MaintenancePublicVisibilityControl kind="daily" recordId={item.id} hidden={item.log.publicHidden} disabled={isRecordSaving} />}
           </div>
         ))}
       </div>
@@ -623,7 +626,7 @@ export function WaterQualityRecordsPanel({
           </DialogHeader>
           {draft && (
             <fieldset disabled={saving} className="grid min-w-0 gap-4 py-2">
-              <p className="text-sm text-muted-foreground">水质记录属于整个缸组的共用水体。{draft.original && <>原记录：{recordScope(draft.original)}。已有测量沿用当时的名称、单位和小数位数。</>}</p>
+              <p className="text-sm text-muted-foreground">水质记录属于整个缸组的共用水体。按测量结果填写，小数会完整保留。{draft.original && <>原记录：{recordScope(draft.original)}。已有测量沿用当时的名称和单位。</>}</p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-2">
                   <Label>缸组<span className="ml-0.5 text-red-500">*</span></Label>
@@ -657,7 +660,6 @@ export function WaterQualityRecordsPanel({
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {draftParameters.map((parameter) => {
-                    const step = parameter.precision === 0 ? "1" : (1 / 10 ** parameter.precision).toFixed(parameter.precision);
                     return (
                       <div key={parameter.id} className="grid gap-2">
                         <Label htmlFor={`water-value-${parameter.id}`}>{parameter.name}</Label>
@@ -666,7 +668,7 @@ export function WaterQualityRecordsPanel({
                             id={`water-value-${parameter.id}`}
                             type="number"
                             inputMode="decimal"
-                            step={step}
+                            step="any"
                             value={draft.values[parameter.id] ?? ""}
                             onChange={(event) => setDraft({
                               ...draft,

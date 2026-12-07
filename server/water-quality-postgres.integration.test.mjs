@@ -13,7 +13,7 @@ const projection = route.match(/`(SELECT data -> 'sites'[\s\S]*?matching_water_r
 const mutation = route.match(/`(UPDATE app_state SET data = jsonb_set\(data, '\{waterQualityRecords\}'[\s\S]*?WHERE id = \$1)`/)[1];
 const audit = route.match(/`(UPDATE app_state SET data = jsonb_set\(data, '\{operationLogs\}'[\s\S]*?WHERE id = \$1)`/)[1];
 const historySource = readFileSync(new URL('./mobile-maintenance-history.mjs', import.meta.url), 'utf8');
-const history = historySource.match(/`(WITH source AS MATERIALIZED[\s\S]*?WHERE record_rank <= \$5)`/)[1];
+const history = historySource.match(/`(WITH source AS MATERIALIZED[\s\S]*?AS history_rows)`/)[1];
 const literal = value => `'${String(value).replaceAll("'", "''")}'`;
 
 test('water save projects target, keeps unrelated large arrays and appends one bounded audit', () => {
@@ -23,9 +23,9 @@ test('water save projects target, keeps unrelated large arrays and appends one b
   assert.equal((mutation.match(/jsonb_set\(/g) || []).length, 1);
   assert.equal((audit.match(/jsonb_set\(/g) || []).length, 1);
   assert.doesNotMatch(projection, /data\s*->\s*'(?:logs|bioRecords|waterQualityRecords|operationLogs)'\s+AS/);
-  assert.doesNotMatch(history, /::timestamptz/);
-  assert.match(history, /PARTITION BY kind/);
-  assert.match(history, /WHERE record_rank <= \$5/);
+  assert.match(history, /CASE WHEN raw_time ~/);
+  assert.match(history, /history_time DESC NULLS LAST, kind, entry ->> 'id' DESC LIMIT \$5 OFFSET \$9/);
+  assert.match(history, /count\(\*\)::int FROM normalized/);
 });
 
 test('real PostgreSQL executes locked target projection, create/update/delete and bounded three-kind history', {
@@ -37,7 +37,8 @@ test('real PostgreSQL executes locked target projection, create/update/delete an
     logs: [{ id: 'old-text', siteId: 'nanjing', subTankId: 's', operator: 'u', date: '2026-11-27T08:00:00', notes: '旧水质纯文本，保留' }],
     bioRecords: [{ id: 'bio', stockItemId: 'f', operator: 'u', date: '2026-11-27T08:30:00', text: 'keep' }], operationLogs: [{ id: 'old-audit' }] };
   const record = { id: 'water', siteId: 'nanjing', tankGroupId: 'g', subTankId: 's', operator: 'u', createdBy: 'u', measuredAt: '2026-11-27T01:00:00Z',
-    values: [{ parameterId: 'orp', parameterName: 'ORP', unit: 'mV', precision: 0, value: -10, testMethod: '仪器' }], photos: [], videos: [] };
+    values: [{ parameterId: 'orp', parameterName: 'ORP', unit: 'mV', precision: 0, value: -10, testMethod: '仪器' },
+      { parameterId: 'nitrate', parameterName: '硝酸盐', unit: 'mg/L', precision: 1, value: 0.01 }], photos: [], videos: [] };
   const changed = { ...record, notes: 'changed' };
   const sql = `BEGIN;
     CREATE TEMP TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz DEFAULT now()) ON COMMIT DROP;
@@ -46,12 +47,12 @@ test('real PostgreSQL executes locked target projection, create/update/delete an
     PREPARE water_read(text,text) AS ${projection};
     PREPARE water_mutation(text,text,jsonb,text) AS ${mutation};
     PREPARE water_audit(text,jsonb,integer) AS ${audit};
-    PREPARE own_history(text,text,text,text,integer,text,text[],text,text) AS ${history};
+    PREPARE own_history(text,text,text,text,integer,text,text,text,integer) AS ${history};
     EXECUTE water_mutation('test','water',${literal(JSON.stringify(record))}::jsonb,'create');
     EXECUTE water_read('test','water');
     EXECUTE water_mutation('test','water',${literal(JSON.stringify(changed))}::jsonb,'update');
     EXECUTE water_audit('test','{"id":"water-audit"}'::jsonb,5);
-    EXECUTE own_history('test','u','nanjing','s',2,'g',ARRAY['下药','治疗','水质'],'','');
+    EXECUTE own_history('test','','nanjing','s',10,'g','','',0);
     SELECT jsonb_build_object('marker','before_delete','data',data) FROM app_state WHERE id='test';
     EXECUTE water_mutation('test','water','null'::jsonb,'delete');
     SELECT jsonb_build_object('marker','after_delete','data',data) FROM app_state WHERE id='test';
@@ -65,5 +66,8 @@ test('real PostgreSQL executes locked target projection, create/update/delete an
   assert.deepEqual(after.waterQualityRecords, base.waterQualityRecords);
   for (const key of ['logs', 'bioRecords', 'stock', 'systemSettings', 'personnel', 'tankGroups']) assert.deepEqual(after[key], base[key]);
   assert.deepEqual(after.operationLogs, [{ id: 'water-audit' }, { id: 'old-audit' }]);
-  for (const kind of ['water', 'tank', 'fish']) assert(output.split('\n').some(line => line.startsWith(`${kind}|`)), `${kind} returned by real history SQL`);
+  const historyLine = output.split('\n').find(line => /^\d+\|\[/.test(line));
+  const historyRows = JSON.parse(historyLine.slice(historyLine.indexOf('|') + 1));
+  for (const kind of ['water', 'tank', 'fish']) assert(historyRows.some(row => row.kind === kind), `${kind} returned by real history SQL`);
+  assert.equal(historyRows.find(row => row.kind === 'water').entry.values[1].value, 0.01);
 });

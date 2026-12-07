@@ -1393,6 +1393,43 @@ function AdminApp() {
     }
   };
 
+  const saveMaintenancePublicVisibility: (change: { kind: "bio" | "daily"; recordId: string; hidden: boolean; expectedHidden: boolean }) => Promise<BioRecordSaveResult> = async (change) => {
+    const mutationSession = beginMutation();
+    const requestedSite = waterQualitySiteRef.current;
+    try {
+      const response = await fetch(`${API}/maintenance-records/public-visibility`, {
+        method: "POST", headers: authJsonHeaders(), body: JSON.stringify(change),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.ok) {
+        settleMutation(mutationSession, "error", 3000);
+        return { ok: false, error: result.error || "展示设置保存失败，请重试", conflict: response.status === 409 };
+      }
+      if (!isMutationSessionCurrent(mutationSession)) return { ok: false, error: "登录状态已变化，请刷新后查看" };
+      if (requestedSite !== waterQualitySiteRef.current) {
+        settleMutation(mutationSession, "idle");
+        return { ok: false, error: "场地已切换，请重新打开记录" };
+      }
+      setStateForMutation(mutationSession, current => {
+        if (requestedSite !== waterQualitySiteRef.current) return current;
+        const bioUpdates = new Map((Array.isArray(result.bioRecordUpdates) ? result.bioRecordUpdates : []).map((record: { id: string; publicHidden?: boolean }) => [record.id, record.publicHidden === true]));
+        const next = {
+          ...current,
+          logs: result.changedLog?.id ? current.logs.map(record => record.id === result.changedLog.id ? { ...record, publicHidden: result.changedLog.publicHidden === true } : record) : current.logs,
+          bioRecords: current.bioRecords.map(record => bioUpdates.has(record.id) ? { ...record, publicHidden: bioUpdates.get(record.id) === true } : record),
+          operationLogs: result.operationLog ? withServerOperationLog(result.operationLog, current.operationLogs) : current.operationLogs,
+        };
+        lastSavedState.current = withoutUser(next);
+        return next;
+      });
+      settleMutation(mutationSession, "saved", 2000);
+      return { ok: true };
+    } catch (error) {
+      settleMutation(mutationSession, "error", 3000);
+      return { ok: false, error: error instanceof Error ? error.message : "展示设置保存失败，请重试" };
+    }
+  };
+
   const saveBioRecordChange = async (change: BioRecordSaveChange): Promise<BioRecordSaveResult> => {
     if (bioSaveInFlight.current) {
       return { ok: false, error: "生物记录正在保存，请稍候", conflict: true };
@@ -2370,7 +2407,7 @@ function AdminApp() {
   }
 
 	  return (
-			    <StoreContext.Provider value={{ state: visibleState, activeSiteId, setActiveSiteId, setState, savePatch, saveProduct, deleteProduct, saveStockChange, saveMaintenanceAction, saveLossReason, saveBioRecordChange, saveTankGroupChange, saveDailyLog, saveWaterQualitySettings, saveWaterQualityRecord, saveShipmentOutbound, saveOrderPaymentChange, savePersonnelAccount, resignPersonnelAccount, deletePersonnelAccount, savePersonnelPermissions, changePersonnelPassword, saveStateTransform }}>
+			    <StoreContext.Provider value={{ state: visibleState, activeSiteId, setActiveSiteId, setState, savePatch, saveProduct, deleteProduct, saveStockChange, saveMaintenanceAction, saveLossReason, saveBioRecordChange, saveMaintenancePublicVisibility, saveTankGroupChange, saveDailyLog, saveWaterQualitySettings, saveWaterQualityRecord, saveShipmentOutbound, saveOrderPaymentChange, savePersonnelAccount, resignPersonnelAccount, deletePersonnelAccount, savePersonnelPermissions, changePersonnelPassword, saveStateTransform }}>
       {isPublicSite ? (
         <PublicCatalogPage />
       ) : !state.user ? (

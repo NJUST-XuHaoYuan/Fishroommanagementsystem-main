@@ -217,6 +217,7 @@ import {
   resolveUniqueShipmentMutationTarget,
 } from "./order-shipment-mutation-targets.mjs";
 import { assertDailyLogSyncIdentity, planDailyLogSave } from "./daily-log-save-rules.mjs";
+import { planMaintenancePublicVisibility } from "./maintenance-public-visibility.mjs";
 import { comparableMaintenanceLocation, isSharedWaterAction } from "./maintenance-scope-rules.mjs";
 import {
   isSafePublicMediaMime,
@@ -1634,6 +1635,7 @@ function latestPublicMediaByStockId(records = [], allowedStockIds = new Set()) {
   const latest = new Map();
   const latestPhotos = new Map();
   for (const record of Array.isArray(records) ? records : []) {
+    if (record?.publicHidden === true) continue;
     const stockItemId = String(record?.stockItemId ?? "").trim();
     if (!allowedStockIds.has(stockItemId)) continue;
     const photos = publicMediaUrls(record?.photos, 6);
@@ -1834,7 +1836,7 @@ function buildPublicBioRecordsForStock(state = {}, siteId = ALL_SITE_ID, stockIt
     throw error;
   }
   return records
-    .filter((record) => String(record?.stockItemId ?? "") === targetId)
+    .filter((record) => record?.publicHidden !== true && String(record?.stockItemId ?? "") === targetId)
     .sort((a, b) =>
       String(a?.date ?? "").localeCompare(String(b?.date ?? "")) ||
       String(a?.id ?? "").localeCompare(String(b?.id ?? ""))
@@ -4866,6 +4868,7 @@ function syncedDailyLogRecord(state = {}, log = {}, stockItem = {}, existingReco
     videos: Array.isArray(existingRecord?.videos) ? existingRecord.videos : [],
     sourceType: "dailyLog",
     sourceLogId: String(log.id),
+    ...(Object.hasOwn(log, "publicHidden") ? { publicHidden: log.publicHidden === true } : {}),
     tankGroupId: String(log.tankGroupId),
     tankGroupName: preserveSnapshot
       ? String(existingRecord.tankGroupName ?? group?.name ?? "")
@@ -9486,12 +9489,14 @@ async function handleApi(req, res, url) {
            COALESCE((
              SELECT jsonb_agg(record_item)
              FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record_item)
-             WHERE
+             WHERE record_item -> 'publicHidden' IS DISTINCT FROM 'true'::jsonb
+               AND (
                CASE WHEN jsonb_typeof(record_item -> 'photos') = 'array'
                  THEN jsonb_array_length(record_item -> 'photos') ELSE 0 END > 0
                OR
                CASE WHEN jsonb_typeof(record_item -> 'videos') = 'array'
                  THEN jsonb_array_length(record_item -> 'videos') ELSE 0 END > 0
+               )
            ), '[]'::jsonb) AS bio_records
          FROM source`,
         [stateId]
@@ -9664,7 +9669,8 @@ async function handleApi(req, res, url) {
            COALESCE((
              SELECT jsonb_agg(record_item)
              FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(record_item)
-             WHERE record_item ->> 'stockItemId' = $2
+             WHERE record_item -> 'publicHidden' IS DISTINCT FROM 'true'::jsonb
+               AND (record_item ->> 'stockItemId' = $2
                OR (
                  record_item ->> 'stockItemId' IN (
                    SELECT stock_item_id FROM candidate_stock_ids
@@ -9676,7 +9682,7 @@ async function handleApi(req, res, url) {
                    CASE WHEN jsonb_typeof(record_item -> 'videos') = 'array'
                      THEN jsonb_array_length(record_item -> 'videos') ELSE 0 END > 0
                  )
-               )
+               ))
            ), '[]'::jsonb) AS bio_records
          FROM source`,
         [stateId, stockItemId]
@@ -12518,6 +12524,55 @@ async function handleApi(req, res, url) {
         ...(error?.code ? { code: error.code } : {}),
       });
     }
+    return;
+  }
+
+  if (url.pathname === "/api/maintenance-records/public-visibility" && req.method === "POST") {
+    const client = await pool.connect();
+    try {
+      requireModulePermissionForAuth(req, "daily", "update");
+      const body = JSON.parse(await readBody(req, 16 * 1024) || "{}");
+      await client.query("BEGIN");
+      const { rows } = await client.query(`SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel,
+        data -> 'tankGroups' AS tank_groups, data -> 'stock' AS stock,
+        data -> 'logs' AS logs, data -> 'bioRecords' AS bio_records
+        FROM app_state WHERE id = $1 FOR UPDATE`, [stateId]);
+      const row = rows[0];
+      if (!row) throw httpError(404, "系统状态不存在");
+      const state = { sites: row.sites ?? [], personnel: row.personnel ?? [], tankGroups: row.tank_groups ?? [],
+        stock: row.stock ?? [], logs: row.logs ?? [], bioRecords: row.bio_records ?? [] };
+      refreshLockedMaintenanceMutationAuth(req, state);
+      requireModulePermissionForAuth(req, "daily", "update");
+      const plan = planMaintenancePublicVisibility(state, body);
+      for (const siteId of plan.siteIds) requireVisibleSiteForAuth(req, state, siteId, "不能修改未授权场地的维护记录展示");
+      // Return only visibility deltas; a synced log may also have copies on fish
+      // that moved to other sites. Their content must not be returned here.
+      const delta = { kind: plan.kind, recordId: plan.recordId, hidden: plan.hidden,
+        ...(plan.changedLog ? { changedLog: { id: plan.changedLog.id, publicHidden: plan.hidden } } : {}),
+        bioRecordUpdates: plan.bioRecordUpdates.map(record => ({ id: record.id, publicHidden: plan.hidden })) };
+      if (plan.idempotent) {
+        await client.query("COMMIT");
+        sendJson(req, res, 200, { ok: true, idempotent: true, ...delta });
+        return;
+      }
+      const operationLog = { id: uid("log"), time: new Date().toISOString(), operator: authenticatedOperator(req),
+        module: "日常管理", action: "修改记录",
+        detail: `${plan.hidden ? "小程序隐藏" : "恢复小程序展示"}${plan.kind === "daily" ? "养护日志" : "单鱼维护记录"}（${plan.recordId}）；展示状态：${plan.previousHidden ? "隐藏" : "显示"} → ${plan.hidden ? "隐藏" : "显示"}` };
+      await client.query(`UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{logs}', $2::jsonb, true),
+        '{bioRecords}', $3::jsonb, true), updated_at = now() WHERE id = $1`,
+        [stateId, JSON.stringify(plan.logs), JSON.stringify(plan.bioRecords)]);
+      await client.query(`UPDATE app_state SET data = jsonb_set(data, '{operationLogs}', (
+        SELECT COALESCE(json_agg(entries.entry ORDER BY entries.position), '[]'::json)::jsonb FROM (
+          SELECT $2::jsonb AS entry, 0::bigint AS position UNION ALL
+          SELECT operation_row.operation_item, operation_row.ordinality FROM jsonb_array_elements(COALESCE(data -> 'operationLogs', '[]'::jsonb))
+            WITH ORDINALITY AS operation_row(operation_item, ordinality) WHERE operation_row.ordinality <= $3
+        ) AS entries), true), updated_at = now() WHERE id = $1`, [stateId, JSON.stringify(operationLog), Math.max(0, MAX_OPERATION_LOGS - 1)]);
+      await client.query("COMMIT");
+      sendJson(req, res, 200, { ok: true, ...delta, operationLog });
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error.statusCode || 400, { ok: false, error: error.message || "小程序展示状态保存失败", ...(error.code ? { code: error.code } : {}) });
+    } finally { client.release(); }
     return;
   }
 

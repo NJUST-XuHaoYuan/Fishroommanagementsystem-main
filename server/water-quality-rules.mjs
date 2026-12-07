@@ -1,5 +1,6 @@
 import { normalizeMaintenanceMedia } from "./daily-log-save-rules.mjs";
 import { maintenanceRecordLocation } from "./maintenance-scope-rules.mjs";
+import { formatWaterQualityValue } from "./water-quality-value.mjs";
 
 export const DEFAULT_WATER_QUALITY_PARAMETERS = [
   { id: "temperature", name: "温度", unit: "°C", precision: 1 },
@@ -143,13 +144,11 @@ export function normalizeWaterQualityRecord(input, context = {}) {
     const testMethod = String(Object.hasOwn(measurement, "testMethod") ? measurement.testMethod ?? "" : historical?.testMethod ?? "").trim();
     const validMethods = new Set([...methods(currentById.get(parameterId)?.testMethods), ...(historical?.testMethod ? [String(historical.testMethod).trim()] : [])]);
     if (testMethod && (testMethod.length > MAX_WATER_QUALITY_TEST_METHOD_LENGTH || !validMethods.has(testMethod))) throw new Error(`「${parameter.name}」请选择已配置的测试方法`);
-    const factor = 10 ** parameter.precision;
-    const rounded = Math.round((value + Number.EPSILON) * factor) / factor;
-    if (!Number.isFinite(rounded)) throw new Error(`「${parameter.name}」的数值过大，请核对测量结果`);
     seen.add(parameterId);
     return {
       parameterId,
-      value: rounded,
+      // Precision is display metadata; never discard entered decimal places.
+      value,
       parameterName: parameter.name,
       unit: parameter.unit,
       precision: parameter.precision,
@@ -178,9 +177,8 @@ export function normalizeWaterQualityRecord(input, context = {}) {
 export function formatWaterQualityMeasurements(values = []) {
   return (Array.isArray(values) ? values : [])
     .map((measurement) => {
-      const precision = clampPrecision(measurement?.precision);
       const value = Number(measurement?.value);
-      return `${String(measurement?.parameterName ?? measurement?.parameterId ?? "未知参数")} ${Number.isFinite(value) ? value.toFixed(precision) : "—"} ${String(measurement?.unit ?? "")}`.trim();
+      return `${String(measurement?.parameterName ?? measurement?.parameterId ?? "未知参数")} ${formatWaterQualityValue(value, measurement?.precision)} ${String(measurement?.unit ?? "")}`.trim();
     })
     .join("，");
 }
