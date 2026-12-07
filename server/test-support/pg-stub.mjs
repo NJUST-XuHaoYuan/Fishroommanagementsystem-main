@@ -286,6 +286,11 @@ function appStateRow(sql, values = []) {
         ).sort())).digest("hex"),
     ]));
   }
+  if (/\bAS\s+public_batch_arrivals\b/i.test(sql)) {
+    row.public_batch_arrivals = (Array.isArray(state.batches) ? state.batches : []).map(batch => ({
+      id: batch.id ?? null, arrivalDate: batch.arrivalDate ?? null, publicArrivalDate: batch.publicArrivalDate ?? null,
+    }));
+  }
   return row;
 }
 

@@ -246,6 +246,7 @@ import {
   selectPublicCatalogStock,
   validatePublicCatalogPolicyWrite,
 } from "./public-catalog-policy.mjs";
+import { PUBLIC_BATCH_ARRIVALS_SQL, publicCatalogStockWithArrivalDates } from "./public-catalog-arrivals.mjs";
 import {
   cosObjectDelivery,
   normalizeSingleByteRange,
@@ -1599,6 +1600,7 @@ function publicCatalogProjectionFromRow(row = {}) {
     shipments: Array.isArray(row.shipments) ? row.shipments : [],
     bioRecords: Array.isArray(row.bio_records) ? row.bio_records : [],
     specimenHistoryDigests: row.specimen_history_digests,
+    batches: Array.isArray(row.public_batch_arrivals) ? row.public_batch_arrivals : [],
   };
 }
 
@@ -1727,7 +1729,9 @@ function buildPublicCatalog(state = {}, siteId = ALL_SITE_ID) {
   const products = selection.products;
   const latestMediaByStockId = selection.latestMediaByStockId;
   const completeCategoryMajorMap = selection.completeCategoryMajorMap;
-  const sellableStock = Array.isArray(scopedState.stock) ? scopedState.stock : [];
+  const sellableStock = publicCatalogStockWithArrivalDates(
+    Array.isArray(scopedState.stock) ? scopedState.stock : [], state.batches
+  );
   const siteNames = new Map(getSitesFromState(scopedState).map((site) => [site.id, site.name]));
   const specimenGroupKeys = publicSpecimenGroupKeys(
     sellableStock, state.specimenHistoryDigests, authTokenSecret
@@ -9477,6 +9481,7 @@ async function handleApi(req, res, url) {
            data -> 'stock' AS stock,
            data -> 'orders' AS orders,
            data -> 'shipments' AS shipments,
+           ${PUBLIC_BATCH_ARRIVALS_SQL} AS public_batch_arrivals,
            ${PUBLIC_SPECIMEN_HISTORY_SQL} AS specimen_history_digests,
            COALESCE((
              SELECT jsonb_agg(record_item)

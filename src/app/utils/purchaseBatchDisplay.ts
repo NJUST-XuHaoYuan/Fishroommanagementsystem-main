@@ -1,5 +1,6 @@
 import type { PurchaseBatch, Product } from "../store";
 import type { PurchaseCostLine, PurchaseProcurement, PurchaseBox } from "./purchaseBatchTypes";
+import { normalizePublicArrivalDate } from "../../../server/batch-public-arrival.mjs";
 
 export const PURCHASE_FEE_LABELS = [
   ["internationalFreight", "总运费", "按各箱重量，再按箱内重量占比分摊"],
@@ -119,11 +120,13 @@ export function removePurchaseLine(procurement: PurchaseProcurement, lineId: str
     boxes: procurement.boxes.map(box => ({ ...box, items: box.items.filter(item => item.lineId !== lineId) })) };
 }
 
-export function purchaseBasicError(batch: Pick<PurchaseBatch, "supplier" | "arrivalDate">, today: string, arrivalDateMax?: string) {
+export function purchaseBasicError(batch: Pick<PurchaseBatch, "supplier" | "arrivalDate" | "publicArrivalDate">, today: string, arrivalDateMax?: string) {
   if (!batch.supplier.trim()) return "请填写供应商。";
   if (!batch.arrivalDate) return "请选择到货日期。";
   if (batch.arrivalDate > today) return "到货日期不能晚于今天。";
   if (arrivalDateMax && batch.arrivalDate > arrivalDateMax) return "到货日期不能晚于该批次最早入库日期。";
+  try { normalizePublicArrivalDate(batch.publicArrivalDate ?? ""); }
+  catch { return "请选择有效的小程序展示到货日期，或恢复实际日期。"; }
   return "";
 }
 

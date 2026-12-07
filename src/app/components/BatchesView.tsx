@@ -20,6 +20,10 @@ import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { authJsonHeaders } from "../utils/authSession";
 import { BatchFishPackingDialog } from "./BatchFishPackingDialog";
+import { BatchPublicArrivalDialog } from "./BatchPublicArrivalDialog";
+import { batchPublicArrivalSavePayload } from "../utils/batchPublicArrival";
+import { BatchPublicArrivalDateField } from "./BatchPublicArrivalDateField";
+import { batchPublicArrivalDate } from "../../../server/batch-public-arrival.mjs";
 import { BatchCreateDialog } from "./BatchCreateDialog";
 import { BatchReceivingDialog } from "./BatchReceivingDialog";
 import { BatchDetailsView } from "./BatchDetailsView";
@@ -97,6 +101,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const [editing, setEditing] = useState<PurchaseBatch | null>(null);
   const [open, setOpen] = useState(false);
   const [purchaseEditing, setPurchaseEditing] = useState<PurchaseBatch | null>(null);
+  const [publicDateEditing, setPublicDateEditing] = useState<PurchaseBatch | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const saveBusy = useRef(false);
@@ -126,7 +131,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const contextKey = `${activeSiteId}|${state.user?.username || ""}|${state.user?.role || ""}|${captureNewCustomerSession()?.key || ""}|${permission.canUpdate}|${permission.canCreate}`;
   const contextRef = useRef(contextKey);
   contextRef.current = contextKey;
-  useEffect(() => { setOpen(false); setEditing(null); setPurchaseEditing(null); setDel(null); setSaveError(""); setReceivingBatchId(""); setPackingBatchId(""); }, [contextKey]);
+  useEffect(() => { setOpen(false); setEditing(null); setPurchaseEditing(null); setPublicDateEditing(null); setDel(null); setSaveError(""); setReceivingBatchId(""); setPackingBatchId(""); }, [contextKey]);
   const beginEdit = (batch: PurchaseBatch, procurement = false) => {
     newBatchId.current = batch.id || uid();
     baselineLossCount.current = batch.lossCount;
@@ -262,7 +267,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
       siteId: activeSiteId, batchId: batch.id || newBatchId.current, expectedRevision: batch.costingRevision ?? 0,
       clientMutationId: change.clientMutationId, mode: change.mode, expectedReceivingRevision: Number(batch.receiving?.revision || 0),
       ...(batch.lossCount !== baselineLossCount.current ? { expectedLossCount: baselineLossCount.current } : {}),
-      batch: { batchNo: batch.batchNo, supplier: batch.supplier, arrivalDate: batch.arrivalDate, notes: batch.notes,
+      batch: { batchNo: batch.batchNo, supplier: batch.supplier, arrivalDate: batch.arrivalDate, publicArrivalDate: batch.publicArrivalDate ?? "", notes: batch.notes,
         ...(batch.lossCount !== baselineLossCount.current ? { lossCount: batch.lossCount } : {}), lossProof: batch.lossProof, ...(change.mode === "legacy" ? { bioFee: batch.bioFee, shippingFee: batch.shippingFee } : {}) },
       ...(change.procurement ? { procurement: change.procurement } : {}),
     }) });
@@ -271,6 +276,21 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
     if (!response.ok || !result.ok) throw Object.assign(new Error(result.error || "保存失败，填写内容已保留，请重试。"), { status: response.status, code: result.code });
     applyBatchApiResult(setState, result, { session: session!, shouldApply: () => contextRef.current === requestContext });
     setRevenueRetry(value => value + 1);
+  };
+
+  const savePublicArrival = async (date: string, clientMutationId: string) => {
+    const batch = publicDateEditing;
+    if (!batch || !permission.requirePermission("update")) throw new Error("当前账号没有保存此批次的权限。");
+    if (!canEditBatch(state.batches.find(item => item.id === batch.id) || batch)) throw new Error("本批次已有鱼只接收记录，仅管理员可以修改。");
+    const session = captureNewCustomerSession(), requestContext = contextRef.current;
+    if (!isNewCustomerSessionCurrent(session, state.user)) throw new Error("登录状态已变化，请重新登录。");
+    const response = await fetch("/api/batches/save", { method: "POST", headers: authJsonHeaders(),
+      body: JSON.stringify(batchPublicArrivalSavePayload(batch, activeSiteId, date, clientMutationId)) });
+    const result = await response.json().catch(() => ({}));
+    if (!isNewCustomerSessionCurrent(session, state.user) || contextRef.current !== requestContext) throw new Error("登录或场地已变化，请重新打开批次核对保存结果。");
+    if (!response.ok || !result.ok) throw Object.assign(new Error(result.error || "展示日期保存失败，请重试。"), { status: response.status, code: result.code });
+    applyBatchApiResult(setState, result, { session: session!, shouldApply: () => contextRef.current === requestContext });
+    setPublicDateEditing(null); toast.success("小程序展示到货日期已保存");
   };
 
   const save = async () => {
@@ -299,6 +319,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           revenue={revenueAvailable ? salesStats(selectedBatch.id) : null}
           loading={revenueLoading} error={revenueError} onRetry={() => setRevenueRetry(value => value + 1)}
           onEdit={permission.canUpdate ? () => beginEdit(selectedBatch) : undefined}
+          onPublicArrival={permission.canUpdate && canEditBatch(selectedBatch) ? () => setPublicDateEditing(selectedBatch) : undefined}
           onProcurement={permission.canUpdate ? () => beginEdit(selectedBatch, true) : undefined} />
           {(canReceive || selectedBatch.intakeMode === "direct") && <div className="mt-4 flex flex-wrap items-center gap-3">{canReceive && <Button onClick={() => openReceiving(selectedBatch.id)}>活鱼入库</Button>}{lossPermission.canCreate && <Button variant="outline" onClick={() => openReceiving(selectedBatch.id, "arrival_dead")}>到货报损</Button>}{selectedBatch.intakeMode === "direct" && <Button variant="outline" onClick={() => setPackingBatchId(selectedBatch.id)}>鱼只分箱</Button>}<span className="text-sm text-muted-foreground">先登记到货，再按具体鱼只分箱，最后核算成本。</span></div>}</>}
       /> : <>
@@ -343,7 +364,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
               </div>
             ),
           },
-          { key: "arrivalDate", title: "到货日期", width: "7rem", render: (r) => <span className="whitespace-nowrap">{r.arrivalDate}</span> },
+          { key: "arrivalDate", title: "到货日期", width: "10rem", render: (r) => <div className="space-y-1 whitespace-nowrap tabular-nums"><div>实际 {r.arrivalDate}</div><div className="text-xs text-muted-foreground">小程序 {batchPublicArrivalDate(r)}</div></div> },
           {
             key: "totalCost",
             title: "采购成本",
@@ -402,7 +423,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                   <div className="font-semibold text-foreground">{row.batchNo}</div>
                   <div className="mt-0.5 truncate text-sm text-muted-foreground">{row.supplier || "未填写供应商"}</div>
                 </div>
-                <span className="shrink-0 text-xs text-muted-foreground">{row.arrivalDate || "—"}</span>
+                <div className="shrink-0 space-y-1 text-right text-xs text-muted-foreground"><div>实际 {row.arrivalDate || "—"}</div><div>小程序 {batchPublicArrivalDate(row) || "—"}</div></div>
               </div>
               <div className="rounded-lg border bg-muted/20 p-3">
                 <div className="text-xs text-muted-foreground">销售净额</div>
@@ -446,6 +467,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
               <DropdownMenuContent align="end">
                 {canReceive && lossPermission.canCreate && <DropdownMenuItem className="min-h-10" onSelect={() => openReceiving(row.id, "arrival_dead")}>登记到货报损</DropdownMenuItem>}
                 {permission.canUpdate && <DropdownMenuItem className="min-h-10" onSelect={() => beginEdit(row)}>{canEditBatch(row) ? row.intakeMode === "direct" ? "采购资料与核算成本" : "编辑批次" : "查看批次资料"}</DropdownMenuItem>}
+                {permission.canUpdate && canEditBatch(row) && <DropdownMenuItem className="min-h-10" onSelect={() => setPublicDateEditing(row)}>设置小程序展示日期</DropdownMenuItem>}
                 {permission.canDelete && canEditBatch(row) && <DropdownMenuItem className="min-h-10" variant="destructive" onSelect={() => setDel(row)}>删除批次</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>}
@@ -458,6 +480,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
 
       {packingBatchId && <BatchFishPackingDialog key={`${contextKey}:${packingBatchId}`} batchId={packingBatchId} onClose={() => setPackingBatchId("")} onSaved={() => setRevenueRetry(value => value + 1)} />}
 
+      {publicDateEditing && <BatchPublicArrivalDialog key={`${contextKey}:${publicDateEditing.id}`} batch={publicDateEditing} onClose={() => setPublicDateEditing(null)} onSave={savePublicArrival} />}
       {receivingBatchId && <BatchReceivingDialog key={`${contextKey}:${receivingBatchId}`} initialBatchId={receivingBatchId} initialDisposition={receivingDisposition} onClose={() => setReceivingBatchId("")} onSaved={() => setRevenueRetry(value => value + 1)} onEditBatch={permission.canUpdate ? id => { const batch = state.batches.find(item => item.id === id); if (batch) beginEdit(batch, true); } : undefined} />}
 
       {purchaseEditing && !purchaseEditing.id && <BatchCreateDialog batch={purchaseEditing} onClose={() => setPurchaseEditing(null)} onSave={async change => { await submitBatch(change); setPurchaseEditing(null); toast.success("批次已创建，可直接入库活鱼或登记到货报损"); }} />}
@@ -475,15 +498,15 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           {legacyReadOnly && <p role="status" className="rounded-lg border bg-muted/30 p-3 text-sm">本批次已有鱼只接收记录，仅管理员可以修改。</p>}
           {editing && (
             <fieldset disabled={saving || legacyReadOnly} className="grid gap-4 py-2">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="grid gap-2">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-2 sm:col-span-2">
                   <Label>批次号</Label>
                   <Input value={editing.batchNo} disabled className="bg-muted" />
                 </div>
-                <div className="grid gap-2">
-                  <Label className="text-red-600">*到货日期</Label>
+                <div className="space-y-2">
+                  <Label htmlFor="legacy-batch-arrival" className="text-red-600">*实际到货日期</Label>
                   <Input
-                    type="date"
+                    id="legacy-batch-arrival" type="date"
                     value={editing.arrivalDate}
                     max={arrivalDateMax}
                     disabled={arrivalDateConstraintUnavailable}
@@ -505,6 +528,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                     <p className="text-xs text-muted-foreground">最早入库日期尚未加载，暂不能修改到货日期。</p>
                   )}
                 </div>
+                <BatchPublicArrivalDateField id="legacy-batch-public-arrival" arrivalDate={editing.arrivalDate} value={editing.publicArrivalDate} onChange={publicArrivalDate => setEditing({ ...editing, publicArrivalDate })} />
               </div>
               <div className="grid gap-2">
                 <Label className="text-red-600">*供应商</Label>

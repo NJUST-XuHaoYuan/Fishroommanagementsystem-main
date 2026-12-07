@@ -168,6 +168,8 @@ export type PurchaseBatch = {
   batchNo: string;
   supplier: string;
   arrivalDate: string;
+  /** 小程序公开展示日期；未设置或空值时跟随实际到货日期。 */
+  publicArrivalDate?: string;
   bioFee: number;
   shippingFee: number;
   /** 服务端确认的全费用采购成本；历史批次无此字段时沿用原两项费用。 */

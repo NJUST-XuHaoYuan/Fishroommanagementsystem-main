@@ -394,7 +394,7 @@ export function buildPurchaseBatchDetail(state, options) {
   const tanks = [...tankGroups.values()].sort((a, b) => Number(!a.key.startsWith("tank:")) - Number(!b.key.startsWith("tank:"))
     || a.siteName.localeCompare(b.siteName, "zh-Hans-CN") || a.tankName.localeCompare(b.tankName, "zh-Hans-CN", { numeric: true }) || a.key.localeCompare(b.key));
   const selected = options.tankKey ? filtered.filter((row) => row.tankKey === options.tankKey) : filtered;
-  return { ok: true, batch: { id: id(context.batch.id), batchNo: text(context.batch.batchNo), supplier: text(context.batch.supplier), arrivalDate: date(context.batch.arrivalDate), siteId: options.siteId, siteName: context.locations.siteName(options.siteId) }, summary,
+  return { ok: true, batch: { id: id(context.batch.id), batchNo: text(context.batch.batchNo), supplier: text(context.batch.supplier), arrivalDate: date(context.batch.arrivalDate), publicArrivalDate: date(context.batch.publicArrivalDate), siteId: options.siteId, siteName: context.locations.siteName(options.siteId) }, summary,
     valuation, tanks, items: selected.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: selected.length,
     warnings: ["仅展示系统当前留存且有明确鱼只关联的记录；历史已删除且无快照的入库或退单明细无法还原"] };
 }

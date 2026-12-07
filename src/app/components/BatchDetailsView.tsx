@@ -1,3 +1,4 @@
+import { batchPublicArrivalDate } from "../../../server/batch-public-arrival.mjs";
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronDown, ChevronUp, PanelsTopLeft, LayoutGrid, List, Loader2, RefreshCw, Search } from "lucide-react";
 import { Button } from "./ui/button";
@@ -35,7 +36,7 @@ type FishSummary = {
 };
 type BatchDetailResponse = {
   ok: boolean;
-  batch: { id: string; batchNo: string; supplier: string; arrivalDate: string; siteName: string };
+  batch: { id: string; batchNo: string; supplier: string; arrivalDate: string; publicArrivalDate?: string; siteName: string };
   summary: BatchFishSummary;
   valuation?: BatchStockValuation;
   items: FishSummary[];
@@ -232,7 +233,7 @@ export function BatchTankCounts({ tank }: { tank: BatchTank }) {
 
 export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIdentity }: {
   batchId: string; siteId: string; onBack: () => void; batchInfo?: ReactNode;
-  batchIdentity?: { batchNo: string; supplier: string; arrivalDate: string };
+  batchIdentity?: { batchNo: string; supplier: string; arrivalDate: string; publicArrivalDate?: string };
 }) {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
@@ -274,7 +275,7 @@ export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIden
       <Button variant="ghost" size="sm" className="mb-3 -ml-2" onClick={onBack}><ArrowLeft className="size-4" aria-hidden="true" />返回采购批次</Button>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h2 className="text-xl font-semibold">批次详情{identity?.batchNo && <span className="ml-3 font-normal text-muted-foreground">{identity.batchNo}</span>}</h2>
-          {identity && <p className="mt-2 text-sm text-muted-foreground">{[batch?.siteName, identity.supplier, `到货 ${batchRecordDate(identity.arrivalDate)}`].filter(Boolean).join(" · ")}</p>}
+          {identity && <p className="mt-2 text-sm text-muted-foreground">{[batch?.siteName, identity.supplier, `实际到货 ${batchRecordDate(identity.arrivalDate)}`, `小程序展示 ${batchRecordDate(batchPublicArrivalDate(identity))}`].filter(Boolean).join(" · ")}</p>}
         </div>
         <Button variant="outline" size="sm" disabled={loading} onClick={() => setRetry(value => value + 1)}><RefreshCw className="size-4" aria-hidden="true" />刷新记录</Button>
       </div>

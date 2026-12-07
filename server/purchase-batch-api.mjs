@@ -5,12 +5,13 @@ import { assertReceivedProcurementUnchanged } from "./purchase-batch-receiving-r
 import { hasBatchReceived } from "./purchase-batch-edit-rules.mjs";
 import { procurementFinancialSnapshot, procurementCostsChanged, recalculateReceivedFishCosts } from "./purchase-batch-cost-revisions.mjs";
 import { preparePurchaseProcurement } from "./purchase-batch-costing-rules.mjs";
+import { normalizePublicArrivalDate, batchPublicArrivalDate } from "./batch-public-arrival.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => typeof value === "string" ? value.trim() : "";
 const fail = (message, statusCode = 400, code = "BATCH_COSTING_INVALID") => { throw Object.assign(new Error(message), { statusCode, code }); };
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
-const fields = ["batchNo", "supplier", "arrivalDate", "notes", "lossCount", "lossProof", "bioFee", "shippingFee"];
+const fields = ["batchNo", "supplier", "arrivalDate", "publicArrivalDate", "notes", "lossCount", "lossProof", "bioFee", "shippingFee"];
 const protectedFields = ["procurement", "costingRevision", "totalCost", "costingMutations", "receiving", "costRevisions", "receivedEditAdminOnly", "intakeMode"];
 function required(value, label, max = 120) {
   if (typeof value !== "string" || !value.trim() || value.trim().length > max) fail(`${label}不能为空，且不能超过 ${max} 字`);
@@ -32,6 +33,12 @@ function digest(value) {
     ? Object.fromEntries(Object.keys(v).sort().map(key => [key, canonical(v[key])])) : v;
   return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }
+function publicArrivalDateChange(before, after) {
+  if (text(before?.publicArrivalDate) === text(after?.publicArrivalDate) && batchPublicArrivalDate(before) === batchPublicArrivalDate(after)) return undefined;
+  const snapshot = batch => ({ value: text(batch?.publicArrivalDate), effectiveDate: batchPublicArrivalDate(batch), followsActual: !text(batch?.publicArrivalDate) });
+  return { before: snapshot(before), after: snapshot(after) };
+}
+const publicArrivalDateAuditText = change => change ? `小程序展示到货日期 ${change.before.effectiveDate || "未设置"} → ${change.after.effectiveDate}${change.after.followsActual ? "（跟随实际到货日期）" : "（单独设置）"}` : "";
 export function assertPurchaseBatchCostingPatch(current, next, changedKeys = [], account = {}) {
   if (!changedKeys.includes("batches")) return;
   const before = new Map(list(current.batches).map(batch => [batch.id, batch]));
@@ -66,12 +73,15 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const mutationId = required(input.clientMutationId, "提交编号");
       if (siteId === "all" || !/^[A-Za-z0-9_-]{8,120}$/.test(mutationId)) fail("请选择具体场地并重新打开批次编辑");
       if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) fail("批次版本无效");
-      if (!["legacy", "draft", "confirm"].includes(input.mode)) fail("保存方式无效");
+      if (!["legacy", "draft", "confirm", "publicArrivalDate"].includes(input.mode)) fail("保存方式无效");
+      const displayDateOnly = input.mode === "publicArrivalDate";
       const basic = input.batch;
       if (!basic || Array.isArray(basic) || typeof basic !== "object" || Object.keys(basic).some(key => !fields.includes(key))) fail("批次资料字段无效");
-      const batchNo = required(basic.batchNo, "批次号"), supplier = required(basic.supplier, "供应商", 300);
-      const arrivalDate = required(basic.arrivalDate, "到货日期", 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(arrivalDate) || !Number.isFinite(Date.parse(arrivalDate)) || new Date(arrivalDate).toISOString().slice(0, 10) !== arrivalDate || arrivalDate > todayInChina()) fail("到货日期须为有效日期，且不能晚于今天");
+      if (displayDateOnly && (Object.keys(basic).length !== 1 || !own(basic, "publicArrivalDate") || own(input, "procurement") || own(input, "expectedLossCount"))) fail("展示日期单独保存时不能修改采购资料或费用");
+      const batchNo = displayDateOnly ? "" : required(basic.batchNo, "批次号"), supplier = displayDateOnly ? "" : required(basic.supplier, "供应商", 300);
+      const arrivalDate = displayDateOnly ? "" : required(basic.arrivalDate, "到货日期", 10);
+      if (!displayDateOnly && (!/^\d{4}-\d{2}-\d{2}$/.test(arrivalDate) || !Number.isFinite(Date.parse(arrivalDate)) || new Date(arrivalDate).toISOString().slice(0, 10) !== arrivalDate || arrivalDate > todayInChina())) fail("到货日期须为有效日期，且不能晚于今天");
+      const publicArrivalDate = own(basic, "publicArrivalDate") ? normalizePublicArrivalDate(basic.publicArrivalDate) : undefined;
       if (basic.notes != null && (typeof basic.notes !== "string" || basic.notes.length > 6000)) fail("备注最多 6000 字");
       if (basic.lossCount !== undefined && (!Number.isSafeInteger(basic.lossCount) || basic.lossCount < 0 || basic.lossCount > 1000000)) fail("报损数量须为非负整数");
       if (basic.lossProof !== undefined && (!Array.isArray(basic.lossProof) || basic.lossProof.length > 30 || basic.lossProof.some(url => typeof url !== "string" || url.length > 3e6 || !/^(?:\/uploads\/|https?:\/\/|data:image\/(?:jpeg|png|webp);base64,)/.test(url)))) fail("报损凭证无效，最多 30 张图片");
@@ -96,6 +106,7 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const matches = state.batches.filter(batch => text(batch.id) === batchId);
       if (matches.length > 1) fail("批次编号不唯一，请联系管理员", 409);
       const current = matches[0];
+      if (displayDateOnly && !current) fail("批次不存在，请刷新后重试", 404, "BATCH_NOT_FOUND");
       if (current && normalizeSiteId(current.siteId) !== siteId) fail("批次不存在或不属于当前场地", 404, "BATCH_NOT_FOUND");
       requirePermission(req, "batches", current ? "update" : "create");
       const actor = req.auth.account.username;
@@ -104,13 +115,40 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const replay = list(current?.costingMutations).find(entry => entry.id === mutationId);
       if (replay) {
         if (replay.digest !== requestDigest || replay.operator !== actor) fail("该提交编号已用于其他内容，请重新打开编辑", 409, "BATCH_COSTING_IDEMPOTENCY_CONFLICT");
-        const stockCostUpdates = hasReceived && req.auth.account.accessRole === "admin" ? state.stock.filter(item => item.batchId === batchId && item.procurementSource && item.procurementCostSnapshot).map(item => ({ id: item.id, batchId: item.batchId, siteId: item.siteId, procurementCostSnapshot: item.procurementCostSnapshot })) : [];
+        const stockCostUpdates = !displayDateOnly && hasReceived && req.auth.account.accessRole === "admin" ? state.stock.filter(item => item.batchId === batchId && item.procurementSource && item.procurementCostSnapshot).map(item => ({ id: item.id, batchId: item.batchId, siteId: item.siteId, procurementCostSnapshot: item.procurementCostSnapshot })) : [];
         await client.query("COMMIT"); sendJson(req, res, 200, { ok: true, batch: current, replayed: true, stockCostUpdates }); return true;
       }
       const revision = Number(current?.costingRevision ?? 0);
-      if (current?.receiving?.schemaVersion === 1 && hasReceived && (!Number.isSafeInteger(input.expectedReceivingRevision) || input.expectedReceivingRevision !== Number(current.receiving.revision || 0))) fail("批次接收记录已变化，请重新打开采购资料后再确认分摊", 409, "BATCH_RECEIVING_VERSION_CONFLICT");
-      if (input.expectedReceivingRevision !== undefined && (!Number.isSafeInteger(input.expectedReceivingRevision) || input.expectedReceivingRevision < 0 || input.expectedReceivingRevision !== Number(current?.receiving?.revision || 0))) fail("批次接收记录已变化，请重新打开采购资料后再确认分摊", 409, "BATCH_RECEIVING_VERSION_CONFLICT");
+      const receivingConflictMessage = displayDateOnly ? "批次接收记录已变化，请重新打开展示日期设置后再保存" : "批次接收记录已变化，请重新打开采购资料后再确认分摊";
+      if (current?.receiving?.schemaVersion === 1 && hasReceived && (!Number.isSafeInteger(input.expectedReceivingRevision) || input.expectedReceivingRevision !== Number(current.receiving.revision || 0))) fail(receivingConflictMessage, 409, "BATCH_RECEIVING_VERSION_CONFLICT");
+      if (input.expectedReceivingRevision !== undefined && (!Number.isSafeInteger(input.expectedReceivingRevision) || input.expectedReceivingRevision < 0 || input.expectedReceivingRevision !== Number(current?.receiving?.revision || 0))) fail(receivingConflictMessage, 409, "BATCH_RECEIVING_VERSION_CONFLICT");
       if (revision !== input.expectedRevision) fail("批次已被其他人修改，请重新打开后再保存", 409, "BATCH_COSTING_VERSION_CONFLICT");
+      if (displayDateOnly) {
+        const now = new Date().toISOString();
+        // The dedicated date action never regenerates procurement/allocation or
+        // rewrites arrival dates, stock, receipt sources or financial amounts.
+        const next = { ...current, publicArrivalDate, costingRevision: revision + 1,
+          ...(hasReceived ? { receivedEditAdminOnly: true } : {}) };
+        const dateChange = publicArrivalDateChange(current, next);
+        const recalculationSummary = { received: 0, updated: 0, deleted: 0, updatedCount: 0, status: "unchanged" };
+        if (dateChange) {
+          const audit = { id: `batch-cost-revision-${randomUUID()}`, time: now, operator: actor, fromRevision: revision, toRevision: next.costingRevision,
+            before: { basic: { publicArrivalDate: dateChange.before.value } },
+            after: { basic: { publicArrivalDate: dateChange.after.value } },
+            recalculation: recalculationSummary, fishChanges: [] };
+          next.costRevisions = [...list(current.costRevisions), audit];
+        }
+        next.costingMutations = [...list(current.costingMutations), { id: mutationId, digest: requestDigest, operator: actor, revision: next.costingRevision, time: now }].slice(-50);
+        const operationLog = { id: `log-${randomUUID()}`, time: now, operator: actor, module: "采购批次", action: "修改记录",
+          detail: `批次「${current.batchNo}」第 ${next.costingRevision} 版：${publicArrivalDateAuditText(dateChange) || "小程序展示到货日期未变更"}`,
+          ...(dateChange ? { publicArrivalDateChange: dateChange } : {}) };
+        const batches = state.batches.map(batch => batch.id === batchId ? next : batch);
+        const logs = [operationLog, ...list(row.operationLogs)].slice(0, maxOperationLogs);
+        await client.query("UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{batches}', $2::jsonb, true), '{operationLogs}', $3::jsonb, true), updated_at = now() WHERE id = $1", [stateId, JSON.stringify(batches), JSON.stringify(logs)]);
+        await client.query("COMMIT");
+        sendJson(req, res, 200, { ok: true, batch: next, operationLog, replayed: false, stockCostUpdates: [], recalculationSummary });
+        return true;
+      }
       // Inventory losses update this derived counter independently of costing
       // revisions. Only an explicit, separately checked edit may replace it.
       if (current && own(basic, "lossCount") && (!Number.isSafeInteger(input.expectedLossCount) || input.expectedLossCount < 0 || input.expectedLossCount !== Number(current.lossCount ?? 0))) {
@@ -125,6 +163,9 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const newDirect = !current && input.mode === "draft" && Array.isArray(input.procurement?.lines) && input.procurement.lines.length === 0 && Array.isArray(input.procurement?.boxes) && input.procurement.boxes.length === 0;
       const now = new Date().toISOString();
       const next = { ...(current ?? {}), id: batchId, siteId, batchNo, supplier, arrivalDate,
+        // Older clients omit this field. Preserve an existing override; only an
+        // explicit empty string returns the display date to following arrivalDate.
+        ...(publicArrivalDate !== undefined ? { publicArrivalDate } : {}),
         ...(hasReceived ? { receivedEditAdminOnly: true } : {}),
         notes: basic.notes ?? current?.notes ?? "", createdAt: current ? current.createdAt : now,
         ...(newDirect ? { intakeMode: 'direct' } : {}),
@@ -163,7 +204,7 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
         legacyHistoryUnmapped: hasReceived && !hasReceiptSources,
         status: hasReceiptSources ? (next.procurement?.status !== "confirmed" ? "pending_cost" : financialChanged ? "recalculated" : "unchanged") : hasReceived ? "unmapped_legacy" : "not_received" };
       if (hasReceived) {
-        const basicAudit = batch => Object.fromEntries(["batchNo", "supplier", "arrivalDate", "notes", "bioFee", "shippingFee", "totalCost", "lossCount"].map(key => [key, key === "notes" ? batch?.notes ?? "" : batch?.[key]]));
+        const basicAudit = batch => Object.fromEntries(["batchNo", "supplier", "arrivalDate", "publicArrivalDate", "notes", "bioFee", "shippingFee", "totalCost", "lossCount"].map(key => [key, ["notes", "publicArrivalDate"].includes(key) ? batch?.[key] ?? "" : batch?.[key]]));
         const beforeBasic = basicAudit(current), afterBasic = basicAudit(next);
         const changedBasicKeys = Object.keys(beforeBasic).filter(key => !isDeepStrictEqual(beforeBasic[key], afterBasic[key]));
         // A note-only correction must not duplicate the complete packing and
@@ -182,8 +223,11 @@ export function createPurchaseBatchHandler({ pool, stateId, readBody, sendJson, 
       const amount = batch => Number.isFinite(batch?.totalCost) ? batch.totalCost : Number(batch?.bioFee || 0) + Number(batch?.shippingFee || 0);
       const details = input.mode === "confirm" ? `采购 ${next.procurement.allocation.totals.quantity} 条，${next.procurement.boxes.length} 箱；采购成本 ¥${amount(current).toFixed(2)} → ¥${amount(next).toFixed(2)}；费用 ${JSON.stringify(next.procurement.fees)}；税金权重 ${next.procurement.lines.map(line => `${line.productName}(${line.id}) ${line.taxWeightPercent}%`).join("、")}`
         : input.mode === "draft" ? "保存采购与装箱草稿，原正式成本不变" : `修改批次资料，成本 ¥${amount(current).toFixed(2)} → ¥${amount(next).toFixed(2)}`;
+      const dateChange = publicArrivalDateChange(current, next);
+      const displayDateAudit = dateChange ? `；${publicArrivalDateAuditText(dateChange)}` : "";
       const operationLog = { id: `log-${randomUUID()}`, time: now, operator: actor, module: "采购批次", action: current ? "修改记录" : "新增记录",
-        detail: `批次「${batchNo}」第 ${next.costingRevision} 版：${details}${hasReceiptSources && next.procurement?.status !== "confirmed" ? "；单鱼成本待核算，未写入零成本" : hasReceiptSources && financialChanged ? `；同步更新采购成本 ${recalculation.summary.updated} 条，已删除记录 ${recalculation.summary.deleted} 条保留接收占位` : hasReceived && !hasReceiptSources ? "；历史鱼只缺少装箱来源，仅更新批次成本，未编造逐鱼成本" : ""}` };
+        ...(dateChange ? { publicArrivalDateChange: dateChange } : {}),
+        detail: `批次「${batchNo}」第 ${next.costingRevision} 版：${details}${displayDateAudit}${hasReceiptSources && next.procurement?.status !== "confirmed" ? "；单鱼成本待核算，未写入零成本" : hasReceiptSources && financialChanged ? `；同步更新采购成本 ${recalculation.summary.updated} 条，已删除记录 ${recalculation.summary.deleted} 条保留接收占位` : hasReceived && !hasReceiptSources ? "；历史鱼只缺少装箱来源，仅更新批次成本，未编造逐鱼成本" : ""}` };
       const batches = current ? state.batches.map(batch => batch.id === batchId ? next : batch) : [...state.batches, next];
       const logs = [operationLog, ...list(row.operationLogs)].slice(0, maxOperationLogs);
       await client.query("UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{batches}', $2::jsonb, true), '{operationLogs}', $3::jsonb, true), updated_at = now() WHERE id = $1", [stateId, JSON.stringify(batches), JSON.stringify(logs)]);
