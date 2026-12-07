@@ -273,16 +273,18 @@ test("proof approved before bank import can explicitly bind the later statement 
   assert.equal(duplicateImport.body.duplicateFile, true); assert.equal((await s.readPersistedState()).orders[0].payments.length, 1);
 });
 
-test("new verified receipts cannot overlap already recorded money; fully paid legacy orders may bind proof without extra money", async t => {
+test("pending proofs prevent overlapping manual receipts; fully paid legacy orders may bind proof without extra money", async t => {
   const s = await setup(t, state => { state.orders[0].items[0].price = 100; });
   ok(await s.submit(100)); const claim = pendingClaim(await s.readPersistedState());
-  // A receipt imported/recorded after submission must still be checked at review.
-  ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: {
-    id: "already-received", proof: [`data:image/png;base64,${evidencePng().toString("base64")}`], type: "balance", amount: 50, time: "2026-11-18T11:00:00+08:00", paymentMethodId: "pm-wechat",
-  } }, "finance-reviewer"));
+  // Pending proof already reserves this collection even on legacy orders.
   const before = await s.readPersistedState();
-  const overlap = await s.review(claim); denied(overlap); assert.match(overlap.body.error, /超过|重叠|已有|应收/);
+  const duplicate = await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: {
+    id: "already-received", proof: [`data:image/png;base64,${evidencePng().toString("base64")}`], type: "balance", amount: 50, time: "2026-11-18T11:00:00+08:00", paymentMethodId: "pm-wechat",
+  } }, "finance-reviewer");
+  denied(duplicate); assert.equal(duplicate.body.code, "PAYMENT_PROOF_PAYMENT_OVERLAP");
   assert.deepEqual(await s.readPersistedState(), before);
+  ok(await s.review(claim));
+  assert.equal((await s.readPersistedState()).orders[0].payments.length, 1);
   const full = await setup(t, state => { state.orders[0].payments = [{ id: "legacy-full", type: "balance", amount: 1000,
     time: "2026-11-18T11:00:00+08:00", channel: "wechat", account: "合成微信收款账户", verificationStatus: "verified", proof: [] }]; });
   ok(await full.submit(1000)); const fullClaim = pendingClaim(await full.readPersistedState());

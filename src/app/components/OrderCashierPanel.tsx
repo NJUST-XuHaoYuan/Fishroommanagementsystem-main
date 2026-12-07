@@ -226,7 +226,7 @@ export function MissingReceiptProofNotice({ payments, canUpload, onUpload }: {
   if (!payments.length) return null;
   return <section aria-label="待补传付款凭证" className="rounded-lg border border-amber-300 bg-amber-50/50 p-4">
     <h4 className="text-sm font-semibold">还有 {payments.length} 笔收款缺少付款图片</h4>
-    <p className="mt-1 text-xs leading-5 text-muted-foreground">补传并经财务核验后才能完成订单。补图关联原收款，不会重复记账。</p>
+    <p className="mt-1 text-xs leading-5 text-muted-foreground">请点下方“补传付款凭证”，只补图片、不增加金额。不要重新登记同一笔收款；补齐并核验后才能完成订单。</p>
     <ul className="mt-2 divide-y">{payments.map(payment => <li key={payment.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
       <div className="min-w-0 text-sm"><strong className="tabular-nums">{currency(payment.amount)}</strong><span className="ml-2">{payment.paymentMethodName || payment.channel || "原收款"}</span><p className="mt-1 break-words text-xs text-muted-foreground">{timeLabel(payment.time)} · {payment.account || "原账户未记录"}{payment.externalTransactionNo ? ` · 流水 ${payment.externalTransactionNo}` : ""}</p></div>
       {canUpload ? <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => onUpload(payment.id)}>补传付款凭证</Button> : <span className="text-xs text-muted-foreground">由订单负责人或管理员补传</span>}

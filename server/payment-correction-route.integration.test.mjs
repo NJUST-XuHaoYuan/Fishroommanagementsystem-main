@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { startMutableRouteServer } from './test-support/mutable-route-server.mjs';
 import { paymentProofFixture, PRICING_TEST_PASSWORD, EVIDENCE_TEST_KEYRING, evidencePng } from './test-support/payment-proof-fixture.mjs';
+import { registeredOrderCashSummary } from './shipping-settlement.mjs';
 const ok = r => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const denied = r => assert.ok(r.response.status >= 400 && r.response.status < 500, JSON.stringify(r.body));
 const payment = (id, amount = 1000, verificationStatus = 'verified', extra = {}) => ({ id, amount, verificationStatus, type: 'balance',
@@ -26,6 +27,20 @@ async function setup(t, mutate = () => {}) {
     expectedToken: (await overview()).payments.find(p => p.id === paymentId).correctionToken, ...extra });
   await overview(); // Existing overview initializes the commission journal once.
   return { ...s, request, overview, correctionBody };
+}
+
+async function submitReceiptProof(s, amount, { width = 10, matchingPaymentId } = {}) {
+  const token = await s.login('pricing-editor', PRICING_TEST_PASSWORD);
+  const upload = await fetch(`${s.baseUrl}/api/orders/payment-proof/evidence?orderId=proof-order`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'image/png', 'x-file-name': 'synthetic-receipt.png' },
+    body: evidencePng({ width }),
+  });
+  const evidence = await upload.json(); assert.equal(upload.status, 200, JSON.stringify(evidence));
+  const result = await s.request('/api/orders/payment-proof/submit', { orderId: 'proof-order', amount,
+    time: '2026-11-26T10:00:00', paymentMethodId: 'pm-wechat', evidenceIds: [evidence.attachment.id],
+    ...(matchingPaymentId ? { matchingPaymentId } : {}),
+  }, 'pricing-editor');
+  ok(result); return result.body;
 }
 
 test('finance without delete can void pending shipping allocation; keeps immutable original and retries once', async t => {
@@ -181,4 +196,78 @@ test('a historical receipt without image evidence cannot create a replacement re
   const before = await s.readPersistedState();
   const body = await s.correctionBody('receipt', { mode: 'replace', payment: { amount: 900, time: '2026-11-26T12:30:00', paymentMethodId: 'pm-wechat' } });
   const result = await s.request('/api/orders/payment-correction', body);denied(result);assert.equal(result.body.code, 'PAYMENT_PROOF_EVIDENCE_REQUIRED');assert.deepEqual(await s.readPersistedState(), before);
+});
+
+test('legacy split pending proofs reserve their total against a duplicate manual aggregate receipt', async t => {
+  const s = await setup(t, state => {
+    state.orders[0].items[0].price = 1700;
+    state.orders[0].payments = [];
+  });
+  await submitReceiptProof(s, 1699.97, { width: 11 });
+  await submitReceiptProof(s, 0.03, { width: 12 });
+  const before = await s.readPersistedState();
+  assert.equal(registeredOrderCashSummary(before.orders[0]).recordedReceived, 1700);
+  const duplicate = await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('duplicate-aggregate', 1700, 'pending') });
+  assert.equal(duplicate.response.status, 409, JSON.stringify(duplicate.body));
+  assert.equal(duplicate.body.code, 'PAYMENT_PROOF_PAYMENT_OVERLAP');
+  assert.deepEqual(await s.readPersistedState(), before);
+  for (const claim of before.orders[0].paymentClaims) {
+    const detail = await s.request('/api/orders/payment-proof/detail?orderId=proof-order'); ok(detail);
+    ok(await s.request('/api/orders/payment-proof/review', { orderId: 'proof-order', claimId: claim.id,
+      expectedVersion: claim.version, reviewToken: detail.body.reviewToken, decision: 'approve' }));
+  }
+  const after = await s.readPersistedState();
+  assert.equal(after.orders[0].payments.length, 2);
+  assert.equal(registeredOrderCashSummary(after.orders[0]).recordedReceived, 1700);
+  assert.equal(registeredOrderCashSummary(after.orders[0]).verifiedReceived, 1700);
+});
+
+test('legacy partial pending proof allows only the remaining manual collection and proof supplements never add money', async t => {
+  const s = await setup(t, state => { state.orders[0].payments = []; });
+  await submitReceiptProof(s, 600);
+  ok(await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('remaining-receipt', 400, 'pending') }));
+  assert.equal(registeredOrderCashSummary((await s.readPersistedState()).orders[0]).recordedReceived, 1000);
+  const before = await s.readPersistedState();
+  const excess = await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('one-cent-too-much', 0.01, 'pending') });
+  assert.equal(excess.body.code, 'PAYMENT_PROOF_PAYMENT_OVERLAP');
+  assert.deepEqual(await s.readPersistedState(), before);
+  await submitReceiptProof(s, 400, { width: 13, matchingPaymentId: 'remaining-receipt' });
+  const after = await s.readPersistedState();
+  assert.equal(after.orders[0].payments.length, 1);
+  assert.equal(after.orders[0].paymentClaims.at(-1).matchingPaymentId, 'remaining-receipt');
+  assert.equal(registeredOrderCashSummary(after.orders[0]).recordedReceived, 1000);
+  ok(await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('actual-refund', 100, 'pending', { type: 'refund' }) }));
+  assert.equal(registeredOrderCashSummary((await s.readPersistedState()).orders[0]).netRecorded, 900);
+});
+
+test('legacy image-less receipts without claims cannot be recorded again and can still receive matching evidence', async t => {
+  const s = await setup(t, state => {
+    state.orders[0].items[0].price = 1700;
+    state.orders[0].payments = [payment('legacy-image-less', 1700, 'verified', { proof: [] })];
+    state.orders[0].paymentClaims = [];
+  });
+  const before = await s.readPersistedState();
+  const duplicate = await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('duplicate-1700', 1700, 'pending') });
+  assert.equal(duplicate.response.status, 409, JSON.stringify(duplicate.body));
+  assert.equal(duplicate.body.code, 'PAYMENT_PROOF_PAYMENT_OVERLAP');
+  assert.deepEqual(await s.readPersistedState(), before);
+  await submitReceiptProof(s, 1700, { matchingPaymentId: 'legacy-image-less' });
+  const supplemented = await s.readPersistedState();
+  assert.equal(supplemented.orders[0].payments.length, 1);
+  assert.equal(supplemented.orders[0].paymentClaims[0].matchingPaymentId, 'legacy-image-less');
+  assert.equal(registeredOrderCashSummary(supplemented.orders[0]).recordedReceived, 1700);
+});
+
+test('rejected claims do not reserve money and manual-only collections still obey the receivable limit', async t => {
+  const s = await setup(t, state => {
+    state.orders[0].payments = [];
+    state.orders[0].paymentClaims = [{ id: 'rejected-claim', status: 'rejected', amount: 4000, version: 1, evidenceAttachments: [] }];
+  });
+  ok(await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('replacement-after-rejection', 1000, 'pending') }));
+  const before = await s.readPersistedState();
+  assert.equal(registeredOrderCashSummary(before.orders[0]).recordedReceived, 1000);
+  const excess = await s.request('/api/orders/payment', { orderId: 'proof-order', action: 'add', payment: payment('manual-one-cent-too-much', 0.01, 'pending') });
+  assert.equal(excess.response.status, 409, JSON.stringify(excess.body));
+  assert.equal(excess.body.code, 'PAYMENT_PROOF_PAYMENT_OVERLAP');
+  assert.deepEqual(await s.readPersistedState(), before);
 });

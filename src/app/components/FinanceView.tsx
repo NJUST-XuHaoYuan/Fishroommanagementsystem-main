@@ -22,6 +22,7 @@ import type { CorrectablePayment, PaymentCorrection } from "../utils/paymentCorr
 import { PaymentProofQueue } from "./PaymentProofQueue";
 import type { PaymentProofDetail } from "../utils/orderPaymentProof";
 import { paymentProofReviewChoice } from "../utils/paymentProofReviewChoice";
+import { getRegisteredOrderCashSummary } from "../utils/shippingSettlement";
 import { uploadOriginalMedia } from "../utils/media";
 import {
   isPlatformOrderSource,
@@ -607,6 +608,10 @@ function OrderFinanceDialog({
     proofPanelRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
     proofPanelRef.current?.focus({ preventScroll: true });
   };
+  const registeredCash = order && proofDetail?.orderId === order.id
+    ? getRegisteredOrderCashSummary({ payments: order.payments, paymentClaims: proofDetail.claims }) : null;
+  const manualReceiptLimit = registeredCash && proofDetail
+    ? Math.max(0, Math.round((proofDetail.summary.amountDue - registeredCash.netRecorded) * 100) / 100) : null;
   const [draft, setDraft] = useState<PaymentDraft>({
     id: "",
     type: "balance",
@@ -620,6 +625,8 @@ function OrderFinanceDialog({
     proof: [],
     notes: "",
   });
+  const receiptAmountExceedsLimit = draft.type !== "refund" && manualReceiptLimit !== null && draft.amount - manualReceiptLimit > 0.005;
+  const receiptLimitMessage = manualReceiptLimit === null ? "" : `本单最多还能登记 ${money(manualReceiptLimit)}。待核验凭证已计入登记金额，请勿重复补录；已有收款缺图时，请补传原收款的凭证。`;
 
   useEffect(() => {
     setPaymentFormOpen(false);
@@ -725,6 +732,7 @@ function OrderFinanceDialog({
       toast.error("请输入有效的资金金额");
       return;
     }
+    if (receiptAmountExceedsLimit) return toast.error(receiptLimitMessage);
     if (!draft.paymentMethodId || !draft.channel) return toast.error("请选择付款方式");
     if (!draft.account.trim()) return toast.error("请填写资金账户");
     if (draft.type !== "refund" && !draft.proof.some(isReceiptProofImageUrl)) return toast.error("登记收款必须上传至少一张付款图片凭证");
@@ -1020,7 +1028,11 @@ function OrderFinanceDialog({
 
                   {paymentFormOpen && (
                     <div className="mb-4 grid gap-3 rounded-md border bg-background p-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-                      <p className="text-xs leading-5 text-muted-foreground sm:col-span-2 lg:col-span-1 xl:col-span-2">仅补录尚未登记的收支；已有付款凭证的同一笔收款，请直接核验凭证。</p>
+                      <div className="space-y-1 text-xs leading-5 sm:col-span-2 lg:col-span-1 xl:col-span-2">
+                        <p className="font-medium">这里会新增一笔收支金额</p>
+                        <p className="text-muted-foreground">仅补录尚未登记的真实收支。已有付款凭证直接核验；已有收款缺图，请在原收款上补传。</p>
+                        {draft.type !== "refund" && manualReceiptLimit !== null && <p className="font-medium tabular-nums">已登记净收款 {money(registeredCash!.netRecorded)}（含待核验） · 还可登记 {money(manualReceiptLimit)}</p>}
+                      </div>
                       <div className="grid gap-1.5">
                         <Label>类型</Label>
                         <Select
@@ -1041,9 +1053,13 @@ function OrderFinanceDialog({
                           type="number" amount
                           min={0}
                           step={0.01}
+                          aria-label="手工补录金额"
+                          aria-invalid={receiptAmountExceedsLimit}
+                          aria-describedby={receiptAmountExceedsLimit ? "finance-receipt-limit" : undefined}
                           value={draft.amount || ""}
                           onChange={(event) => setDraft((current) => ({ ...current, amount: Number(event.target.value) }))}
                         />
+                        {receiptAmountExceedsLimit && <p id="finance-receipt-limit" role="alert" className="text-xs leading-5 text-destructive">{receiptLimitMessage}</p>}
                       </div>
                       <div className="grid gap-1.5">
                         <Label>时间</Label>
@@ -1114,7 +1130,7 @@ function OrderFinanceDialog({
                       </div>
                       <div className="flex justify-end gap-2 sm:col-span-2 lg:col-span-1 xl:col-span-2">
                         <Button variant="outline" size="sm" disabled={savingPayment || paymentProofUploading} onClick={resetPaymentForm}>取消</Button>
-                        <Button size="sm" onClick={savePayment} disabled={savingPayment || paymentProofUploading}>
+                        <Button size="sm" onClick={savePayment} disabled={savingPayment || paymentProofUploading || receiptAmountExceedsLimit}>
                           {savingPayment && <Loader2 className="size-4 animate-spin" />}
                           保存补录并待核验
                         </Button>

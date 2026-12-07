@@ -5386,15 +5386,9 @@ function financeMatchingOrderProfiles(state = {}) {
     .filter((order) => !isPlatformOrderSource(order?.source))
     .map((order) => {
       const receivable = order?.status === "cancelled" ? 0 : calcAmountDueForOrder(order, shipments);
-      const totals = financePaymentTotals(order);
-      const linkedClaimIds = new Set((order.payments ?? []).map(payment => String(payment.paymentProofClaimId || "")).filter(Boolean));
-      const linkedPaymentIds = new Set((order.payments ?? []).map(payment => String(payment.id || "")).filter(Boolean));
-      const reservedProofs = hasShippingSettlement(order) ? paymentClaims(order).filter(claim => claim.status === "pending" && !linkedClaimIds.has(String(claim.id)) &&
-        !linkedPaymentIds.has(String(claim.paymentId || "")) && !linkedPaymentIds.has(String(claim.matchingPaymentId || "")))
-        .reduce((sum, claim) => sum + Number(claim.amount || 0), 0) : 0;
-      const matchingOutstanding = roundFinance(
-        receivable - totals.received + totals.refunded - totals.pendingReceived + totals.pendingRefunded - reservedProofs
-      );
+      // Pending evidence already records a collection on legacy orders too.
+      // Explicit proof/payment links are de-duplicated by the shared cash rules.
+      const matchingOutstanding = roundFinance(receivable - registeredOrderCashSummary(order).netRecorded);
       return {
         id: String(order?.id ?? ""),
         orderNo: String(order?.orderNo ?? ""),
@@ -5474,10 +5468,8 @@ function linkStatementToStateOrder(state = {}, statement = {}, orderId = "", met
       return { order: nextOrder, payment, state: { ...state, orders: orders.map(order => order.id === nextOrder.id ? nextOrder : order) } };
     }
     if (proofReceipts.length) throw httpError(409, "订单已有同金额付款凭证核验收款，请联系财务核对原收款与银行流水，不能再次入账", "PAYMENT_PROOF_STATEMENT_OVERLAP");
-    if (proofPaymentIds.size) {
-      const remaining = calcAmountDueForOrder(currentOrder, state.shipments) - registeredOrderCashSummary(currentOrder).netRecorded;
-      if (Number(statement.amount) - remaining > 0.005) throw httpError(409, "该订单已有核验收款，本次关联会超过剩余应收，请先核对付款凭证和银行流水", "PAYMENT_PROOF_STATEMENT_OVERLAP");
-    }
+    const remaining = calcAmountDueForOrder(currentOrder, state.shipments) - registeredOrderCashSummary(currentOrder).netRecorded;
+    if (Number(statement.amount) - remaining > 0.005) throw httpError(409, "本次关联会超过剩余应收，已登记收款和待核验凭证均已计入；请核验或关联原收款，避免重复入账", "PAYMENT_PROOF_STATEMENT_OVERLAP");
   }
   if (statement.direction === "expense") {
     const refund = (Array.isArray(currentOrder.payments) ? currentOrder.payments : []).find((payment) =>
@@ -13984,10 +13976,10 @@ async function handleApi(req, res, url) {
           const allocation = validateShippingReceipt(currentOrder, state.shipments, payment.amount, payment.type === "shipping_fee" ? "shipping_fee" : "order");
           if (allocation) payment.shippingAmount = allocation.shippingAmount;
         }
-        if (payment.type !== "refund" && paymentClaims(currentOrder).some(claim => claim.status === "approved")) {
+        if (payment.type !== "refund") {
           const committed = registeredOrderCashSummary(currentOrder).netRecorded;
           if (committed + payment.amount - calcAmountDueForOrder(currentOrder, state.shipments) > 0.005) {
-            throw httpError(409, "订单已有付款凭证核验收款，再次新增会超过应收，请关联原收款核对，避免重复登记", "PAYMENT_PROOF_PAYMENT_OVERLAP");
+            throw httpError(409, "本次收款与已有收款、付款凭证（含待核验）合计超过订单应收；请核对原记录，补图请使用补传付款凭证，避免重复登记", "PAYMENT_PROOF_PAYMENT_OVERLAP");
           }
         }
         nextPayments = [...currentPayments, payment];
