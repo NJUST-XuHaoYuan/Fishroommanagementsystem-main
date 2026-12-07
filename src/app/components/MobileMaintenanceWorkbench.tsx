@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { useStore, uid, normalizeWaterQualityParameters, waterQualityParameterIdsForGroup, type BioRecord, type DailyLog, type StockItem, type WaterQualityRecord, type WaterQualityMeasurement, type StockLossRecord } from "../store";
 import { isMobileSharedWaterLog, mobileWaterHistoryLocation, mobileMaintenanceHistoryTime, mobileWaterTimestamp, mobileWaterDisplayValue, mobileWaterMeasurement, orderMobileWaterParameters, parseMobileWaterValue, toggleMobileWaterValueSign } from "../utils/mobileWaterQuality";
 import { createMaintenanceClientMutationId } from "../utils/maintenanceMutation";
-import { mobileFishFeeding, mobileFishFeedingType, mobileFishFeedingChange, mobileFishStatusChange, mobileFishStatusSummary, mobileRecordContentError } from "../utils/mobileFishStatus";
+import { mobileFishFeeding, mobileFishFeedingType, mobileFishFeedingChange, mobileFishDiseaseNote, mobileFishHealthChange, mobileFishStatusSummary, mobileRecordContentError } from "../utils/mobileFishStatus";
 import { freezeMobileLossItems, mobileLossRequest, mobileLossValidation, type MobileLossItem, type MobileLossRequest } from "../utils/mobileLoss";
 import { canRegisterMaintenanceLoss, usePermission } from "../utils/permissions";
 import { matchesSite, siteName } from "../utils/sites";
@@ -25,9 +25,10 @@ import { maintenanceRecordAction, maintenanceOperationLabel, pendingMaintenanceC
 import { isInheritedMaintenanceHistory, maintenanceHistoryScopeLabel } from "../utils/maintenanceGroupHistory";
 import "./mobile-maintenance.css";
 
-type Step = "tasks" | "taskResult" | "taskUnlink" | "lossList" | "lossPhoto" | "lossConfirm" | "lossResult" | "lossHistory" | "lossDetail" | "lossReason" | "groupAction" | "sub" | "action" | "tankType" | "waterParameter" | "waterForm" | "fishList" | "fishAction" | "feeding" | "form" | "confirm" | "history" | "detail" | "discard";
+type Step = "tasks" | "taskResult" | "taskUnlink" | "lossList" | "lossPhoto" | "lossConfirm" | "lossResult" | "lossHistory" | "lossDetail" | "lossReason" | "groupAction" | "sub" | "action" | "tankType" | "waterParameter" | "waterForm" | "fishList" | "fishAction" | "feeding" | "health" | "form" | "confirm" | "history" | "detail" | "discard";
 type Draft = { id: string; scope: "group" | "fish"; kind: string; fishId: string; date: string; text: string; medicine: string; initialDate: string; waterParameterId: string; waterValue: string; waterMethod: string; photos: string[]; videos: string[] };
 type History = { id: string; kind: "tank" | "fish" | "water" | "status"; operator: string; operatorName?: string; waterValues?: WaterQualityMeasurement[]; sourceLocation?: string; inherited?: boolean; date: string; title: string; text: string; location: string; fishLabel: string; photos: string[]; videos: string[] };
+type HealthDraft = { fish: StockItem; healthStatus: "healthy" | "sick"; diseaseNote: string; initialHealth: "healthy" | "sick"; initialNote: string };
 type FeedingDraft = { fish: StockItem; feeding: boolean; feedingType: string; initialFeeding: boolean; initialType: string };
 type LossDraft = { id: string; selectedIds: string[]; items: MobileLossItem[]; date: string; reason: string; photos: string[]; orderNos: string[] };
 type LossHistoryItem = StockLossRecord & { productName?: string; fishCode?: string; reasonUpdatedBy?: string; reasonUpdatedAt?: string };
@@ -71,6 +72,7 @@ export function MobileMaintenanceWorkbench() {
   const [historyPage, setHistoryPage] = useState({ key: "", offset: 0 });
   const [historyNextOffset, setHistoryNextOffset] = useState(0);
   const [historyTotal, setHistoryTotal] = useState(0);
+  const [healthDraft, setHealthDraft] = useState<HealthDraft | null>(null);
   const [feedingDraft, setFeedingDraft] = useState<FeedingDraft | null>(null);
   const [statusSaving, setStatusSaving] = useState<"health" | "feeding" | null>(null);
   const [detail, setDetail] = useState<History | null>(null);
@@ -103,14 +105,15 @@ export function MobileMaintenanceWorkbench() {
   const lossEditing = ["lossList", "lossPhoto", "lossConfirm"].includes(step || "");
   const reasonDirty = step === "lossReason" && reasonText !== (lossDetail?.reason || "");
   const feedingDirty = step === "feeding" && feedingDraft !== null && (feedingDraft.feeding !== feedingDraft.initialFeeding || feedingDraft.feedingType !== feedingDraft.initialType);
-  const dirty = feedingDirty || (lossEditing && Boolean(lossDraft.selectedIds.length || lossDraft.photos.length || lossDraft.reason)) || reasonDirty || (!taskCompletion && Boolean(draft.text.trim() || draft.medicine.trim() || draft.photos.length || draft.videos.length || draft.waterValue.length || draft.waterMethod || draft.date !== draft.initialDate));
+  const healthDirty = step === "health" && healthDraft !== null && (healthDraft.healthStatus !== healthDraft.initialHealth || healthDraft.diseaseNote !== healthDraft.initialNote);
+  const dirty = healthDirty || feedingDirty || (lossEditing && Boolean(lossDraft.selectedIds.length || lossDraft.photos.length || lossDraft.reason)) || reasonDirty || (!taskCompletion && Boolean(draft.text.trim() || draft.medicine.trim() || draft.photos.length || draft.videos.length || draft.waterValue.length || draft.waterMethod || draft.date !== draft.initialDate));
   const blocked = saving || uploading || plans.saving || statusSaving !== null;
   const displayName = state.personnel.find(person => person.username === state.user?.username)?.name || state.user?.username || "本人";
   const operatorLabel = (username: string) => state.personnel.find(person => person.username === username)?.name || username || "未记录";
   const draftText = [draft.kind === "拍照／视频" ? "" : `【${draft.kind}】`, draft.medicine.trim() ? `实际用药及用量：${draft.medicine.trim()}` : "", draft.text.trim()].filter(Boolean).join("\n");
 
   useEffect(() => {
-    alive.current = true; setActiveTask(null); setTaskCompletion(null); setPendingLink(null); try { const saved = JSON.parse(sessionStorage.getItem(taskStorageKey) || "null"); if (saved?.taskId && saved.completion?.recordId && ["dailyLog", "waterQualityRecord", "bioRecord"].includes(saved.completion.kind)) setPendingLink(saved); } catch {} setGroupId(""); setSubId(""); setStep(null); setDraft(freshDraft()); setLossDraft(freshLossDraft()); lossAttempt.current = null; setLossRows([]); setLossDetail(null); setReasonText(""); setHistory([]); setHistoryPage({ key: "", offset: 0 }); setStatusSaving(null); setFeedingDraft(null); setError(""); setSaving(false); setUploading(false); busyRef.current = false;
+    alive.current = true; setActiveTask(null); setTaskCompletion(null); setPendingLink(null); try { const saved = JSON.parse(sessionStorage.getItem(taskStorageKey) || "null"); if (saved?.taskId && saved.completion?.recordId && ["dailyLog", "waterQualityRecord", "bioRecord"].includes(saved.completion.kind)) setPendingLink(saved); } catch {} setGroupId(""); setSubId(""); setStep(null); setDraft(freshDraft()); setLossDraft(freshLossDraft()); lossAttempt.current = null; setLossRows([]); setLossDetail(null); setReasonText(""); setHistory([]); setHistoryPage({ key: "", offset: 0 }); setStatusSaving(null); setFeedingDraft(null); setHealthDraft(null); setError(""); setSaving(false); setUploading(false); busyRef.current = false;
     return () => { alive.current = false; };
   }, [context]);
   useEffect(() => { bodyRef.current?.scrollTo({ top: 0 }); }, [step]);
@@ -122,7 +125,7 @@ export function MobileMaintenanceWorkbench() {
   }, [dirty, uploading, saving]);
 
   const move = (next: Step | null) => { setError(""); setStep(next); };
-  const resetDrafts = () => { setFeedingDraft(null); setActiveTask(null); setTaskCompletion(null); setDraft(freshDraft()); setLossDraft(freshLossDraft()); lossAttempt.current = null; setReasonText(""); };
+  const resetDrafts = () => { setFeedingDraft(null); setHealthDraft(null); setActiveTask(null); setTaskCompletion(null); setDraft(freshDraft()); setLossDraft(freshLossDraft()); lossAttempt.current = null; setReasonText(""); };
   const openLossHistory = (missing = false) => { resetDrafts(); setLossDetail(null); setLossHistoryMissing(missing); move("lossHistory"); };
   const startLoss = () => { resetDrafts(); setFishSearch(""); move("lossList"); };
   const leave = (next: Step | null) => {
@@ -135,10 +138,16 @@ export function MobileMaintenanceWorkbench() {
     if (feedingDirty) { setReturnStep("feeding"); setDiscardTo("fishAction"); move("discard"); }
     else { setFeedingDraft(null); move("fishAction"); }
   };
+  const leaveHealth = () => {
+    if (blocked || busyRef.current) return;
+    if (healthDirty) { setReturnStep("health"); setDiscardTo("fishAction"); move("discard"); }
+    else { setHealthDraft(null); move("fishAction"); }
+  };
   const close = () => {
     if (blocked) return;
     if (step === "discard") { move(returnStep); return; }
     if (step === "feeding") { leaveFeeding(); return; }
+    if (step === "health") { leaveHealth(); return; }
     if (activeTask) { if (taskCompletion) { setActiveTask(null); setTaskCompletion(null); move("tasks"); return; } leave("tasks"); return; }
     if (step === "lossReason") { leave("lossDetail"); return; }
     if (lossEditing) { leave("action"); return; }
@@ -153,6 +162,7 @@ export function MobileMaintenanceWorkbench() {
     if (step === "taskUnlink") { move("tasks"); return; }
     if (step === "discard") { move(returnStep); return; }
     if (step === "feeding") { leaveFeeding(); return; }
+    if (step === "health") { leaveHealth(); return; }
     if (step === "lossReason") { leave("lossDetail"); return; }
     if (step === "lossDetail") { move("lossHistory"); return; }
     if (step === "lossHistory") { move(null); return; }
@@ -239,10 +249,10 @@ export function MobileMaintenanceWorkbench() {
               text: record.notes || "", location: `${siteName(state, record.siteId || activeSiteId)} · ${isInheritedMaintenanceHistory(record) ? maintenanceHistoryScopeLabel(record, groups, historyAll ? "all" : groupId) : waterLocation.location}`, inherited: isInheritedMaintenanceHistory(record), sourceLocation: isInheritedMaintenanceHistory(record) ? "原房间记录，当时未区分具体缸" : waterLocation.sourceLocation,
               fishLabel: "", waterValues: record.values, photos: record.photos || [], videos: record.videos || [] };
           });
-          const statusRows: History[] = (Array.isArray(payload.statusRecords) ? payload.statusRecords : []).map((record: { id: string; stockItemId: string; previousStatus: string; status: string; previousFeeding?: boolean | null; feeding?: boolean | null; previousFeedingType?: string; feedingType?: string; changedAt: string; operator?: string; operatorName?: string; tankLocation?: string }) => {
+          const statusRows: History[] = (Array.isArray(payload.statusRecords) ? payload.statusRecords : []).map((record: { id: string; stockItemId: string; previousStatus: string; status: string; previousFeeding?: boolean | null; feeding?: boolean | null; previousFeedingType?: string; feedingType?: string; previousDiseaseNote?: string; diseaseNote?: string; changedAt: string; operator?: string; operatorName?: string; tankLocation?: string }) => {
             const item = state.stock.find(value => value.id === record.stockItemId);
             return { id: `status:${record.id}`, kind: "status", operator: record.operator || "", operatorName: record.operatorName, date: mobileMaintenanceHistoryTime(record.changedAt), title: "状态变更",
-              text: `${mobileFishStatusSummary(record.previousStatus, record.previousFeeding, record.previousFeedingType)} → ${mobileFishStatusSummary(record.status, record.feeding, record.feedingType)}`,
+              text: `${mobileFishStatusSummary(record.previousStatus, record.previousFeeding, record.previousFeedingType, record.previousDiseaseNote)} → ${mobileFishStatusSummary(record.status, record.feeding, record.feedingType, record.diseaseNote)}`,
               location: record.tankLocation || "变更时缸位未记录", fishLabel: item ? fishLabel(item) : `鱼只 ${record.stockItemId}`, photos: [], videos: [] };
           });
           const pageRows = [...logRows, ...fishRows, ...waterRows, ...statusRows];
@@ -402,17 +412,26 @@ export function MobileMaintenanceWorkbench() {
     } finally { if (alive.current && contextRef.current === captured) { busyRef.current = false; setSaving(false); } }
   };
 
-  const changeFishStatus = async (dimension: "health" | "feeding") => {
-    if (blocked || busyRef.current || !permission.canUpdate || !selectedFish) return;
+  const openHealth = () => {
+    if (blocked || !permission.canUpdate || !selectedFish) return;
+    const healthStatus = selectedFish.status === "sick" ? "sick" : "healthy";
+    const diseaseNote = mobileFishDiseaseNote(selectedFish);
+    setHealthDraft({ fish: { ...selectedFish }, healthStatus, diseaseNote, initialHealth: healthStatus, initialNote: diseaseNote });
+    move("health");
+  };
+  const saveHealth = async () => {
+    if (blocked || busyRef.current || !permission.canUpdate || !healthDraft || !selectedFish) return;
+    if (healthDraft.fish.id !== selectedFish.id || healthDraft.fish.subTankId !== selectedFish.subTankId) { setError("鱼只位置已变化，请返回重新选择。"); return; }
+    if (healthDraft.diseaseNote.trim().length > 300) { setError("疾病备注最多填写 300 个字符。"); return; }
     const session = captureNewCustomerSession(), captured = context;
     if (!session) { setError("登录已过期，请重新登录。"); return; }
-    busyRef.current = true; setStatusSaving(dimension); setError("");
+    busyRef.current = true; setStatusSaving("health"); setError("");
     try {
-      const result = await saveBioRecordChange(mobileFishStatusChange(selectedFish, dimension));
+      const result = await saveBioRecordChange(mobileFishHealthChange(healthDraft.fish, healthDraft.healthStatus, healthDraft.diseaseNote));
       if (!alive.current || contextRef.current !== captured || !isNewCustomerSessionCurrent(session)) return;
-      if (!result.ok) throw new Error(result.error || "状态保存失败，请重试。");
-      refreshHistory(); toast.success("状态已更新，操作人和时间已记录。");
-    } catch (cause) { if (alive.current && contextRef.current === captured && isNewCustomerSessionCurrent(session)) setError(cause instanceof Error ? cause.message : "状态保存失败，请重试。"); }
+      if (!result.ok) throw new Error(result.error || "健康标注保存失败，请重试。");
+      setHealthDraft(null); refreshHistory(); move("fishAction"); toast.success("健康标注已保存，操作人和时间已记录。");
+    } catch (cause) { if (alive.current && contextRef.current === captured && isNewCustomerSessionCurrent(session)) setError(cause instanceof Error ? cause.message : "健康标注保存失败，请重试。"); }
     finally { if (alive.current && contextRef.current === captured) { busyRef.current = false; setStatusSaving(null); } }
   };
   const openFeeding = () => {
@@ -440,9 +459,9 @@ export function MobileMaintenanceWorkbench() {
   const currentStrip = <div className="mm-location-strip"><MapPin aria-hidden="true" /><span>{siteName(state, activeSiteId)} · {step === "sub" ? group?.name : draftLocation || group?.name}</span></div>;
   const selectedFeeding = selectedFish ? mobileFishFeeding(selectedFish) : null;
   const identity = selectedFish ? <div className="mm-fish-identity"><div className="mm-fish-heading"><div><span>当前鱼只</span><strong>{product(selectedFish)?.name || "未命名商品"}</strong></div><div className="mm-fish-status" aria-label="鱼只状态">
-    <button type="button" className={selectedFish.status === "sick" ? "is-sick" : "is-healthy"} aria-label={`健康状态：${selectedFish.status === "sick" ? "疾病，点击改为健康" : "健康，点击改为疾病"}`} disabled={step !== "fishAction" || blocked || !permission.canUpdate} onClick={() => void changeFishStatus("health")}><span>健康状态</span><strong>{statusSaving === "health" ? "保存中…" : selectedFish.status === "sick" ? "疾病" : "健康"}</strong></button>
+    <button type="button" className={selectedFish.status === "sick" ? "is-sick" : "is-healthy"} aria-label={`健康状态：${selectedFish.status === "sick" ? "疾病" : "健康"}，点击修改健康标注`} disabled={step !== "fishAction" || blocked || !permission.canUpdate} onClick={openHealth}><span>健康状态</span><strong>{statusSaving === "health" ? "保存中…" : selectedFish.status === "sick" ? "疾病" : "健康"}</strong></button>
     <button type="button" className={selectedFeeding ? "is-feeding" : ""} aria-label={`开口状态：${selectedFeeding === null ? "未记录" : selectedFeeding ? "开口" : "不开口"}，点击修改开口标注`} disabled={step !== "fishAction" || blocked || !permission.canUpdate} onClick={openFeeding}><span>开口状态</span><strong>{statusSaving === "feeding" ? "保存中…" : selectedFeeding === null ? "未记录" : selectedFeeding ? "开口" : "不开口"}</strong></button>
-  </div></div><p>{selectedFish.code ? `编号 ${selectedFish.code}` : `库存编号 ${selectedFish.id}`} · {product(selectedFish)?.size || "规格未填"}</p>{selectedFeeding && step !== "feeding" && mobileFishFeedingType(selectedFish) && <p className="mm-feeding-type">开口类型：{mobileFishFeedingType(selectedFish)}</p>}{step === "fishAction" && permission.canUpdate && <small className="mm-status-help">健康状态点击切换；开口标注可修改状态和类型</small>}</div> : <p role="alert" className="mm-error">这条鱼已离开当前子缸，请返回重新选择。</p>;
+  </div></div><p>{selectedFish.code ? `编号 ${selectedFish.code}` : `库存编号 ${selectedFish.id}`} · {product(selectedFish)?.size || "规格未填"}</p>{selectedFeeding && step !== "feeding" && mobileFishFeedingType(selectedFish) && <p className="mm-feeding-type">开口类型：{mobileFishFeedingType(selectedFish)}</p>}{step !== "health" && mobileFishDiseaseNote(selectedFish) && <p className="mm-disease-note">疾病备注：{mobileFishDiseaseNote(selectedFish)}</p>}{step === "fishAction" && permission.canUpdate && <small className="mm-status-help">点击状态按钮，可修改状态和补充标注</small>}</div> : <p role="alert" className="mm-error">这条鱼已离开当前子缸，请返回重新选择。</p>;
   const attachmentPreview = (photos: string[], videos: string[]) => <div className="mm-attachments">{photos.map((src, index) => <MediaPreviewTrigger key={`p:${index}`} src={src} title={`照片 ${index + 1}`} ariaLabel={`预览照片 ${index + 1}`} allowDownload={false}><ImageWithFallback src={src} alt={`照片 ${index + 1}`} className="size-24 object-cover" /></MediaPreviewTrigger>)}{videos.map((src, index) => <MediaPreviewTrigger key={`v:${index}`} src={src} mediaType="video" title={`视频 ${index + 1}`} ariaLabel={`预览视频 ${index + 1}`} allowDownload={false} className="mm-video-preview"><Camera /><span>视频 {index + 1}</span></MediaPreviewTrigger>)}</div>;
   const historyPagination = <>{historyTruncated && <Button variant="outline" className="mm-history-more" disabled={historyLoading} onClick={loadMoreHistory}>{historyLoading ? "正在加载…" : `加载更早记录${historyTotal ? ` · 共 ${historyTotal} 条` : ""}`}</Button>}</>;
   const historyRows = <>{historyLoading && !history.length ? <p role="status" className="mm-empty">正在读取历史记录…</p> : <>{history.length > 0 && <div className="mm-history-list">{history.map(record => <button key={record.id} className="mm-history-row" onClick={() => { setDetail(record); setReturnStep(step || "action"); move("detail"); }}><span className="mm-history-icon">{record.kind === "status" ? <RefreshCw /> : record.kind === "fish" ? <Fish /> : record.kind === "water" ? <FlaskConical /> : <ClipboardList />}</span><span><strong>{record.title}</strong>{record.waterValues && <small>{record.waterValues.map(value => `${mobileWaterDisplayValue(value.value, value.precision)} ${value.unit}${value.testMethod ? ` · ${value.testMethod}` : ""}`).join("；")}</small>}{record.text && <span className="mm-history-text">{record.text}</span>}<small>{record.kind === "fish" || record.kind === "status" ? record.fishLabel : record.location}</small>{record.sourceLocation && <small>{record.inherited ? "来源：" : "原登记位置："}{record.sourceLocation}</small>}<small>{formatBioRecordTime(record.date)} · {record.operatorName || operatorLabel(record.operator)}</small>{(record.photos.length > 0 || record.videos.length > 0) && <small>{[record.photos.length ? `${record.photos.length} 张照片` : "", record.videos.length ? `${record.videos.length} 个视频` : ""].filter(Boolean).join(" · ")}</small>}</span><ChevronRight /></button>)}</div>}{historyError ? <div role="alert" className="mm-empty"><p>{historyError}</p><Button variant="outline" onClick={() => setHistoryVersion(value => value + 1)}>重新加载</Button></div> : !history.length && <p className="mm-empty">还没有历史记录，保存后会显示在这里。</p>}{historyPagination}</>}</>;
@@ -519,6 +538,16 @@ export function MobileMaintenanceWorkbench() {
     title = "选择这个缸里的鱼"; content = <>{currentStrip}<h2>要记录哪条鱼？</h2><p className="mm-lead">这里只显示 {sub?.name} 当前在缸的鱼。</p><label className="mm-search"><Search /><Input aria-label="搜索当前子缸的鱼" value={fishSearch} onChange={event => setFishSearch(event.target.value)} placeholder="输入编号或商品名" /></label><div className="mm-fish-list">{visibleFish.map(item => <button key={item.id} onClick={() => { setDraft(freshDraft("fish", item.id)); move("fishAction"); }}><span className="mm-fish-icon">{product(item)?.imageUrl ? <ImageWithFallback src={product(item)!.imageUrl} alt="" className="size-12 object-cover" /> : <Fish />}</span><span><strong>{product(item)?.name || "未命名商品"}</strong><small>{item.code ? `编号 ${item.code}` : `库存 ${item.id}`} · {product(item)?.size || "规格未填"}</small></span><ChevronRight /></button>)}</div>{!tankFish.length ? <p className="mm-empty">这个子缸当前没有在缸鱼，仍然可以返回记录缸维护。</p> : !visibleFish.length && <p className="mm-empty">当前子缸没有匹配的鱼，请换一个编号或商品名。</p>}</>;
   } else if (step === "fishAction") {
     title = "单鱼记录"; content = <>{currentStrip}{identity}<h2>给这条鱼记录什么？</h2><div className="mm-actions">{[{ kind: "拍照／视频", Icon: Camera, note: "记录这条鱼的画面" }, { kind: "观察", Icon: Eye, note: "填写观察情况，无需拍照" }, { kind: "治疗", Icon: ClipboardList, note: "填写治疗与用药，无需拍照" }, { kind: "其他", Icon: MoreHorizontal, note: "记录这条鱼的其他情况" }].map(({ kind, Icon, note }) => <button className="mm-action" key={kind} disabled={!selectedFish || blocked || !permission.canCreate} onClick={() => { setDraft(value => ({ ...value, kind })); move("form"); }}><Icon /><span><strong>{kind}</strong><small>{note}</small></span><ChevronRight /></button>)}</div><div className="mm-section-title"><h3>这条鱼的历史记录</h3><button aria-label="刷新这条鱼的历史记录" disabled={historyLoading || blocked} onClick={refreshHistory}><RefreshCw /></button></div><p className="mm-history-caption">所有记录人 · 按时间倒序</p>{historyRows}</>;
+  } else if (step === "health" && healthDraft) {
+    title = "健康标注";
+    content = <>{currentStrip}{identity}<h2>这条鱼的健康状态？</h2>
+      <div className="mm-feeding-options" role="group" aria-label="健康状态选择">
+        <button type="button" aria-pressed={healthDraft.healthStatus === "healthy"} disabled={blocked || !selectedFish} onClick={() => { setHealthDraft(value => value && { ...value, healthStatus: "healthy" }); setError(""); }}><CheckCircle2 aria-hidden="true" />健康</button>
+        <button type="button" aria-pressed={healthDraft.healthStatus === "sick"} disabled={blocked || !selectedFish} onClick={() => { setHealthDraft(value => value && { ...value, healthStatus: "sick" }); setError(""); }}>疾病</button>
+      </div>
+      {healthDraft.healthStatus === "sick" ? <label className="mm-field"><span>疾病备注 <small>选填</small></span><Textarea aria-label="疾病备注" maxLength={300} rows={3} value={healthDraft.diseaseNote} disabled={blocked || !selectedFish} onChange={event => { const diseaseNote = event.target.value; setHealthDraft(value => value && { ...value, diseaseNote }); setError(""); }} placeholder="例如：体表白点、擦缸、鳍部破损" /><small className="mm-feeding-hint">可记录症状或补充说明，不填也能标记疾病。</small></label> : healthDraft.initialHealth === "sick" && <p className="mm-note">保存后清空当前疾病备注，之前的记录仍保留。</p>}
+    </>;
+    footer = <Button className="mm-next" disabled={blocked || !selectedFish} onClick={() => void saveHealth()}>{statusSaving === "health" ? "正在保存…" : "保存健康标注"}</Button>;
   } else if (step === "feeding" && feedingDraft) {
     title = "开口标注";
     content = <>{currentStrip}{identity}<h2>这条鱼是否开口？</h2>
@@ -541,7 +570,7 @@ export function MobileMaintenanceWorkbench() {
   } else if (step === "detail" && detail) {
     title = "记录详情"; content = <><h2>{detail.title}</h2><p className="mm-lead">{detail.fishLabel || detail.location}</p><dl className="mm-summary"><div><dt>记录时间</dt><dd>{formatBioRecordTime(detail.date)}</dd></div><div><dt>记录人</dt><dd>{detail.operatorName || operatorLabel(detail.operator)}</dd></div><div><dt>{detail.kind === "water" ? "作用范围" : "缸位"}</dt><dd>{detail.location}</dd></div>{detail.sourceLocation && <div><dt>{detail.inherited ? "记录来源" : "原登记位置"}</dt><dd>{detail.sourceLocation}{!detail.inherited && "（仅保留历史录入位置）"}</dd></div>}{detail.waterValues?.map((value, index) => <div key={`${value.parameterId}:${index}`}><dt>{value.parameterName}</dt><dd><strong className="mm-water-result">{mobileWaterDisplayValue(value.value, value.precision)} <span>{value.unit}</span></strong><small className="mm-water-method-note">测试方法：{value.testMethod || "未填写"}</small></dd></div>)}{(!detail.waterValues || detail.text) && <div><dt>{detail.waterValues ? "备注" : "内容"}</dt><dd>{detail.text || "照片／视频记录"}</dd></div>}</dl>{attachmentPreview(detail.photos, detail.videos)}</>;
   } else if (step === "discard") {
-    title = "退出这次记录"; content = <div className="mm-discard"><ClipboardList /><h2>记录还没有保存</h2><p>继续填写，或放弃这次内容。已保存的记录不会受影响。</p></div>; footer = <div className="mm-actions"><Button className="mm-next" onClick={() => move(returnStep)}>继续填写</Button><Button variant="ghost" className="min-h-12 text-destructive" onClick={() => { if (returnStep === "feeding") setFeedingDraft(null); else resetDrafts(); move(discardTo); }}>放弃这次记录</Button></div>;
+    title = "退出这次记录"; content = <div className="mm-discard"><ClipboardList /><h2>记录还没有保存</h2><p>继续填写，或放弃这次内容。已保存的记录不会受影响。</p></div>; footer = <div className="mm-actions"><Button className="mm-next" onClick={() => move(returnStep)}>继续填写</Button><Button variant="ghost" className="min-h-12 text-destructive" onClick={() => { if (returnStep === "feeding") setFeedingDraft(null); else if (returnStep === "health") setHealthDraft(null); else resetDrafts(); move(discardTo); }}>放弃这次记录</Button></div>;
   }
 
   if (!canRead) return <p className="mm-empty">当前账号没有维护操作权限，请联系管理员。</p>;

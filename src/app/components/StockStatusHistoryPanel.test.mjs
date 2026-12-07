@@ -49,3 +49,11 @@ test("initial state and unknown values do not fabricate state changes", () => {
   assert.match(html, /初始状态/); assert.match(html, /疾病/); assert.match(html, /时间未记录/); assert.match(html, /操作人：未记录/);
   assert.equal(statusHistoryTime(""), "时间未记录");
 });
+
+test("disease note edits and recovery keep both notes in the audit history", () => {
+  const html = renderToStaticMarkup(createElement(StockStatusHistoryList, { records: [
+    { id: "disease-edit", stockItemId: "s1", previousStatus: "sick", status: "sick", previousFeeding: true, feeding: true, previousDiseaseNote: "体表白点", diseaseNote: "鳍部破损", changedAt: "2026-12-07T01:02:03.000Z", operator: "staff-a" },
+    { id: "recovered", stockItemId: "s1", previousStatus: "sick", status: "feeding", previousFeeding: true, feeding: true, previousDiseaseNote: "鳍部破损", diseaseNote: "", changedAt: "2026-12-07T01:03:03.000Z", operator: "staff-b" },
+  ] }));
+  for (const text of ["疾病（体表白点）", "疾病（鳍部破损）", "健康 · 开口", "staff-a", "staff-b"]) assert.ok(html.includes(text));
+});

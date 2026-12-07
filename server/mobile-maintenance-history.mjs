@@ -157,6 +157,8 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
         feeding: Object.prototype.hasOwnProperty.call(entry,"feeding") ? entry.feeding : stockFeeding(entry),
         previousFeedingType: typeof entry.previousFeedingType === "string" ? entry.previousFeedingType : "",
         feedingType: typeof entry.feedingType === "string" ? entry.feedingType : "",
+        previousDiseaseNote: typeof entry.previousDiseaseNote === "string" ? entry.previousDiseaseNote : "",
+        diseaseNote: typeof entry.diseaseNote === "string" ? entry.diseaseNote : "",
         changedAt: entry.changedAt, operator: entry.operator, operatorName: entry.operatorName,
         source: entry.source, siteId: entry.siteId,
       }));

@@ -198,6 +198,7 @@ test("orders-only access is limited to explicit release history and never bypass
       { id: "health-private", stockItemId: "release-follower", previousStatus: "sick", status: "healthy", changedAt: "2026-11-01T00:00:00.000Z",
         source: "bio_details", operator: "keeper", operatorName: "健康记录操作人" },
       { id: "release-visible", eventType: "order_release", stockItemId: "release-follower", previousSold: true, sold: false,
+        previousDiseaseNote: "疾病旧备注不应外泄", diseaseNote: "疾病现备注不应外泄",
         previousStatus: "healthy", status: "healthy", orderId: "previous-order", orderNo: "OLD-ORDER", changedAt: "2026-11-02T00:00:00.000Z",
         source: "order_return_item", operator: "operator", operatorName: "取消操作人", operatorId: "sensitive-id", customerName: "客户不应外泄" },
       { id: "other-site-release", eventType: "order_release", stockItemId: "PRIVATE_JY_FOLLOWER", previousSold: true, sold: false,
@@ -209,11 +210,13 @@ test("orders-only access is limited to explicit release history and never bypass
   const allowed = await query("&eventType=order_release"); ok(allowed);
   assert.equal(allowed.body.records[0].feeding, undefined);
   assert.equal(allowed.body.records[0].previousFeeding, undefined);
+  assert.equal(allowed.body.records[0].previousDiseaseNote, undefined);
+  assert.equal(allowed.body.records[0].diseaseNote, undefined);
   assert.equal(allowed.body.total, 1); assert.equal(allowed.body.records.length, 1);
   assert.equal(allowed.body.records[0].id, "release-visible"); assert.equal(allowed.body.records[0].orderNo, "OLD-ORDER");
   assert.equal(Object.hasOwn(allowed.body.records[0], "previousStatus"), false);
   assert.equal(Object.hasOwn(allowed.body.records[0], "status"), false);
-  assert.doesNotMatch(JSON.stringify(allowed.body), /health-private|健康记录操作人|sensitive-id|客户不应外泄|OTHER-SITE-SECRET/);
+  assert.doesNotMatch(JSON.stringify(allowed.body), /health-private|健康记录操作人|sensitive-id|客户不应外泄|疾病旧备注不应外泄|疾病现备注不应外泄|OTHER-SITE-SECRET/);
   for (const suffix of ["", "&eventType=", "&eventType=&eventType=order_release"]) {
     assert.equal((await query(suffix)).response.status, 403);
   }

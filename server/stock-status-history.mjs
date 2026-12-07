@@ -1,4 +1,4 @@
-import { stockFeeding, stockFeedingType } from "./stock-condition.mjs";
+import { stockFeeding, stockFeedingType, stockDiseaseNote } from "./stock-condition.mjs";
 import { randomUUID } from "node:crypto";
 
 const STATUSES = new Set(["healthy", "feeding", "sick"]);
@@ -25,7 +25,7 @@ export function stockStatusChanges({ before = [], after = [], account, source,
     if (!stockItemId || seen.has(stockItemId)) throw new Error("库存鱼 ID 不唯一，不能记录状态变更");
     seen.add(stockItemId);
     const oldItem = previous.get(stockItemId);
-    if (!STATUSES.has(item?.status) || oldItem?.status === item.status && stockFeeding(oldItem) === stockFeeding(item) && stockFeedingType(oldItem) === stockFeedingType(item)) return [];
+    if (!STATUSES.has(item?.status) || oldItem?.status === item.status && stockFeeding(oldItem) === stockFeeding(item) && stockFeedingType(oldItem) === stockFeedingType(item) && stockDiseaseNote(oldItem) === stockDiseaseNote(item)) return [];
     return [{
       id: `status_${randomUUID()}`,
       stockItemId,
@@ -35,6 +35,8 @@ export function stockStatusChanges({ before = [], after = [], account, source,
       feeding: stockFeeding(item),
       previousFeedingType: oldItem ? stockFeedingType(oldItem) : "",
       feedingType: stockFeedingType(item),
+      previousDiseaseNote: oldItem ? stockDiseaseNote(oldItem) : "",
+      diseaseNote: stockDiseaseNote(item),
       changedAt,
       operator,
       operatorName: idOf(account?.name) || operator,
@@ -124,6 +126,8 @@ export function stockStatusHistoryForResponse(records) {
     feeding: Object.prototype.hasOwnProperty.call(record,"feeding") ? record.feeding : stockFeeding(record), changedAt: idOf(record.changedAt),
     previousFeedingType: typeof record.previousFeedingType === "string" ? record.previousFeedingType : "",
     feedingType: typeof record.feedingType === "string" ? record.feedingType : "",
+    previousDiseaseNote: typeof record.previousDiseaseNote === "string" ? record.previousDiseaseNote : "",
+    diseaseNote: typeof record.diseaseNote === "string" ? record.diseaseNote : "",
     operator: idOf(record.operator), operatorName: idOf(record.operatorName) || idOf(record.operator),
     source: idOf(record.source), siteId: idOf(record.siteId),
     ...(record.eventType === "order_release" ? {

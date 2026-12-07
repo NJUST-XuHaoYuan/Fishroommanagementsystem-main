@@ -1,4 +1,4 @@
-import { stockFeeding, stockFeedingType, normalizeStockFeedingType } from "./stock-condition.mjs";
+import { stockFeeding, stockFeedingType, stockDiseaseNote, normalizeStockFeedingType, normalizeStockDiseaseNote } from "./stock-condition.mjs";
 import { createHash } from "node:crypto";
 import { normalizeLocalDateTime } from "./local-datetime-utils.mjs";
 
@@ -88,7 +88,7 @@ function normalizeRecordDate(value) {
   return date;
 }
 
-function expectedStockSnapshot(item, { includeTankTransferId = false, includeFeedingType = false } = {}) {
+function expectedStockSnapshot(item, { includeTankTransferId = false, includeFeedingType = false, includeDiseaseNote = false } = {}) {
   const snapshot = {
     id: String(item?.id ?? "").trim(),
     subTankId: String(item?.subTankId ?? "").trim(),
@@ -100,6 +100,7 @@ function expectedStockSnapshot(item, { includeTankTransferId = false, includeFee
     snapshot.tankTransferId = String(item?.tankTransferId ?? item?.tankTransfer?.id ?? "").trim();
   }
   if (includeFeedingType) snapshot.feedingType = stockFeedingType(item);
+  if (includeDiseaseNote) snapshot.diseaseNote = stockDiseaseNote(item);
   return snapshot;
 }
 
@@ -155,6 +156,7 @@ export function normalizeMaintenanceExpectedItems(expectedItems, itemIds, {
       lost: item.lost,
     };
     if (hasOwn(item, "feedingType")) normalizedItem.feedingType = normalizeStockFeedingType(item.feedingType);
+    if (hasOwn(item, "diseaseNote")) normalizedItem.diseaseNote = normalizeStockDiseaseNote(item.diseaseNote);
     if (includeTankTransferId) {
       normalizedItem.tankTransferId = String(item.tankTransferId ?? "").trim();
     }
@@ -177,7 +179,7 @@ export function normalizeMaintenanceExpectedItems(expectedItems, itemIds, {
 }
 
 export function maintenanceExpectedStockSnapshot(item) {
-  const snapshot = expectedStockSnapshot(item, { includeTankTransferId: true, includeFeedingType: true });
+  const snapshot = expectedStockSnapshot(item, { includeTankTransferId: true, includeFeedingType: true, includeDiseaseNote: true });
   snapshot.id = normalizeRequiredId(snapshot.id, "库存鱼 ID");
   return snapshot;
 }
@@ -261,7 +263,7 @@ export function normalizeMaintenanceSavePayload(change = {}) {
     };
   }
   if (mode === "status") {
-    const independent = ["healthStatus", "feeding", "feedingType"].some(key => hasOwn(change, key));
+    const independent = ["healthStatus", "feeding", "feedingType", "diseaseNote"].some(key => hasOwn(change, key));
     if (independent) {
       if (hasOwn(change, "targetStatus")) fail("独立状态不能同时提交旧状态字段");
       const condition = {};
@@ -277,6 +279,11 @@ export function normalizeMaintenanceSavePayload(change = {}) {
         condition.feedingType = normalizeStockFeedingType(change.feedingType);
         if (condition.feeding === false && condition.feedingType) fail("只有已开口的鱼可以填写开口类型");
         if (expectedItems.some(item => !hasOwn(item, "feedingType"))) fail("缺少当前开口类型，请刷新后重试");
+      }
+      if (hasOwn(change, "diseaseNote")) {
+        condition.diseaseNote = normalizeStockDiseaseNote(change.diseaseNote);
+        if (condition.healthStatus === "healthy" && condition.diseaseNote) fail("只有疾病状态的鱼可以填写疾病备注");
+        if (expectedItems.some(item => !hasOwn(item, "diseaseNote"))) fail("缺少当前疾病备注，请刷新后重试");
       }
       return { mode, clientMutationId, itemIds, expectedItems, ...condition };
     }
@@ -345,7 +352,7 @@ export function assertMaintenanceExpectedItems({ mode, itemIds, expectedItems, c
   }
   const expectedById = new Map(expected.map(item => [item.id, item]));
   const currentById = new Map(relevantCurrentItems.map((item) => {
-    const snapshot = expectedStockSnapshot(item, { includeTankTransferId, includeFeedingType: hasOwn(expectedById.get(String(item?.id ?? "").trim()) || {}, "feedingType") });
+    const snapshot = expectedStockSnapshot(item, { includeTankTransferId, includeFeedingType: hasOwn(expectedById.get(String(item?.id ?? "").trim()) || {}, "feedingType"), includeDiseaseNote: hasOwn(expectedById.get(String(item?.id ?? "").trim()) || {}, "diseaseNote") });
     return [snapshot.id, snapshot];
   }));
   const stale = expected.some((snapshot) => stable(currentById.get(snapshot.id)) !== stable(snapshot));

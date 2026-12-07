@@ -16,6 +16,8 @@ export type StockStatusHistoryRecord = {
   feeding?: boolean | null;
   previousFeedingType?: string;
   feedingType?: string;
+  previousDiseaseNote?: string;
+  diseaseNote?: string;
   changedAt: string;
   operator: string;
   operatorName?: string;
@@ -35,7 +37,7 @@ function conditionLabel(record: StockStatusHistoryRecord, previous = false) {
   if (previous && status == null) return "初始状态";
   const key = previous ? "previousFeeding" : "feeding";
   return Object.prototype.hasOwnProperty.call(record, key)
-    ? mobileFishStatusSummary(status, record[key], previous ? record.previousFeedingType : record.feedingType)
+    ? mobileFishStatusSummary(status, record[key], previous ? record.previousFeedingType : record.feedingType, previous ? record.previousDiseaseNote : record.diseaseNote)
     : statusLabels[status || ""] || "未知状态";
 }
 const sourceLabels: Record<string, string> = {

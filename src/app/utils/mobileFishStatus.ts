@@ -11,12 +11,24 @@ export function mobileFishFeedingType(item: Pick<StockItem, "status" | "feeding"
   return mobileFishFeeding(item) === true && typeof item.feedingType === "string" ? item.feedingType.trim() : "";
 }
 
+export function mobileFishDiseaseNote(item: Pick<StockItem, "status" | "diseaseNote">): string {
+  return item.status === "sick" && typeof item.diseaseNote === "string" ? item.diseaseNote.trim() : "";
+}
+
+export function mobileFishHealthChange(item: StockItem, healthStatus: "healthy" | "sick", diseaseNote = ""): BioRecordSaveChange {
+  return {
+    action: "saveDetails", stockItemId: item.id, expectedSubTankId: item.subTankId,
+    expectedDetails: { status: item.status, feeding: mobileFishFeeding(item), feedingType: mobileFishFeedingType(item), diseaseNote: mobileFishDiseaseNote(item) },
+    details: { healthStatus, diseaseNote: healthStatus === "sick" ? diseaseNote.trim() : "" },
+  };
+}
+
 export function mobileFishFeedingChange(item: StockItem, feeding: boolean, feedingType = ""): BioRecordSaveChange {
   return {
     action: "saveDetails",
     stockItemId: item.id,
     expectedSubTankId: item.subTankId,
-    expectedDetails: { status: item.status, feeding: mobileFishFeeding(item), feedingType: mobileFishFeedingType(item) },
+    expectedDetails: { status: item.status, feeding: mobileFishFeeding(item), feedingType: mobileFishFeedingType(item), diseaseNote: mobileFishDiseaseNote(item) },
     details: { feeding, feedingType: feeding ? feedingType.trim() : "" },
   };
 }
@@ -27,19 +39,20 @@ export function mobileFishStatusChange(item: StockItem, dimension: "health" | "f
     action: "saveDetails",
     stockItemId: item.id,
     expectedSubTankId: item.subTankId,
-    expectedDetails: { status: item.status, feeding, feedingType: mobileFishFeedingType(item) },
+    expectedDetails: { status: item.status, feeding, feedingType: mobileFishFeedingType(item), diseaseNote: mobileFishDiseaseNote(item) },
     details: dimension === "health"
       ? { healthStatus: item.status === "sick" ? "healthy" : "sick" }
       : { feeding: feeding !== true, feedingType: "" },
   };
 }
 
-export function mobileFishStatusSummary(status: unknown, feeding: unknown, feedingType?: unknown): string {
+export function mobileFishStatusSummary(status: unknown, feeding: unknown, feedingType?: unknown, diseaseNote?: unknown): string {
   if (!status) return "初始状态";
   const health = status === "sick" ? "疾病" : status === "healthy" || status === "feeding" ? "健康" : "健康未记录";
   const type = feeding === true && typeof feedingType === "string" ? feedingType.trim() : "";
+  const note = status === "sick" && typeof diseaseNote === "string" ? diseaseNote.trim() : "";
   const appetite = feeding === true ? `开口${type ? `（${type}）` : ""}` : feeding === false ? "不开口" : "开口未记录";
-  return `${health} · ${appetite}`;
+  return `${health}${note ? `（${note}）` : ""} · ${appetite}`;
 }
 
 export function mobileRecordContentError(kind: string, text: string, photos: string[], videos: string[]): string {

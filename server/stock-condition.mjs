@@ -18,7 +18,18 @@ export function normalizeStockFeedingType(value) {
   return text;
 }
 
-export function applyStockCondition(item = {}, { healthStatus, feeding, feedingType } = {}) {
+export function stockDiseaseNote(item = {}) {
+  return item.status === "sick" && typeof item.diseaseNote === "string" ? item.diseaseNote.trim() : "";
+}
+
+export function normalizeStockDiseaseNote(value) {
+  if (typeof value !== "string") throw new Error("疾病备注请填写文字");
+  const text = value.trim();
+  if (text.length > 300) throw new Error("疾病备注不能超过 300 个字符");
+  return text;
+}
+
+export function applyStockCondition(item = {}, { healthStatus, feeding, feedingType, diseaseNote } = {}) {
   const nextFeeding = feeding === undefined ? stockFeeding(item) : feeding;
   const sick = healthStatus === undefined ? item.status === "sick" : healthStatus === "sick";
   const nextType = nextFeeding === true
@@ -28,6 +39,7 @@ export function applyStockCondition(item = {}, { healthStatus, feeding, feedingT
     ...item,
     feeding: nextFeeding,
     feedingType: nextType,
+    diseaseNote: sick ? diseaseNote === undefined ? stockDiseaseNote(item) : normalizeStockDiseaseNote(diseaseNote) : "",
     status: sick ? "sick" : nextFeeding === true ? "feeding" : "healthy",
   };
 }
@@ -35,7 +47,7 @@ export function applyStockCondition(item = {}, { healthStatus, feeding, feedingT
 export function preserveLegacyStockCondition(incoming = {}, existing = null) {
   // Only the dedicated maintenance write accepts new feeding-type intent.
   // Legacy inventory forms often carry an omitted or stale full fish object.
-  const { feedingType: _untrustedType, ...legacyIncoming } = incoming;
+  const { feedingType: _untrustedType, diseaseNote: _untrustedDiseaseNote, ...legacyIncoming } = incoming;
   if (!existing) {
     // A legacy creation has no distinct appetite history; do not invent one for sick fish.
     return applyStockCondition(legacyIncoming, { feeding: stockFeeding({ status: incoming.status }) });
@@ -48,11 +60,12 @@ export function preserveLegacyStockCondition(incoming = {}, existing = null) {
       status: existing.status,
       ...(Object.prototype.hasOwnProperty.call(existing, "feeding") ? { feeding: existing.feeding } : {}),
       ...(Object.prototype.hasOwnProperty.call(existing, "feedingType") ? { feedingType: stockFeedingType(existing) } : {}),
+      ...(Object.prototype.hasOwnProperty.call(existing, "diseaseNote") ? { diseaseNote: stockDiseaseNote(existing) } : {}),
     };
   }
   if (["healthy", "feeding"].includes(incoming.status)) {
-    return { ...legacyIncoming, feeding: incoming.status === "feeding", feedingType: incoming.status === "feeding" ? stockFeedingType(existing) : "" };
+    return { ...legacyIncoming, feeding: incoming.status === "feeding", feedingType: incoming.status === "feeding" ? stockFeedingType(existing) : "", diseaseNote: "" };
   }
-  if (incoming.status === "sick") return { ...legacyIncoming, feeding: stockFeeding(existing), feedingType: stockFeedingType(existing) };
-  return { ...legacyIncoming, ...(Object.prototype.hasOwnProperty.call(existing, "feedingType") ? { feedingType: stockFeedingType(existing) } : {}) };
+  if (incoming.status === "sick") return { ...legacyIncoming, feeding: stockFeeding(existing), feedingType: stockFeedingType(existing), diseaseNote: stockDiseaseNote(existing) };
+  return { ...legacyIncoming, ...(Object.prototype.hasOwnProperty.call(existing, "feedingType") ? { feedingType: stockFeedingType(existing) } : {}), ...(Object.prototype.hasOwnProperty.call(existing, "diseaseNote") ? { diseaseNote: stockDiseaseNote(existing) } : {}) };
 }
