@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo } from "react";
+import { useState, useRef, useMemo, useEffect } from "react";
 import { useStore, BioRecord, DailyLog, MaintenanceSaveResult, Order, Shipment, StockStatus, StockItem, TankGroup, isPersonnelResigned, uid } from "../store";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
@@ -30,6 +30,7 @@ import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { buildStockPriceBaselines, buildStockPriceDetailsPatch, isStockSpecialPrice, stockPriceMode, stockPriceModeLabel } from "../utils/stockPricing";
 import { StockPriceField } from "./StockPriceField";
 import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
+import { mobileFishFeeding, mobileFishFeedingType, mobileFishStatusSummary } from "../utils/mobileFishStatus";
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory, type StockOrderReleaseEvent } from "./StockOrderReleaseHistory";
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
 import { isInheritedMaintenanceHistory, maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
@@ -98,7 +99,16 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   // Bio detail dialog state
   const [bioOpen, setBioOpen] = useState(false);
   const [bioItemId, setBioItemId] = useState<string | null>(null);
-  const [bioStatus, setBioStatus] = useState<StockStatus>("healthy");
+  const [conditionFish, setConditionFish] = useState<StockItem | null>(null);
+  const [conditionHealth, setConditionHealth] = useState<"healthy" | "sick">("healthy");
+  const [conditionFeeding, setConditionFeeding] = useState<"true" | "false" | "unknown">("unknown");
+  const [conditionType, setConditionType] = useState("");
+  const [conditionSaving, setConditionSaving] = useState(false);
+  const conditionSaveLock = useRef<string | null>(null);
+  const conditionContextKey = JSON.stringify([activeSiteId, state.user?.username, state.user?.role, state.user?.account, bioItemId]);
+  const conditionContextRef = useRef(conditionContextKey); conditionContextRef.current = conditionContextKey;
+  useEffect(() => { setConditionFish(null); setConditionSaving(false); conditionSaveLock.current = null; }, [conditionContextKey]);
+  const [bioHistoryRevision, setBioHistoryRevision] = useState(0);
   const [bioBasePrice, setBioBasePrice] = useState("");
   const [bioPriceMode, setBioPriceMode] = useState<"product" | "manual">("product");
   const [bioPriceChanged, setBioPriceChanged] = useState(false);
@@ -165,8 +175,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   // Batch status state
   const [batchStatusOpen, setBatchStatusOpen] = useState(false);
   const [batchStatusItemIds, setBatchStatusItemIds] = useState<string[]>([]);
-  const [batchTargetStatus, setBatchTargetStatus] = useState<StockStatus>("healthy");
+  const [batchTargetStatus, setBatchTargetStatus] = useState<StockStatus | "not_feeding">("healthy");
+  const [batchFeedingType, setBatchFeedingType] = useState("");
   const [batchStatusSaving, setBatchStatusSaving] = useState(false);
+  const batchStatusBaselineRef = useRef<ReturnType<typeof maintenanceStockExpectedSnapshot>[]>([]);
 
   // Loss state
   const [lossOpen, setLossOpen] = useState(false);
@@ -573,7 +585,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     });
     if (validIds.length === 0) return toast.error("请选择要设置状态的鱼");
     setBatchStatusItemIds(validIds);
+    batchStatusBaselineRef.current = validIds.map(id => maintenanceStockExpectedSnapshot(stockItem(id)!));
     setBatchTargetStatus("healthy");
+    setBatchFeedingType("");
     maintenanceTicketRef.current = null;
     setBioOpen(false);
     setBatchStatusOpen(true);
@@ -583,15 +597,22 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     if (!permission.requirePermission("update")) return;
     if (isMaintenanceRequestInFlight(maintenanceRequestInFlightRef)) return;
     if (batchStatusItems.length === 0) return toast.error("请选择要设置状态的鱼");
-    const statusLabel = statusMeta[batchTargetStatus].label;
-    const changedCount = batchStatusItems.filter((item) => item.status !== batchTargetStatus).length;
-    if (changedCount === 0) return toast.error(`所选鱼已经全部是${statusLabel}状态`);
-    if (!confirmWrite("批量状态", `将 ${batchStatusItems.length} 条鱼设置为「${statusLabel}」状态。`)) return;
+    const feedingType = batchFeedingType.trim();
+    if (feedingType.length > 100) return toast.error("开口类型最多填写 100 个字符");
+    const statusLabel = batchTargetStatus === "not_feeding" ? "不开口" : batchTargetStatus === "healthy" ? "健康" : statusMeta[batchTargetStatus].label;
+    const changedCount = batchStatusItems.filter(item => batchTargetStatus === "feeding"
+      ? mobileFishFeeding(item) !== true || !!feedingType && mobileFishFeedingType(item) !== feedingType
+      : batchTargetStatus === "not_feeding" ? mobileFishFeeding(item) !== false
+      : (item.status === "sick") !== (batchTargetStatus === "sick")).length;
+    if (changedCount === 0) return toast.error("所选鱼的状态和开口类型均无变化");
+    if (!confirmWrite("批量状态", `将 ${batchStatusItems.length} 条鱼设置为「${statusLabel}」${batchTargetStatus === "feeding" && feedingType ? `，开口类型为「${feedingType}」` : ""}。`)) return;
     const change = {
       mode: "status" as const,
       itemIds: batchStatusItems.map((item) => item.id),
-      expectedItems: batchStatusItems.map(maintenanceStockExpectedSnapshot),
-      targetStatus: batchTargetStatus,
+      expectedItems: batchStatusBaselineRef.current,
+      ...(batchTargetStatus === "feeding" ? { feeding: true, ...(feedingType ? { feedingType } : {}) }
+        : batchTargetStatus === "not_feeding" ? { feeding: false }
+        : { healthStatus: batchTargetStatus as "healthy" | "sick" }),
     };
     const ticket = maintenanceMutationTicket(maintenanceTicketRef.current, change, createMaintenanceClientMutationId);
     maintenanceTicketRef.current = ticket;
@@ -782,7 +803,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 
   const openBio = (item: StockItem) => {
     setBioItemId(item.id);
-    setBioStatus(item.status);
+    setConditionFish(null);
     setBioBasePrice(item.basePrice && item.basePrice > 0 ? String(item.basePrice) : "");
     setBioPriceMode(stockPriceMode(item, product(item.productId)));
     setBioPriceChanged(false);
@@ -892,7 +913,46 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     setNewRecord((p) => ({ ...p, date: normalized }));
   };
 
-  // Save bio status/notes
+  const openFishCondition = (item: StockItem) => {
+    if (!permission.requirePermission("update")) return;
+    const feeding = mobileFishFeeding(item);
+    setConditionFish({ ...item });
+    setConditionHealth(item.status === "sick" ? "sick" : "healthy");
+    setConditionFeeding(feeding === null ? "unknown" : feeding ? "true" : "false");
+    setConditionType(mobileFishFeedingType(item));
+  };
+
+  const saveFishCondition = async () => {
+    if (!conditionFish || conditionSaveLock.current || !permission.requirePermission("update")) return;
+    const feedingType = conditionType.trim();
+    if (feedingType.length > 100) return toast.error("开口类型最多填写 100 个字符");
+    const details = {
+      healthStatus: conditionHealth,
+      ...(conditionFeeding !== "unknown" ? { feeding: conditionFeeding === "true", feedingType: conditionFeeding === "true" ? feedingType : "" } : {}),
+    };
+    const requestId = uid();
+    const requestContext = conditionContextRef.current;
+    conditionSaveLock.current = requestId;
+    setConditionSaving(true);
+    try {
+      const result = await saveBioRecordChange({
+        action: "saveDetails", stockItemId: conditionFish.id, expectedSubTankId: conditionFish.subTankId,
+        details,
+        expectedDetails: { status: conditionFish.status, feeding: mobileFishFeeding(conditionFish), feedingType: mobileFishFeedingType(conditionFish) },
+      });
+      if (conditionContextRef.current !== requestContext || conditionSaveLock.current !== requestId) return;
+      if (!result.ok) return toast.error(result.error || "状态保存失败，请刷新后重试");
+      setConditionFish(null);
+      setBioHistoryRevision(value => value + 1);
+      toast.success("健康与开口状态已保存");
+    } catch (error) {
+      if (conditionContextRef.current === requestContext && conditionSaveLock.current === requestId) toast.error(error instanceof Error ? error.message : "状态保存失败，请重试");
+    } finally {
+      if (conditionSaveLock.current === requestId) { conditionSaveLock.current = null; setConditionSaving(false); }
+    }
+  };
+
+  // Save editable identity, pricing, notes and any pending observation record.
   const saveBio = async () => {
     if (!bioItemId) return;
     if (!permission.requirePermission("update")) return;
@@ -927,7 +987,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       "修改",
       savePendingRecord
         ? "将保存鱼的信息，并新增当前填写的观察/治疗记录及媒体。"
-        : bioPriceChanged ? "将保存鱼的状态、价格来源、售价、编号和备注。" : "将保存鱼的状态、编号和备注，价格保持不变。",
+        : bioPriceChanged ? "将保存鱼的价格来源、售价、编号和备注。" : "将保存鱼的编号和备注，价格保持不变。",
     )) return;
     const pendingRecord = savePendingRecord
       ? bioRecordFromDraft(newRecord, { id: newRecordIdRef.current, stockItemId: bioItemId, date: pendingRecordTime })
@@ -937,13 +997,11 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       action: "saveDetails",
       stockItemId: bioItemId,
       details: {
-        status: bioStatus,
         ...pricingPatch.details,
         code: bioCode.trim(),
         notes: bioNotes,
       },
       expectedDetails: {
-        status: currentItem.status,
         ...pricingPatch.expectedDetails,
         code: currentItem.code ?? "",
         notes: currentItem.notes ?? "",
@@ -1521,7 +1579,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                           className={`relative size-9 rounded overflow-hidden bg-muted hover:opacity-80 transition-opacity cursor-pointer ${
                                             selected ? "ring-2 ring-emerald-500 ring-offset-2" : statusRingClass(s.status, s.sold)
                                           }`}
-                                          title={`${p?.name ?? ""}${s.code ? ` · 编号：${s.code}` : ""} · 售价：¥${Number(s.basePrice ?? 0).toFixed(2)} · ${stockPriceModeLabel(stockPriceMode(s, p))} · ${statusMeta[s.status].label}${s.notes ? " · " + s.notes : ""}`}
+                                          title={`${p?.name ?? ""}${s.code ? ` · 编号：${s.code}` : ""} · 售价：¥${Number(s.basePrice ?? 0).toFixed(2)} · ${stockPriceModeLabel(stockPriceMode(s, p))} · ${mobileFishStatusSummary(s.status, mobileFishFeeding(s), mobileFishFeedingType(s))}${s.notes ? " · " + s.notes : ""}`}
                                         >
                                           {iconUrl ? (
                                             <ImageWithFallback src={iconUrl} alt={p?.name ?? ""} className="size-full object-cover" />
@@ -1668,24 +1726,19 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
             <div className="grid items-start gap-3 p-4 bg-muted/30 rounded-lg border md:grid-cols-4">
               <div className="grid gap-2">
                 <Label className="flex items-center gap-2">
-                  当前状态
+                  健康与开口
                   {bioItem?.sold && (
                     <span className="flex items-center gap-1 text-xs text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
                       <ShoppingBag className="size-3" /> 已售
                     </span>
                   )}
                 </Label>
-                <Select
-                  value={bioStatus}
-                  onValueChange={(v: StockStatus) => setBioStatus(v)}
-                >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="healthy">正常</SelectItem>
-                    <SelectItem value="feeding">已开口</SelectItem>
-                    <SelectItem value="sick">疾病</SelectItem>
-                  </SelectContent>
-                </Select>
+                <Button type="button" variant="outline" className="h-auto min-h-[44px] w-full justify-between gap-2 whitespace-normal px-3 py-2 text-left"
+                  aria-label="修改鱼只健康与开口状态" disabled={!bioItem || !permission.canUpdate || recordActionSaving || recordMediaUploading}
+                  onClick={() => bioItem && openFishCondition(bioItem)}>
+                  <span className="min-w-0 break-words">{bioItem ? mobileFishStatusSummary(bioItem.status, mobileFishFeeding(bioItem), mobileFishFeedingType(bioItem)) : "未记录"}</span>
+                  <Pencil className="size-3.5 shrink-0" aria-hidden="true" />
+                </Button>
               </div>
               <StockPriceField label="销售默认价（¥）" mode={bioPriceMode} value={bioBasePrice} productPrice={bioProduct?.defaultPrice}
                 disabled={bioPriceLocked || !permission.canUpdate || recordActionSaving}
@@ -1714,7 +1767,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               </div>
             </div>
 
-            {bioOpen && bioItemId && <StockStatusHistoryPanel key={bioItemId} stockItemId={bioItemId} />}
+            {bioOpen && bioItemId && <StockStatusHistoryPanel key={`${bioItemId}:${bioHistoryRevision}`} stockItemId={bioItemId} />}
 
             {/* 时间轴 */}
             <div>
@@ -2287,6 +2340,32 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	        </DialogContent>
 	      </Dialog>
 
+      <Dialog open={!!conditionFish} onOpenChange={open => { if (!open && !conditionSaving) setConditionFish(null); }}>
+        <DialogContent aria-describedby={undefined} className="max-w-md">
+          <DialogHeader><DialogTitle>健康与开口状态</DialogTitle></DialogHeader>
+          <div className="grid gap-4 py-2">
+            <p className="text-sm text-muted-foreground">{conditionFish ? product(conditionFish.productId)?.name || conditionFish.productId : ""}{conditionFish?.code ? ` · ${conditionFish.code}` : ""}</p>
+            <div className="grid gap-2"><Label htmlFor="fish-health-status">健康状态</Label>
+              <Select value={conditionHealth} disabled={conditionSaving} onValueChange={(value: "healthy" | "sick") => setConditionHealth(value)}>
+                <SelectTrigger id="fish-health-status" className="min-h-[44px]"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="healthy">健康</SelectItem><SelectItem value="sick">疾病</SelectItem></SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2"><Label htmlFor="fish-feeding-status">开口状态</Label>
+              <Select value={conditionFeeding} disabled={conditionSaving} onValueChange={(value: "true" | "false" | "unknown") => setConditionFeeding(value)}>
+                <SelectTrigger id="fish-feeding-status" className="min-h-[44px]"><SelectValue /></SelectTrigger>
+                <SelectContent>{conditionFish && mobileFishFeeding(conditionFish) === null && <SelectItem value="unknown">未记录</SelectItem>}<SelectItem value="true">开口</SelectItem><SelectItem value="false">不开口</SelectItem></SelectContent>
+              </Select>
+            </div>
+            {conditionFeeding === "true" && <div className="grid gap-2"><Label htmlFor="fish-feeding-type">开口类型 <span className="font-normal text-muted-foreground">（选填）</span></Label>
+              <Input id="fish-feeding-type" className="min-h-[44px]" maxLength={100} value={conditionType} onChange={event => setConditionType(event.target.value)} disabled={conditionSaving} placeholder="例如：颗粒、虾肉、海苔" />
+            </div>}
+            {conditionFeeding === "false" && <p className="text-sm text-muted-foreground">当前开口类型会清空，历史记录仍保留。</p>}
+          </div>
+          <DialogFooter><Button type="button" className="min-h-[44px]" variant="outline" disabled={conditionSaving} onClick={() => setConditionFish(null)}>取消</Button><Button type="button" className="min-h-[44px]" disabled={conditionSaving} onClick={() => void saveFishCondition()}>{conditionSaving ? "保存中…" : "保存状态"}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
 	      {/* ── 批量状态 Dialog ── */}
 	      <Dialog open={batchStatusOpen} onOpenChange={setBatchStatusOpen}>
 	        <DialogContent aria-describedby={undefined} className="max-w-lg max-h-[86vh] flex flex-col overflow-hidden">
@@ -2304,7 +2383,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                      <span className="truncate">
 	                        {p?.name ?? item.productId}{item.code ? ` · ${item.code}` : ""}
 	                      </span>
-	                      <Badge variant="outline" className="justify-self-end">{statusMeta[item.status].label}</Badge>
+	                      <Badge variant="outline" className="justify-self-end whitespace-normal text-right">{mobileFishStatusSummary(item.status, mobileFishFeeding(item), mobileFishFeedingType(item))}</Badge>
 	                      <span className="text-right">{subTankName(item.subTankId)}</span>
 	                    </div>
 	                  );
@@ -2315,18 +2394,25 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	              <Label>目标状态<span className="text-red-500 ml-0.5">*</span></Label>
 	              <Select
 	                value={batchTargetStatus}
-	                onValueChange={(value: StockStatus) => setBatchTargetStatus(value)}
+	                onValueChange={(value: StockStatus | "not_feeding") => setBatchTargetStatus(value)}
 	              >
 	                <SelectTrigger>
 	                  <SelectValue placeholder="选择目标状态" />
 	                </SelectTrigger>
 	                <SelectContent>
-	                  <SelectItem value="healthy">正常</SelectItem>
-	                  <SelectItem value="feeding">开口</SelectItem>
+	                  <SelectItem value="healthy">健康</SelectItem>
 	                  <SelectItem value="sick">疾病</SelectItem>
+	                  <SelectItem value="feeding">开口</SelectItem>
+	                  <SelectItem value="not_feeding">不开口</SelectItem>
 	                </SelectContent>
 	              </Select>
 	            </div>
+                {batchTargetStatus === "feeding" && <div className="grid gap-2">
+                  <Label htmlFor="batch-feeding-type">开口类型 <span className="font-normal text-muted-foreground">（选填）</span></Label>
+                  <Input id="batch-feeding-type" maxLength={100} value={batchFeedingType} onChange={event => setBatchFeedingType(event.target.value)} placeholder="例如：颗粒、虾肉、海苔" disabled={batchStatusSaving} />
+                  <p className="text-xs leading-5 text-muted-foreground">填写后统一设置；留空保留各条鱼已有的开口类型。</p>
+                </div>}
+                <p className="text-xs leading-5 text-muted-foreground">健康与开口分别修改；改为不开口时清空当前类型，历史仍保留。</p>
 	          </div>
 	          <DialogFooter className="pt-2 border-t shrink-0">
 	            <Button variant="outline" onClick={() => setBatchStatusOpen(false)} disabled={batchStatusSaving}>取消</Button>

@@ -4,6 +4,7 @@ import type {
   MaintenanceStockExpectedSnapshot,
   StockItem,
 } from "../store";
+import { mobileFishFeeding, mobileFishFeedingType } from "./mobileFishStatus";
 
 export type MaintenanceMutationTicket = {
   clientMutationId: string;
@@ -63,13 +64,14 @@ function canonicalValue(value: unknown): unknown {
 }
 
 export function maintenanceStockExpectedSnapshot(
-  item: Pick<StockItem, "id" | "subTankId" | "status" | "feeding" | "lost" | "tankTransfer">
+  item: Pick<StockItem, "id" | "subTankId" | "status" | "feeding" | "feedingType" | "lost" | "tankTransfer">
 ): MaintenanceStockExpectedSnapshot {
   return {
     id: String(item.id),
     subTankId: String(item.subTankId ?? ""),
     status: item.status,
-    feeding: typeof item.feeding === "boolean" || item.feeding === null ? item.feeding : item.status === "feeding" ? true : item.status === "healthy" ? false : null,
+    feeding: mobileFishFeeding(item),
+    feedingType: mobileFishFeedingType(item),
     lost: item.lost === true,
     tankTransferId: item.tankTransfer?.id ?? "",
   };

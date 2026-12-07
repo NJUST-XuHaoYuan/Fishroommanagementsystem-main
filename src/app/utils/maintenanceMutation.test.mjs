@@ -116,8 +116,16 @@ test("stock CAS snapshots contain only the guarded maintenance fields", () => {
     status: "healthy",
     lost: false,
     feeding: false,
+    feedingType: "",
     tankTransferId: "",
   });
+});
+
+test("maintenance snapshots retain feeding type for sick fish and ignore inactive stale type", () => {
+  const opened = maintenanceStockExpectedSnapshot({ id: "fish", subTankId: "tank", status: "sick", feeding: true, feedingType: "  颗粒  " });
+  assert.equal(opened.feedingType, "颗粒");
+  assert.equal(opened.feeding, true);
+  assert.equal(maintenanceStockExpectedSnapshot({ id: "fish", subTankId: "tank", status: "sick", feeding: false, feedingType: "颗粒" }).feedingType, "");
 });
 
 test("dispatch snapshots retain previous transfer identity to prevent away-and-back stale writes", () => {

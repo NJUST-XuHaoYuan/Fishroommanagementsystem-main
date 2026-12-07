@@ -14,6 +14,8 @@ export type StockStatusHistoryRecord = {
   status: string;
   previousFeeding?: boolean | null;
   feeding?: boolean | null;
+  previousFeedingType?: string;
+  feedingType?: string;
   changedAt: string;
   operator: string;
   operatorName?: string;
@@ -33,7 +35,7 @@ function conditionLabel(record: StockStatusHistoryRecord, previous = false) {
   if (previous && status == null) return "初始状态";
   const key = previous ? "previousFeeding" : "feeding";
   return Object.prototype.hasOwnProperty.call(record, key)
-    ? mobileFishStatusSummary(status, record[key])
+    ? mobileFishStatusSummary(status, record[key], previous ? record.previousFeedingType : record.feedingType)
     : statusLabels[status || ""] || "未知状态";
 }
 const sourceLabels: Record<string, string> = {
@@ -59,7 +61,7 @@ export function StockStatusHistoryList({ records }: { records: StockStatusHistor
         <p className="text-xs text-muted-foreground">操作时间：<time dateTime={record.changedAt}>{statusHistoryTime(record.changedAt)}</time></p>
       </> :
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <span className="font-medium">{conditionLabel(record, true)}<span className="mx-2" aria-label="变更为">→</span>{conditionLabel(record)}</span>
+        <span className="min-w-0 break-words font-medium [overflow-wrap:anywhere]">{conditionLabel(record, true)}<span className="mx-2" aria-label="变更为">→</span>{conditionLabel(record)}</span>
         <time dateTime={record.changedAt} className="text-xs tabular-nums text-muted-foreground">{statusHistoryTime(record.changedAt)}</time>
       </div>}
       <div className="break-words text-muted-foreground [overflow-wrap:anywhere]">
@@ -110,7 +112,7 @@ export function StockStatusHistoryPanel({ stockItemId }: { stockItemId: string }
       <span className="flex items-center gap-1 text-xs text-muted-foreground">{expanded ? "收起" : "查看操作人和时间"}<ChevronDown className={`size-4 transition-transform motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`} aria-hidden="true" /></span>
     </Button>
     {expanded && <div id={panelId}>
-      <p className="mb-1 text-xs leading-5 text-muted-foreground">自动记录健康状态、开口状态的变更，以及订单解除占用后的“已售 → 未售”；单只和批量操作均保留，记录不可手工修改。</p>
+      <p className="mb-1 text-xs leading-5 text-muted-foreground">自动记录健康状态、开口状态及类型的变更，以及订单解除占用后的“已售 → 未售”；单只和批量操作均保留，记录不可手工修改。</p>
       {current.loading && <div role="status" className="space-y-2 py-3"><span className="sr-only">正在加载状态记录</span><Skeleton className="h-5 motion-reduce:animate-none" /><Skeleton className="h-5 w-2/3 motion-reduce:animate-none" /></div>}
       {current.error && <div role="alert" className="flex flex-wrap items-center gap-3 py-3 text-sm"><p>{current.error}</p><Button type="button" variant="outline" className="min-h-11" onClick={() => setAttempt(value => value + 1)}><RefreshCw className="size-4" aria-hidden="true" />重试</Button></div>}
       {current.data && <>

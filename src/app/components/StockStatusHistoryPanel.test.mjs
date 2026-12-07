@@ -32,6 +32,14 @@ test("unknown legacy appetite stays unrecorded rather than being invented", () =
   assert.match(html, /健康 · 开口未记录/);
   assert.doesNotMatch(html, /不开口/);
 });
+test("type-only changes and clearing appetite retain their distinct before and after labels", () => {
+  const html = renderToStaticMarkup(createElement(StockStatusHistoryList, { records: [
+    { id: "type-edit", stockItemId: "s1", previousStatus: "sick", status: "sick", previousFeeding: true, feeding: true, previousFeedingType: "虾肉", feedingType: "颗粒", changedAt: "2026-12-07T01:02:03.000Z", operator: "staff-a" },
+    { id: "type-clear", stockItemId: "s1", previousStatus: "sick", status: "sick", previousFeeding: true, feeding: false, previousFeedingType: "颗粒", feedingType: "", changedAt: "2026-12-07T01:03:03.000Z", operator: "staff-b" },
+  ] }));
+  for (const text of ["虾肉", "颗粒", "疾病 · 不开口", "staff-a", "staff-b"]) assert.ok(html.includes(text));
+  assert.ok(html.indexOf("虾肉") < html.indexOf("颗粒"));
+});
 test("approval records distinguish the reviewer from the requester", () => {
   const html = renderToStaticMarkup(createElement(StockStatusHistoryList, { records: [{ id: "approval", stockItemId: "s1", previousStatus: "healthy", status: "sick", changedAt: "2026-10-29T01:02:03.000Z", operator: "admin", operatorName: "管理员甲", source: "stock_approval", requestedBy: "staff", requestedByName: "员工乙" }] }));
   for (const text of ["操作人：管理员甲", "申请人：员工乙", "审批生效"]) assert.ok(html.includes(text));

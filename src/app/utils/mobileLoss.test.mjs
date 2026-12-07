@@ -14,10 +14,10 @@ test("loss selection is restricted to the current physical sub-tank", () => {
   assert.deepEqual(rows.map(row => row.expected.id), ["active"]);
 });
 test("stock CAS is frozen before photography and not changed by later store mutations", () => {
-  const stock = item("fish", { tankTransfer: { id: "old", status: "received" } });
+  const stock = item("fish", { feeding: true, feedingType: "虾肉", tankTransfer: { id: "old", status: "received" } });
   const rows = freeze([stock]);
-  stock.subTankId = "sub-b"; stock.status = "sick"; stock.lost = true; stock.tankTransfer.id = "new";
-  assert.deepEqual(rows[0].expected, { id: "fish", subTankId: "sub-a", status: "healthy", feeding: false, lost: false, tankTransferId: "old" });
+  stock.subTankId = "sub-b"; stock.status = "sick"; stock.feedingType = "颗粒"; stock.lost = true; stock.tankTransfer.id = "new";
+  assert.deepEqual(rows[0].expected, { id: "fish", subTankId: "sub-a", status: "healthy", feeding: true, feedingType: "虾肉", lost: false, tankTransferId: "old" });
 });
 test("submitted payload is detached from the editable draft and preserves the retry id", () => {
   const rows = freeze([item("fish")]), photos = ["/photo-a"];

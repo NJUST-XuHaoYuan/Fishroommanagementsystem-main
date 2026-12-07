@@ -1,4 +1,4 @@
-import { preserveLegacyStockCondition } from "./stock-condition.mjs";
+import { preserveLegacyStockCondition, stockFeeding, stockFeedingType, applyStockCondition } from "./stock-condition.mjs";
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -12425,7 +12425,7 @@ async function handleApi(req, res, url) {
       }
       const records = stockStatusHistoryForResponse(row.status_history_records).map((record) => {
         if (canReadHealthHistory) return record;
-        const { previousStatus: _previousStatus, status: _status, previousFeeding: _previousFeeding, feeding: _feeding, ...releaseRecord } = record;
+        const { previousStatus: _previousStatus, status: _status, previousFeeding: _previousFeeding, feeding: _feeding, previousFeedingType: _previousFeedingType, feedingType: _feedingType, ...releaseRecord } = record;
         return releaseRecord;
       });
       sendJson(req, res, 200, { ok: true, stockItemId, offset, limit,
@@ -12655,7 +12655,7 @@ async function handleApi(req, res, url) {
         now: nowDatetimeInChina(),
       });
 
-      if (action === "saveDetails" && (Object.hasOwn(body?.details ?? {}, "healthStatus") || Object.hasOwn(body?.details ?? {}, "feeding")) && body.expectedSubTankId === undefined && !plan.idempotent) {
+      if (action === "saveDetails" && ["healthStatus", "feeding", "feedingType"].some(key => Object.hasOwn(body?.details ?? {}, key)) && body.expectedSubTankId === undefined && !plan.idempotent) {
         throw httpError(409, "缺少当前缸位，请重新选择鱼只后修改状态", "BIO_STOCK_LOCATION_CHANGED");
       }
       if (["create", "saveDetails"].includes(action) && body.expectedSubTankId !== undefined && !plan.idempotent) {
@@ -16650,38 +16650,39 @@ async function handleApi(req, res, url) {
 	          const shippedIds = shippedOutStockIds(state);
 	          const invalidItem = targetItems.find((item) => !isPhysicallyInTank(item, shippedIds));
 	          if (invalidItem) throw new Error("已损耗、已发货或移缸在途的鱼不能设置状态");
-	          const nextStatus = String(targetStatus ?? "").trim();
-	          const statusLabels = { healthy: "正常", feeding: "开口", sick: "疾病" };
-	          if (!Object.prototype.hasOwnProperty.call(statusLabels, nextStatus)) throw new Error("请选择目标状态");
-	          const changedItems = targetItems.filter((item) => item.status !== nextStatus);
-	          if (changedItems.length === 0) throw new Error(`所选鱼已经全部是${statusLabels[nextStatus]}状态`);
-	          const date = todayInChina();
-	          const statusRecords = changedItems.map((item) => ({
-	            id: uid("bio"),
-		            siteId: stockSiteId(item),
-	            stockItemId: item.id,
-	            date,
-	            text: `状态调整：${statusLabels[item.status] ?? item.status ?? "未知"} → ${statusLabels[nextStatus]}`,
-	            photos: [],
-	            videos: [],
-	            sourceType: "manual",
-	            operator,
-	          }));
-	          nextStock = stock.map((item) =>
-	            idSet.has(String(item.id)) ? preserveLegacyStockCondition({ ...item, status: nextStatus }, item) : item
-	          );
-		          nextBioRecords = [...bioRecords, ...statusRecords];
-		          const changedIdSet = new Set(changedItems.map((item) => String(item.id)));
-		          stockUpdates = nextStock.filter((item) => changedIdSet.has(String(item.id)));
-		          bioRecordUpdates = statusRecords;
-	          operationLog = {
-	            id: uid("log"),
-	            time: new Date().toISOString(),
-	            operator,
-	            module: "日常管理",
-	            action: "修改记录",
-	            detail: `批量设置状态 ${targetItems.length} 条为「${statusLabels[nextStatus]}」`,
-	          };
+          const nextStatus = String(targetStatus ?? "").trim();
+          const statusLabels = { healthy: "正常", feeding: "开口", sick: "疾病" };
+          const condition = Object.fromEntries(["healthStatus", "feeding", "feedingType"]
+            .filter(key => Object.hasOwn(preparedMutation.change, key)).map(key => [key, preparedMutation.change[key]]));
+          const independent = Object.keys(condition).length > 0;
+          if (!independent && !Object.prototype.hasOwnProperty.call(statusLabels, nextStatus)) throw new Error("请选择目标状态");
+          const changes = new Map(targetItems.map(item => {
+            if (condition.feedingType && (condition.feeding ?? stockFeeding(item)) !== true) throw new Error("只有已开口的鱼可以填写开口类型");
+            return [String(item.id), independent ? applyStockCondition(item, condition)
+              : preserveLegacyStockCondition({ ...item, status: nextStatus }, item)];
+          }));
+          const changedItems = targetItems.filter(item => {
+            const next = changes.get(String(item.id));
+            return next.status !== item.status || stockFeeding(next) !== stockFeeding(item) || stockFeedingType(next) !== stockFeedingType(item);
+          });
+          if (changedItems.length === 0) throw new Error("所选鱼的状态和开口类型未发生变化");
+          const conditionSummary = item => `${item.status === "sick" ? "疾病" : "健康"} · ${stockFeeding(item) === null ? "开口未记录" : stockFeeding(item) ? `开口${stockFeedingType(item) ? `（${stockFeedingType(item)}）` : ""}` : "不开口"}`;
+          const date = todayInChina();
+          const statusRecords = changedItems.map(item => ({
+            id: uid("bio"), siteId: stockSiteId(item), stockItemId: item.id, date,
+            text: `状态调整：${conditionSummary(item)} → ${conditionSummary(changes.get(String(item.id)))}`,
+            photos: [], videos: [], sourceType: "manual", operator,
+          }));
+          const changedIdSet = new Set(changedItems.map(item => String(item.id)));
+          nextStock = stock.map(item => changedIdSet.has(String(item.id)) ? changes.get(String(item.id)) : item);
+          nextBioRecords = [...bioRecords, ...statusRecords];
+          stockUpdates = nextStock.filter(item => changedIdSet.has(String(item.id)));
+          bioRecordUpdates = statusRecords;
+          operationLog = {
+            id: uid("log"), time: new Date().toISOString(), operator,
+            module: "日常管理", action: "修改记录",
+            detail: `批量设置状态或开口类型 ${changedItems.length} 条`,
+          };
 	        } else {
 	          throw new Error("Unsupported maintenance save mode");
 	        }

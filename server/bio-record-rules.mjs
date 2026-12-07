@@ -1,6 +1,6 @@
 import { normalizeLocalDateTime } from "./local-datetime-utils.mjs";
 import { normalizeStockPricing } from "./stock-pricing.mjs";
-import { stockFeeding, applyStockCondition, preserveLegacyStockCondition } from "./stock-condition.mjs";
+import { stockFeeding, stockFeedingType, normalizeStockFeedingType, applyStockCondition, preserveLegacyStockCondition } from "./stock-condition.mjs";
 import { isStockInTransfer } from "./stock-transfer-rules.mjs";
 
 const BIO_RECORD_ID_MAX_LENGTH = 160;
@@ -197,7 +197,7 @@ function normalizedDetails(input = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("鱼的信息格式不正确");
   }
-  const allowedKeys = new Set(["status", "healthStatus", "feeding", "basePrice", "priceMode", "code", "notes"]);
+  const allowedKeys = new Set(["status", "healthStatus", "feeding", "feedingType", "basePrice", "priceMode", "code", "notes"]);
   const keys = Object.keys(input);
   if (keys.length === 0 || keys.some((key) => !allowedKeys.has(key))) {
     throw new Error("鱼的信息包含不支持的字段");
@@ -211,6 +211,9 @@ function normalizedDetails(input = {}) {
   if (Object.prototype.hasOwnProperty.call(input, "feeding")) {
     if (typeof input.feeding !== "boolean") throw new Error("请选择开口或不开口");
     details.feeding = input.feeding;
+  }
+  if (Object.prototype.hasOwnProperty.call(input, "feedingType")) {
+    details.feedingType = normalizeStockFeedingType(input.feedingType);
   }
   if (Object.prototype.hasOwnProperty.call(input, "priceMode")) {
     if (!["product", "manual", "legacy"].includes(input.priceMode)) throw new Error("请选择有效的定价方式");
@@ -345,23 +348,27 @@ export function planBioRecordSave({
   if (normalizedAction === "saveDetails") {
     const nextDetails = normalizedDetails(details);
     const changesPricing = Object.prototype.hasOwnProperty.call(nextDetails, "basePrice") || Object.prototype.hasOwnProperty.call(nextDetails, "priceMode");
-    const independentCondition = Object.prototype.hasOwnProperty.call(nextDetails, "healthStatus") || Object.prototype.hasOwnProperty.call(nextDetails, "feeding");
+    const independentCondition = ["healthStatus", "feeding", "feedingType"].some(key => Object.hasOwn(nextDetails, key));
     let proposed = { ...stockItem, ...nextDetails };
     if (independentCondition) {
-      if (Object.keys(nextDetails).some(key => !["healthStatus", "feeding"].includes(key))) throw new Error("健康和开口状态请单独保存");
+      if (Object.keys(nextDetails).some(key => !["healthStatus", "feeding", "feedingType"].includes(key))) throw new Error("健康和开口状态请单独保存");
       if (Object.prototype.hasOwnProperty.call(nextDetails, "status")) throw new Error("独立状态修改不能同时提交旧状态字段");
-      proposed = applyStockCondition(proposed, nextDetails);
+      if (nextDetails.feedingType && (nextDetails.feeding ?? stockFeeding(stockItem)) !== true) throw new Error("只有已开口的鱼可以填写开口类型");
+      proposed = applyStockCondition(stockItem, nextDetails);
       delete proposed.healthStatus;
-      // Compare both dimensions, including sick fish whose enum does not change
-      // when appetite changes. The explicit null represents unrecorded appetite.
+      // Compare health, appetite and its optional type, including sick fish
+      // whose enum does not change. Explicit null means unrecorded appetite.
       const expectedCondition = expectedDetails && Object.prototype.hasOwnProperty.call(expectedDetails, "status") &&
         Object.prototype.hasOwnProperty.call(expectedDetails, "feeding") &&
-        expectedDetails.status === stockItem.status && expectedDetails.feeding === stockFeeding(stockItem);
-      const alreadyCondition = proposed.status === stockItem.status && proposed.feeding === stockFeeding(stockItem);
+        expectedDetails.status === stockItem.status && expectedDetails.feeding === stockFeeding(stockItem) &&
+        (!Object.hasOwn(nextDetails, "feedingType") && !Object.hasOwn(expectedDetails, "feedingType") ||
+          typeof expectedDetails.feedingType === "string" && expectedDetails.feedingType.trim() === stockFeedingType(stockItem));
+      const alreadyCondition = proposed.status === stockItem.status && proposed.feeding === stockFeeding(stockItem) && stockFeedingType(proposed) === stockFeedingType(stockItem);
       if (!expectedCondition && !alreadyCondition) throw new BioRecordConflictError("鱼的健康或开口状态已被其他人修改，请刷新后重试", { code: "BIO_DETAILS_STALE" });
       delete nextDetails.healthStatus;
       nextDetails.status = proposed.status;
       nextDetails.feeding = proposed.feeding;
+      nextDetails.feedingType = proposed.feedingType;
     } else if (Object.prototype.hasOwnProperty.call(nextDetails, "status")) {
       proposed = preserveLegacyStockCondition(proposed, stockItem);
     }

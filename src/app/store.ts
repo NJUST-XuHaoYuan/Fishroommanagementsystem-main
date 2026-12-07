@@ -261,6 +261,8 @@ export type StockItem = {
   status: StockStatus;
   /** 独立开口状态；null 表示历史记录未登记，缺失时兼容原 status。 */
   feeding?: boolean | null;
+  /** 已开口时可选填的食物类型；未填为空，历史数据不推测。 */
+  feedingType?: string;
   tankTransfer?: StockTankTransfer;
   /** 是否已售（由销售模块写入，与健康状态独立） */
   sold?: boolean;
@@ -308,7 +310,7 @@ export type BioRecordExpectedSnapshot = Pick<
   "id" | "stockItemId" | "date" | "text" | "photos" | "videos"
 >;
 
-export type BioDetailsPatch = Partial<Pick<StockItem, "status" | "feeding" | "basePrice" | "priceMode" | "code" | "notes">> & { healthStatus?: "healthy" | "sick" };
+export type BioDetailsPatch = Partial<Pick<StockItem, "status" | "feeding" | "feedingType" | "basePrice" | "priceMode" | "code" | "notes">> & { healthStatus?: "healthy" | "sick" };
 
 export type BioRecordSaveChange =
   | { action: "create"; stockItemId: string; expectedSubTankId?: string; record: BioRecordExpectedSnapshot }
@@ -345,7 +347,7 @@ export type MaintenanceSaveResult = {
 export type MaintenanceStockExpectedSnapshot = Pick<
   StockItem,
   "id" | "subTankId" | "status"
-> & { lost: boolean; tankTransferId?: string; feeding?: boolean | null };
+> & { lost: boolean; tankTransferId?: string; feeding?: boolean | null; feedingType?: string };
 
 export type MaintenanceSaveChange =
   | {
@@ -375,7 +377,11 @@ export type MaintenanceSaveChange =
       clientMutationId: string;
       itemIds: string[];
       expectedItems: MaintenanceStockExpectedSnapshot[];
-      targetStatus: StockStatus;
+      /** targetStatus 兼容旧客户端；新界面独立修改健康或开口。 */
+      targetStatus?: StockStatus;
+      healthStatus?: "healthy" | "sick";
+      feeding?: boolean;
+      feedingType?: string;
     }
   | {
       mode: "loss";

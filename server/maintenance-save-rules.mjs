@@ -1,4 +1,4 @@
-import { stockFeeding } from "./stock-condition.mjs";
+import { stockFeeding, stockFeedingType, normalizeStockFeedingType } from "./stock-condition.mjs";
 import { createHash } from "node:crypto";
 import { normalizeLocalDateTime } from "./local-datetime-utils.mjs";
 
@@ -88,7 +88,7 @@ function normalizeRecordDate(value) {
   return date;
 }
 
-function expectedStockSnapshot(item, { includeTankTransferId = false } = {}) {
+function expectedStockSnapshot(item, { includeTankTransferId = false, includeFeedingType = false } = {}) {
   const snapshot = {
     id: String(item?.id ?? "").trim(),
     subTankId: String(item?.subTankId ?? "").trim(),
@@ -99,6 +99,7 @@ function expectedStockSnapshot(item, { includeTankTransferId = false } = {}) {
   if (includeTankTransferId) {
     snapshot.tankTransferId = String(item?.tankTransferId ?? item?.tankTransfer?.id ?? "").trim();
   }
+  if (includeFeedingType) snapshot.feedingType = stockFeedingType(item);
   return snapshot;
 }
 
@@ -153,6 +154,7 @@ export function normalizeMaintenanceExpectedItems(expectedItems, itemIds, {
       feeding: stockFeeding(item),
       lost: item.lost,
     };
+    if (hasOwn(item, "feedingType")) normalizedItem.feedingType = normalizeStockFeedingType(item.feedingType);
     if (includeTankTransferId) {
       normalizedItem.tankTransferId = String(item.tankTransferId ?? "").trim();
     }
@@ -175,7 +177,7 @@ export function normalizeMaintenanceExpectedItems(expectedItems, itemIds, {
 }
 
 export function maintenanceExpectedStockSnapshot(item) {
-  const snapshot = expectedStockSnapshot(item, { includeTankTransferId: true });
+  const snapshot = expectedStockSnapshot(item, { includeTankTransferId: true, includeFeedingType: true });
   snapshot.id = normalizeRequiredId(snapshot.id, "库存鱼 ID");
   return snapshot;
 }
@@ -259,6 +261,25 @@ export function normalizeMaintenanceSavePayload(change = {}) {
     };
   }
   if (mode === "status") {
+    const independent = ["healthStatus", "feeding", "feedingType"].some(key => hasOwn(change, key));
+    if (independent) {
+      if (hasOwn(change, "targetStatus")) fail("独立状态不能同时提交旧状态字段");
+      const condition = {};
+      if (hasOwn(change, "healthStatus")) {
+        if (!["healthy", "sick"].includes(change.healthStatus)) fail("请选择健康或疾病");
+        condition.healthStatus = change.healthStatus;
+      }
+      if (hasOwn(change, "feeding")) {
+        if (typeof change.feeding !== "boolean") fail("请选择开口或不开口");
+        condition.feeding = change.feeding;
+      }
+      if (hasOwn(change, "feedingType")) {
+        condition.feedingType = normalizeStockFeedingType(change.feedingType);
+        if (condition.feeding === false && condition.feedingType) fail("只有已开口的鱼可以填写开口类型");
+        if (expectedItems.some(item => !hasOwn(item, "feedingType"))) fail("缺少当前开口类型，请刷新后重试");
+      }
+      return { mode, clientMutationId, itemIds, expectedItems, ...condition };
+    }
     const targetStatus = String(change.targetStatus ?? "").trim();
     if (!STOCK_STATUSES.has(targetStatus)) fail("请选择目标状态");
     return { mode, clientMutationId, itemIds, expectedItems, targetStatus };
@@ -322,8 +343,9 @@ export function assertMaintenanceExpectedItems({ mode, itemIds, expectedItems, c
       code: "MAINTENANCE_STALE",
     });
   }
+  const expectedById = new Map(expected.map(item => [item.id, item]));
   const currentById = new Map(relevantCurrentItems.map((item) => {
-    const snapshot = expectedStockSnapshot(item, { includeTankTransferId });
+    const snapshot = expectedStockSnapshot(item, { includeTankTransferId, includeFeedingType: hasOwn(expectedById.get(String(item?.id ?? "").trim()) || {}, "feedingType") });
     return [snapshot.id, snapshot];
   }));
   const stale = expected.some((snapshot) => stable(currentById.get(snapshot.id)) !== stable(snapshot));
