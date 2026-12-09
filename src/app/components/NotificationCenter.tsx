@@ -265,6 +265,7 @@ function formatNotificationTime(value?: string): string {
 }
 
 function notificationResultLabel(notification: StationNotification): string {
+  if (notification.type === "sold_fish_condition") return notification.readAt ? "已读" : "未读提醒";
   if (notification.type === "credit_sale_confirmation") return "旧赊销审批已停用";
   if (notification.type === "payment_proof" && notification.status === "pending") return "凭证待核验";
   if (notification.type === "order_owner_assignment") {
@@ -297,6 +298,7 @@ function notificationTypeKey(notification: StationNotification): string {
 }
 
 function notificationTypeLabel(notification: StationNotification): string {
+  if (notification.type === "sold_fish_condition") return "订单鱼只状态";
   if (notification.type === "stock_approval") {
     return {
       delete_stock: "库存删除",
@@ -636,13 +638,13 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
     [facetFilteredNotifications]
   );
   const completedCount = useMemo(
-    () => facetFilteredNotifications.filter((notification) => notification.status === "completed").length,
+    () => facetFilteredNotifications.filter((notification) => notification.status === "completed" && (notification.type !== "sold_fish_condition" || Boolean(notification.readAt))).length,
     [facetFilteredNotifications]
   );
   const filteredNotifications = useMemo(() => facetFilteredNotifications.filter((notification) => {
     if (filter === "unread") return !notification.readAt;
     if (filter === "pending") return notification.status === "pending";
-    if (filter === "completed") return notification.status === "completed";
+    if (filter === "completed") return notification.status === "completed" && (notification.type !== "sold_fish_condition" || Boolean(notification.readAt));
     return true;
   }), [facetFilteredNotifications, filter]);
   const hasFacetFilters = Boolean(startDate || endDate || typeFilter !== "all" || senderFilter !== "all");
@@ -1293,7 +1295,9 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
                       </div>
                       <Badge
                         variant="outline"
-                        className={pending
+                        className={notification.type === "sold_fish_condition" && !notification.readAt
+                          ? "w-fit shrink-0 border-sky-200 bg-sky-50 text-sky-700"
+                          : pending
                           ? "w-fit shrink-0 border-amber-200 bg-amber-50 text-amber-700"
                           : notification.resolution === "rejected"
                             ? "w-fit shrink-0 border-red-200 bg-red-50 text-red-700"
@@ -1310,7 +1314,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
                       )}
                       {notification.orderId && notification.type !== "payment_proof" && (
                         <Button variant="outline" size="sm" onClick={() => openOrder(notification)}>
-                          <ExternalLink className="size-3.5" />查看订单
+                          <ExternalLink className="size-3.5" />{notification.type === "sold_fish_condition" ? "查看关联订单" : "查看订单"}
                         </Button>
                       )}
                       {notification.type === "stock_approval" && notification.approvalRequestId && (

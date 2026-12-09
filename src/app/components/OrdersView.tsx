@@ -66,7 +66,7 @@ import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { MediaVideo } from "./MediaVideo";
 import { authJsonHeaders } from "../utils/authSession";
 import { visibleSitesForUser } from "../utils/sites";
-import { rankOrderSearchRows } from "../utils/orderSearch";
+import { orderFishSearchCodes, rankOrderSearchRows } from "../utils/orderSearch";
 import { paymentClaimsForOrderScope } from "../utils/personalOrderWorkspace";
 import { canManageOrderBusiness, isMyOrder, orderBusinessContext } from "../utils/orderBusinessOwnership";
 import { beijingOrderCalendar, matchesPlannedShipmentRange } from "../utils/order-date-filters";
@@ -3194,9 +3194,11 @@ function StockItemDetailDialog({
               {(p?.size || p?.origin) && (
                 <div className="text-muted-foreground">{[p?.size, p?.origin].filter(Boolean).join(" · ")}</div>
               )}
-              <span className={`self-start px-1.5 py-0.5 rounded text-xs font-medium ${statusColor[s.lost ? "lost" : s.status] ?? "bg-gray-100 text-gray-500"}`}>
-                {statusLabel[s.lost ? "lost" : s.status] ?? s.status}
-              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {s.sold && <Badge variant="outline">已售</Badge>}
+                {s.lost && <Badge variant="outline" className="border-rose-200 text-rose-800">已报损</Badge>}
+                {!s.lost && <span className={`self-start px-1.5 py-0.5 rounded text-xs font-medium ${statusColor[s.status] ?? "bg-gray-100 text-gray-500"}`}>{statusLabel[s.status] ?? s.status}</span>}
+              </div>
             </div>
           </div>
 
@@ -7557,14 +7559,7 @@ export function OrdersView({
           .map((item, index) => String(orderStocks[index]?.code ?? item.fishCode ?? "").trim())
           .filter(Boolean)
       ));
-      const fishSearchCodes = Array.from(new Set(
-        order.items.flatMap((item, index) => [
-          item.stockItemId,
-          orderStocks[index]?.code ?? item.fishCode,
-        ])
-          .map((code) => String(code ?? "").trim())
-          .filter(Boolean)
-      ));
+      const fishSearchCodes = orderFishSearchCodes(order.items, stockMap, orderShipments);
       const itemSearchText = order.items.flatMap((item, index) => {
         const product = productMap.get(item.productId);
         const stock = orderStocks[index];
@@ -7925,7 +7920,7 @@ export function OrdersView({
       </section>
       <section ref={mobileListRef} aria-label="查看订单" className="space-y-3 border-t pt-4">
         <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">{personalWorkspace ? "我的订单" : "查看订单"}</h3><span className="text-xs text-muted-foreground">{matchingOrders.length} 单 · 仅查看</span></div>
-        <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" /><Input aria-label="搜索订单" placeholder="搜索订单号、客户或商品" value={mobileSearch} onChange={event => setMobileSearch(event.target.value)} className="min-h-[44px] pl-9" /></div>
+        <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" /><Input aria-label="搜索订单" placeholder="订单号、鱼号、库存 ID、客户或商品" value={mobileSearch} onChange={event => setMobileSearch(event.target.value)} className="min-h-[44px] pl-9" /></div>
         {mobileVisibleOrders.length ? <div className="overflow-hidden rounded-xl border divide-y">
           {mobileVisibleOrders.map(order => {
             const customer = getCustomer(order.customerId);

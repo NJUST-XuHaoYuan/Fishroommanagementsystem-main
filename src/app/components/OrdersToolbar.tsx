@@ -162,7 +162,7 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3">
             <div className="relative min-w-0 flex-1 md:min-w-64">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-              <Input value={props.search} onChange={event => props.onSearchChange(event.target.value)} placeholder="搜索订单号、客户、鱼只编号或商品" aria-label="搜索订单" className="fishroom-control h-10 pl-9 pr-9" />
+              <Input value={props.search} onChange={event => props.onSearchChange(event.target.value)} placeholder="订单号、鱼号、库存 ID、客户或商品" aria-label="搜索订单" className="fishroom-control h-10 pl-9 pr-9" />
               {props.search && <button type="button" aria-label="清除搜索关键词" onClick={() => props.onSearchChange("")} className="absolute right-1 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" aria-hidden="true" /></button>}
             </div>
             <Button type="button" variant="outline" className="h-10 gap-2 px-3" onClick={() => openFilters()} aria-expanded={filterOpen} aria-label={filterCount ? `筛选，已选 ${filterCount} 个条件` : "筛选"}>

@@ -267,6 +267,7 @@ import {
   planBioRecordSave,
 } from "./bio-record-rules.mjs";
 import { appendBioRecordsMutationSql } from "./bio-record-save-sql.mjs";
+import { soldFishConditionNotifications } from "./sold-fish-condition-notifications.mjs";
 import {
   STOCK_STATUS_HISTORY_SQL,
   appendStockStatusHistorySql,
@@ -3204,7 +3205,7 @@ function selfProfileResponseForPersonnel(state = {}, person = {}) {
 
 const STATION_NOTIFICATION_LIST_FIELDS = Object.freeze([
   "id", "type", "status", "resolution", "title", "message", "createdAt", "createdBy", "createdByName",
-  "updatedAt", "readAt", "recipientUsername", "recipientName", "orderId", "orderNo", "siteId",
+  "updatedAt", "readAt", "recipientUsername", "recipientName", "orderId", "orderNo", "siteId", "stockItemId",
   "requiredOutstandingAmount", "creditSaleRequestId", "approvalRequestId", "approvalAction", "notificationRole",
   "profileRequestId", "ownerAssignmentRequestId", "resolvedAt", "resolvedBy", "resolvedByName", "resolutionNote",
 ]);
@@ -3241,6 +3242,21 @@ function visibleOrdersForNotificationAuth(state = {}, account = {}) {
   const visibleSiteIds = visibleSiteIdsForAccount(account, state);
   if (visibleSiteIds.length >= sites.length) return orders;
   return orders.filter((order) => matchesAnyVisibleSite(order, visibleSiteIds));
+}
+
+function conditionNotificationVisibleOrderIds(state = {}, req) {
+  const accounts = (Array.isArray(state.personnel) ? state.personnel : []).filter(person =>
+    person?.id === req.auth?.account?.id && person?.username === req.auth?.user?.username);
+  const account = accounts.length === 1 ? accounts[0] : null;
+  return new Set(account && isPersonnelAccountEnabled(account)
+    ? visibleOrdersForNotificationAuth(state, account).map(order => String(order?.id ?? "")) : []);
+}
+
+function stationNotificationVisibleForAuth(state = {}, req, notification = {}, visibleOrderIds) {
+  if (notification.type !== "sold_fish_condition") return true;
+  // A notice retains its original recipient, but never retains revoked access
+  // to an order's site. Apply the same rule to list, detail and unread counts.
+  return (visibleOrderIds ?? conditionNotificationVisibleOrderIds(state, req)).has(String(notification.orderId ?? ""));
 }
 
 function stationNotificationForAuth(state = {}, req, notification = {}, options = {}) {
@@ -3350,7 +3366,9 @@ function stationNotificationForAuth(state = {}, req, notification = {}, options 
 
 function stationNotificationPayloadForAuth(state = {}, req, requestedLimit = 100, options = {}) {
   const username = String(req.auth?.user?.username ?? "").trim();
+  const conditionVisibleOrders = conditionNotificationVisibleOrderIds(state, req);
   const allNotifications = notificationsForRecipient(currentStationNotifications(state), username)
+    .filter(notification => stationNotificationVisibleForAuth(state, req, notification, conditionVisibleOrders))
     .filter(notification => notification.type !== "payment_proof" || notification.notificationRole !== "approver" ||
       hasModulePermission(req.auth?.account, "finance", "update"));
   const limit = Math.min(500, Math.max(1, Number(requestedLimit) || 100));
@@ -10110,7 +10128,7 @@ async function handleApi(req, res, url) {
         currentStationNotifications(state),
         req.auth?.user?.username
       ).find((item) => String(item?.id ?? "") === notificationId);
-      if (!notification) {
+      if (!notification || !stationNotificationVisibleForAuth(state, req, notification)) {
         sendJson(req, res, 404, { ok: false, error: "站内信不存在或无权查看" });
         return;
       }
@@ -10232,11 +10250,15 @@ async function handleApi(req, res, url) {
       if (body.all !== true && ids.length === 0) throw new Error("请选择要标记的站内信");
       await client.query("BEGIN");
       const state = await readStationNotificationState(client, { forUpdate: true });
-      const marked = markNotificationsRead(
-        currentStationNotifications(state),
-        req.auth?.user?.username,
-        ids
-      );
+      const conditionVisibleOrders = conditionNotificationVisibleOrderIds(state, req);
+      const requestedIds = new Set(ids.map(String));
+      const visibleIds = notificationsForRecipient(currentStationNotifications(state), req.auth?.user?.username)
+        .filter(notification => stationNotificationVisibleForAuth(state, req, notification, conditionVisibleOrders) &&
+          (body.all === true || requestedIds.has(String(notification.id))))
+        .map(notification => notification.id);
+      const marked = visibleIds.length ? markNotificationsRead(
+        currentStationNotifications(state), req.auth?.user?.username, visibleIds
+      ) : { changed: false, notifications: currentStationNotifications(state) };
       if (marked.changed) {
         await client.query("UPDATE app_state SET data = jsonb_set(data, '{notifications}', $2::jsonb, true), updated_at = now() WHERE id = $1", [
           stateId,
@@ -10244,7 +10266,8 @@ async function handleApi(req, res, url) {
         ]);
       }
       await client.query("COMMIT");
-      const visibleNotifications = notificationsForRecipient(marked.notifications, req.auth?.user?.username);
+      const visibleNotifications = notificationsForRecipient(marked.notifications, req.auth?.user?.username)
+        .filter(notification => stationNotificationVisibleForAuth(state, req, notification, conditionVisibleOrders));
       sendJson(req, res, 200, {
         ok: true,
         unreadCount: visibleNotifications.filter((notification) => !notification?.readAt).length,
@@ -12596,6 +12619,8 @@ async function handleApi(req, res, url) {
            data -> 'sites' AS sites,
            data -> 'tankGroups' AS tank_groups,
            data -> 'personnel' AS personnel,
+           data -> 'orders' AS orders,
+           data -> 'notifications' AS notifications,
            stock_target.stock_item_count,
            stock_target.stock_item,
            (SELECT product_row.product_item
@@ -12668,6 +12693,9 @@ async function handleApi(req, res, url) {
         stock: projectedStockItem ? [projectedStockItem] : [],
         bioRecords: Array.isArray(rows[0]?.bio_records) ? rows[0].bio_records : [],
         personnel: Array.isArray(rows[0]?.personnel) ? rows[0].personnel : [],
+        orders: Array.isArray(rows[0]?.orders) ? rows[0].orders : [],
+        notifications: Array.isArray(rows[0]?.notifications) ? rows[0].notifications : [],
+        products: rows[0]?.stock_product ? [rows[0].stock_product] : [],
       };
       refreshLockedMutationAuth(req, state, { code: "BIO_ACCOUNT_CHANGED" });
       for (const requiredAction of bioRecordRequiredActions(action, { includesRecord: Boolean(body?.record) })) {
@@ -12783,6 +12811,10 @@ async function handleApi(req, res, url) {
         before: [stockItem], after: plan.changedKeys.includes("stock") ? [plan.stockItem] : [],
         account: req.auth.account, source: "bio_details", changedAt: operationLog.time,
       }), bindValue);
+      const conditionNotices = soldFishConditionNotifications({ state, before: [stockItem],
+        after: plan.changedKeys.includes("stock") ? [plan.stockItem] : [], account: req.auth.account,
+        eventId: operationLog.id, changedAt: operationLog.time });
+      if (conditionNotices.added.length) dataExpression = `jsonb_set(${dataExpression}, '{notifications}', ${bindValue(JSON.stringify(conditionNotices.notifications))}::jsonb, true)`;
       const operationLogParam = bindValue(JSON.stringify(operationLog));
       const maxExistingOperationLogsParam = bindValue(Math.max(0, MAX_OPERATION_LOGS - 1));
       dataExpression = `jsonb_set(
@@ -15456,6 +15488,8 @@ async function handleApi(req, res, url) {
         stock: nextStock,
         batches: nextBatches,
         bioRecords: transferRestoration.bioRecords,
+        notifications: soldFishConditionNotifications({ state: { ...state, orders: nextOrders }, before: state.stock,
+          after: nextStock, account: req.auth.account, eventId: operationLog.id, changedAt: operationLog.time }).notifications,
         stockStatusHistory: [
           ...cancellation.stockStatusHistory,
           ...stockStatusChanges({ before: state.stock, after: nextStock.filter((item) =>
@@ -15895,7 +15929,9 @@ async function handleApi(req, res, url) {
       const nextState = {
         ...stateAfterMutation,
         approvalRequests: requests.map((request) => request === approvalRequest ? resolvedRequest : request),
-        notifications: resolvedNotifications.notifications,
+        notifications: soldFishConditionNotifications({ state: { ...stateAfterMutation, notifications: resolvedNotifications.notifications },
+          before: state.stock, after: mutation?.stockUpdates ?? [], account: req.auth.account,
+          eventId: operationLog.id, changedAt: resolvedAt }).notifications,
         operationLogs: pushOperationLog(stateAfterMutation.operationLogs, operationLog),
       };
       await client.query(
@@ -16328,6 +16364,8 @@ async function handleApi(req, res, url) {
 		        };
 		        const nextState = {
 		          ...mutation.nextState,
+		          notifications: soldFishConditionNotifications({ state: mutation.nextState, before: state.stock,
+		            after: mutation.stockUpdates, account: req.auth.account, eventId: operationLog.id, changedAt: operationLog.time }).notifications,
 		          stockStatusHistory: [...(Array.isArray(state.stockStatusHistory) ? state.stockStatusHistory : []),
 		            ...stockStatusChanges({ before: state.stock, after: mutation.stockUpdates,
 		              account: req.auth.account, source: "stock_mutation", changedAt: operationLog.time })],
@@ -16766,6 +16804,9 @@ async function handleApi(req, res, url) {
 		        dataExpression = appendStockStatusHistorySql(dataExpression, statusChanges, (value) => {
 		          updateValues.push(value); return `$${updateValues.length}`;
 		        });
+		        const conditionNotices = soldFishConditionNotifications({ state, before: stock, after: stockUpdates,
+		          account: req.auth.account, eventId: operationLog.id, changedAt: operationLog.time });
+		        if (conditionNotices.added.length) setJsonKey("notifications", conditionNotices.notifications);
 		        setJsonKey("operationLogs", nextOperationLogs);
 		        await client.query(
 		          `UPDATE app_state

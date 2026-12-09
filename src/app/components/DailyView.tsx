@@ -31,6 +31,7 @@ import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { buildStockPriceBaselines, buildStockPriceDetailsPatch, isStockSpecialPrice, stockPriceMode, stockPriceModeLabel } from "../utils/stockPricing";
 import { StockPriceField } from "./StockPriceField";
 import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
+import { FishArchiveSearch } from "./FishArchiveSearch";
 import { mobileFishFeeding, mobileFishFeedingType, mobileFishDiseaseNote, mobileFishStatusSummary } from "../utils/mobileFishStatus";
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory, type StockOrderReleaseEvent } from "./StockOrderReleaseHistory";
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
@@ -377,11 +378,12 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       const p = product(s.productId);
       const pName = normalizeSearchText(p?.name ?? "");
       const code = normalizeSearchText(s.code ?? "");
+      const stockId = normalizeSearchText(s.id);
       const notes = normalizeSearchText(s.notes ?? "");
       const ctx = tankContextBySubId(s.subTankId);
       const gName = ctx ? normalizeSearchText(ctx.group.name) : "";
       const tName = ctx ? normalizeSearchText(ctx.tank.name) : "";
-      if (!pName.includes(term) && !code.includes(term) && !gName.includes(term) && !tName.includes(term) && !notes.includes(term))
+      if (!pName.includes(term) && !code.includes(term) && !stockId.includes(term) && !gName.includes(term) && !tName.includes(term) && !notes.includes(term))
         return false;
     }
     return true;
@@ -1331,11 +1333,12 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                 <Input
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
-                  placeholder="搜索缸位 / 商品名 / 编号 / 备注…"
-                  aria-label="搜索缸位、商品名、编号或备注"
+                  placeholder="搜索在缸鱼 / 缸位 / 编号 / 库存 ID…"
+                  aria-label="搜索在缸鱼、缸位、编号、库存 ID 或备注"
                   className="h-8 w-full pl-9 sm:w-72"
                 />
               </div>
+              <FishArchiveSearch initialQuery={q} orders={allOrders} shipments={allShipments} onOpenOrder={onOpenOrder} />
               <Select value={filterPriceMode} onValueChange={(value: "product" | "manual" | "all") => setFilterPriceMode(value)}>
                 <SelectTrigger className="h-8 w-full sm:w-44" aria-label="筛选价格来源"><SelectValue /></SelectTrigger>
                 <SelectContent>

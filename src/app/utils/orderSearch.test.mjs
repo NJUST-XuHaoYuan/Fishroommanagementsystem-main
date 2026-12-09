@@ -5,7 +5,19 @@ import {
   normalizeOrderFishCode,
   orderSearchRank,
   rankOrderSearchRows,
+  orderFishSearchCodes,
 } from "./orderSearch.ts";
+
+test("historical order search includes lost fish IDs plus original and changed display codes", () => {
+  const fishSearchCodes = orderFishSearchCodes([{ stockItemId: "lost-fish", fishCode: "OLD-1" }], new Map([["lost-fish", { code: "NEW-1", lost: true, sold: true }]]));
+  for (const query of ["lostfish", "old1", "new1"]) assert.equal(orderSearchRank({ fishSearchCodes }, query), 0);
+});
+
+test("original fish still locate their order after replacement, including deleted-stock snapshots", () => {
+  const shipments = [{ itemStockIds: ["original"], damageReplacements: [{ originalStockItemId: "original", originalFishCode: "ORIGINAL-5", replacementStockItemId: "replacement", replacementFishCode: "REPLACE-6" }], damageEvents: [{ replacements: [{ originalStockItemId: "older-original", originalFishCode: "HISTORY-4", replacementStockItemId: "original" }] }] }];
+  const fishSearchCodes = orderFishSearchCodes([{ stockItemId: "replacement" }], new Map(), shipments);
+  for (const query of ["original", "original5", "replace6", "olderoriginal", "history4"]) assert.equal(orderSearchRank({ fishSearchCodes }, query), 0);
+});
 
 test("finds an order by its displayed fish code", () => {
   const order = {

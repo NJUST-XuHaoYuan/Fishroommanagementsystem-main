@@ -1,3 +1,5 @@
+import type { Shipment } from "../store";
+
 export type OrderSearchableRow = {
   searchText?: unknown;
   fishSearchCodes?: readonly unknown[];
@@ -5,6 +7,29 @@ export type OrderSearchableRow = {
 };
 
 export const ORDER_SEARCH_NO_MATCH = Number.POSITIVE_INFINITY;
+
+/** Replaced fish no longer appear in order.items, but retain their shipment history. */
+export function shipmentFishReferences(shipments: readonly Shipment[]) {
+  return shipments.flatMap(shipment => [
+    ...(shipment.itemStockIds ?? []).map(stockItemId => ({ stockItemId, fishCode: "" })),
+    ...(shipment.damageItemStockIds ?? []).map(stockItemId => ({ stockItemId, fishCode: "" })),
+    ...[...(shipment.damageReplacements ?? []), ...(shipment.damageEvents ?? []).flatMap(event => event.replacements ?? [])]
+      .flatMap(item => [
+        { stockItemId: item.originalStockItemId, fishCode: item.originalFishCode || "" },
+        { stockItemId: item.replacementStockItemId, fishCode: item.replacementFishCode || "" },
+      ]),
+  ]);
+}
+
+/** Never restrict historical order lookup to living/available stock. */
+export function orderFishSearchCodes(
+  items: readonly { stockItemId: string; fishCode?: string }[],
+  stockById: ReadonlyMap<string, { code?: string }>,
+  shipments: readonly Shipment[] = [],
+): string[] {
+  return Array.from(new Set([...items, ...shipmentFishReferences(shipments)].flatMap(item => [item.stockItemId, stockById.get(item.stockItemId)?.code, item.fishCode])
+    .map(code => String(code ?? "").trim()).filter(Boolean)));
+}
 
 export function normalizeOrderSearchText(value: unknown): string {
   return String(value ?? "")

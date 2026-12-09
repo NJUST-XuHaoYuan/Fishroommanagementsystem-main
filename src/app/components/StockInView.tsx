@@ -32,6 +32,7 @@ import { buildSpeciesStockGroups } from "../utils/speciesStockGroups";
 import { SpeciesStockProductRow } from "./SpeciesStockProductRow";
 import { BatchReceivingDialog } from "./BatchReceivingDialog";
 import { StockTransferPoolButton } from "./StockTransferDialog";
+import { FishArchiveSearch } from "./FishArchiveSearch";
 
 type StockViewMode = "tank" | "species";
 type StockInViewProps = {
@@ -525,7 +526,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
 	          const p = product(s.productId);
 	          return (
 	            p?.name.toLowerCase().includes(term) ||
-	            String(s.code ?? "").toLowerCase().includes(term)
+	            String(s.code ?? "").toLowerCase().includes(term) || String(s.id ?? "").toLowerCase().includes(term)
 	          );
 	        })
     );
@@ -841,10 +842,12 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
             <Input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder={viewMode === "tank" ? "搜索缸 / 商品 / 编号..." : "搜索品种 / 商品 / 缸位..."}
+              placeholder={viewMode === "tank" ? "搜索在缸鱼 / 缸位 / 编号 / 库存 ID" : "搜索品种 / 商品 / 缸位..."}
+              aria-label="搜索当前库存"
               className="w-full pl-9 sm:w-64"
             />
           </div>
+          <FishArchiveSearch initialQuery={q} orders={allOrders} onOpenOrder={onOpenOrder} />
         </div>
       </div>
       <StatusLegend />

@@ -1,3 +1,4 @@
+import { soldFishConditionNotifications } from "./sold-fish-condition-notifications.mjs";
 import { normalizeMaintenanceMedia } from "./daily-log-save-rules.mjs";
 import { assertMaintenanceExpectedItems, findMaintenanceMutationLog, resolveMaintenanceDeltaByIds, withMaintenanceMutationMetadata } from "./maintenance-save-rules.mjs";
 
@@ -24,7 +25,7 @@ export function createStockLossService(deps) {
     sanitizeDelta, today, nowLocal, maxOperationLogs = 10000 } = deps;
   const authorizeSite = (req, state, siteId) => requireSite(req, state, normalizeSite(siteId), "不能操作未授权场地的损耗记录");
   async function writeSmall(client, key, value) {
-    if (!["stock", "batches"].includes(key)) throw new Error("Unexpected loss field");
+    if (!["stock", "batches", "notifications"].includes(key)) throw new Error("Unexpected loss field");
     await client.query(`UPDATE app_state SET data=jsonb_set(data,'{${key}}',$2::jsonb,true), updated_at=now() WHERE id=$1`, [stateId, JSON.stringify(value)]);
   }
   async function append(client, key, records) {
@@ -55,14 +56,14 @@ export function createStockLossService(deps) {
     await client.query("SELECT 1 FROM app_state WHERE id=$1 FOR UPDATE", [stateId]);
     const row = (await client.query(`SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel, data -> 'tankGroups' AS tank_groups,
       data -> 'stock' AS stock, data -> 'batches' AS batches, data -> 'products' AS products,
-      data -> 'orders' AS orders, data -> 'shipments' AS shipments,
+      data -> 'orders' AS orders, data -> 'shipments' AS shipments, data -> 'notifications' AS notifications,
       COALESCE((SELECT json_agg(item) FROM jsonb_array_elements(COALESCE(data -> 'operationLogs','[]'::jsonb)) AS records(item)
         WHERE item ->> 'operator'=$2 AND item ->> 'clientMutationId'=$3), '[]'::json) AS loss_mutation_logs,
       COALESCE((SELECT json_agg(item) FROM jsonb_array_elements(COALESCE(data -> 'lossRecords','[]'::jsonb)) AS records(item)
         WHERE item ->> 'stockItemId'=ANY($4::text[])), '[]'::json) AS loss_matching_records
       FROM app_state WHERE id=$1`, [stateId, operator, clientMutationId, change.itemIds])).rows[0] ?? {};
     const state = { sites: list(row.sites), personnel: list(row.personnel), tankGroups: list(row.tank_groups), stock: list(row.stock), batches: list(row.batches),
-      products: list(row.products), orders: list(row.orders), shipments: list(row.shipments), operationLogs: list(row.loss_mutation_logs), lossRecords: list(row.loss_matching_records), bioRecords: [] };
+      products: list(row.products), orders: list(row.orders), notifications: list(row.notifications), shipments: list(row.shipments), operationLogs: list(row.loss_mutation_logs), lossRecords: list(row.loss_matching_records), bioRecords: [] };
     refreshAuth(req, state); requirePermission(req, "daily", "delete"); requirePermission(req, "lossRecords", "create");
     const targets = state.stock.filter(item => change.itemIds.includes(text(item.id)));
     if (targets.length !== change.itemIds.length || new Set(targets.map(item => text(item.id))).size !== targets.length) fail("库存鱼已变化，请重新核对选鱼", 409, "MAINTENANCE_STALE");
@@ -102,7 +103,10 @@ export function createStockLossService(deps) {
     const operationLog = withMaintenanceMutationMetadata({ id: createId("log"), time: createdAt, operator, module: "日常管理", action: "删除记录",
       detail: `登记损耗 ${targets.length} 条${reason ? `：${reason}` : ""}`, maintenanceSiteIds: [...new Set(lossRecordUpdates.map(record => record.siteId))] },
       { clientMutationId, digest, delta: { stockUpdates, batchUpdates, bioRecordUpdates, lossRecordUpdates } });
+    const conditionNotices = soldFishConditionNotifications({ state, before: targets, after: stockUpdates,
+      account: req.auth.account, eventId: operationLog.id, changedAt: operationLog.time });
     await writeSmall(client, "stock", nextStock);
+    if (conditionNotices.added.length) await writeSmall(client, "notifications", conditionNotices.notifications);
     if (batchUpdates.length) await writeSmall(client, "batches", nextBatches);
     await append(client, "bioRecords", bioRecordUpdates);
     await append(client, "lossRecords", lossRecordUpdates);

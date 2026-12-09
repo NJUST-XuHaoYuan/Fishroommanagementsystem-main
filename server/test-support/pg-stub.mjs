@@ -244,6 +244,7 @@ function appStateRow(sql, values = []) {
   }
   for (const [stateKey, alias] of [
     ["personnel", "personnel"],
+    ["notifications", "notifications"],
     ["sites", "sites"],
     ["species", "species"],
     ["speciesCategories", "species_categories"],
