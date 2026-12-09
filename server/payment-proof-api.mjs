@@ -9,7 +9,7 @@ import {
 } from "./payment-evidence.mjs";
 import { canSubmitPaymentProof, paymentProofDetail, paymentClaims, planPaymentProofSubmission, planPaymentProofReview } from "./payment-proof-rules.mjs";
 import { isOrderBusinessMutationOwner, resolveOrderBusinessOwner } from "./order-mutation-ownership.mjs";
-import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
+import { receivesFinanceReviewNotifications } from "./finance-review-notification-rules.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -68,7 +68,7 @@ export function createPaymentProofHandler(deps) {
       ? { ...notice, status: "completed", resolvedAt: now, resolution: claim.status } : notice);
     const owner = resolveOrderBusinessOwner(state, order);
     const recipients = reviewing ? owner ? [owner] : [] : list(state.personnel).filter(person =>
-      isPersonnelAccountEnabled(person) && hasPermission(person, "finance", "update") && list(visibleState(state, person).orders).some(item => item.id === order.id));
+      receivesFinanceReviewNotifications(person) && hasPermission(person, "finance", "update") && list(visibleState(state, person).orders).some(item => item.id === order.id));
     return [...recipients.map(person => ({ id: createId("notice"), type: "payment_proof", status: reviewing ? "completed" : "pending",
       title: reviewing ? claim.status === "approved" ? "付款凭证核验通过" : "付款凭证已驳回，请核对补款" : "付款凭证待财务核验",
       message: `订单「${order.orderNo}」付款申报 ¥${Number(claim.amount).toFixed(2)}${claim.rejectionReason ? `；原因：${claim.rejectionReason}` : ""}`,

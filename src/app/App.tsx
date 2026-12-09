@@ -35,6 +35,7 @@ import { WaterQualitySettingsView } from "./components/WaterQualitySettingsView"
 import { mergeWaterQualityRecordSave, type WaterQualityRecordSaveChange } from "./store";
 import { CategorySettingsView } from "./components/CategorySettingsView";
 import { NotificationCenterView } from "./components/NotificationCenter";
+import { createNotificationReadingState } from "./utils/notificationReadingPosition";
 import { Toaster } from "./components/ui/sonner";
 import { normalizePermissions, permissionStateForUser } from "./utils/permissions";
 import { resolveDashboardView } from "./utils/dashboardAccess";
@@ -679,6 +680,13 @@ function AdminApp() {
   const loadedKeysRef = useRef<Set<PersistedKey>>(new Set());
   const viewRef = useRef(view);
   const currentUserKey = userDependencyKey(state.user);
+  const notificationReadingContext = JSON.stringify([currentUserKey, authSessionDependencyKey(), state.user?.account]);
+  // The inbox API spans every site visible to this account, so navigation to a
+  // different order site must not replace the reader's inbox filters/position.
+  const notificationReadingCache = useRef({ context: notificationReadingContext, value: createNotificationReadingState() });
+  if (notificationReadingCache.current.context !== notificationReadingContext) {
+    notificationReadingCache.current = { context: notificationReadingContext, value: createNotificationReadingState() };
+  }
   const currentUserKeyRef = useRef(currentUserKey);
   const previousUserKeyRef = useRef(currentUserKey);
   currentUserKeyRef.current = currentUserKey;
@@ -2247,7 +2255,7 @@ function AdminApp() {
     }
     switch (view) {
       case "dashboard":  return <Dashboard />;
-      case "notifications": return <NotificationCenterView onOpenOrder={requestOpenOrder} onOpenFinance={isMobileWorkbench ? undefined : requestOpenFinanceOrder} financeOnDesktopOnly={isMobileWorkbench} />;
+      case "notifications": return <NotificationCenterView readingState={notificationReadingCache.current.value} onOpenOrder={requestOpenOrder} onOpenFinance={isMobileWorkbench ? undefined : requestOpenFinanceOrder} financeOnDesktopOnly={isMobileWorkbench} />;
       case "species":    return <SpeciesView />;
       case "products":   return <ProductsView />;
       case "tankGroups": return <TankGroupsView />;

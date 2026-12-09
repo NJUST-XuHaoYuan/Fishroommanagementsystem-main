@@ -1,5 +1,5 @@
 import { usePermission } from "../utils/permissions";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Boxes,
@@ -68,6 +68,8 @@ import { Input } from "./ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Textarea } from "./ui/textarea";
 import { usePrivatePersonnelAttachmentPreview } from "./PrivatePersonnelAttachmentPreview";
+import { createNotificationReadingState, type NotificationReadingState } from "../utils/notificationReadingPosition";
+import { useNotificationReadingPosition } from "../utils/useNotificationReadingPosition";
 
 type StockApprovalLinkedOrder = {
   id: string;
@@ -561,11 +563,22 @@ export function NotificationNavBadge({ unreadCount }: { unreadCount: number }) {
   );
 }
 
-export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDesktopOnly = false }: {
+type NotificationCenterProps = {
   onOpenOrder: (orderId: string, siteId?: string) => void;
   onOpenFinance?: (orderId: string, siteId?: string) => void;
   financeOnDesktopOnly?: boolean;
-}) {
+  readingState?: NotificationReadingState;
+};
+
+export function NotificationCenterView(props: NotificationCenterProps) {
+  const { state, activeSiteId } = useStore();
+  const context = JSON.stringify([activeSiteId, state.user?.username, state.user?.role, state.user?.visibleSiteIds, state.user?.account, captureNewCustomerSession()?.key]);
+  const localState = useRef({ context, value: createNotificationReadingState() });
+  if (localState.current.context !== context) localState.current = { context, value: createNotificationReadingState() };
+  return <NotificationCenterContent key={context} {...props} readingState={props.readingState || localState.current.value} />;
+}
+
+function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDesktopOnly = false, readingState }: NotificationCenterProps & { readingState: NotificationReadingState }) {
   const { state, setState } = useStore();
   const financePermission = usePermission("finance");
   const viewerRef = useRef(state.user);
@@ -576,11 +589,14 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
   const [notifications, setNotifications] = useState<StationNotification[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [filter, setFilter] = useState<NotificationFilter>("all");
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
-  const [typeFilter, setTypeFilter] = useState("all");
-  const [senderFilter, setSenderFilter] = useState("all");
+  const [filter, setFilter] = useState<NotificationFilter>(readingState.filters.filter);
+  const [startDate, setStartDate] = useState(readingState.filters.startDate);
+  const [endDate, setEndDate] = useState(readingState.filters.endDate);
+  const [typeFilter, setTypeFilter] = useState(readingState.filters.typeFilter);
+  const [senderFilter, setSenderFilter] = useState(readingState.filters.senderFilter);
+  useLayoutEffect(() => {
+    readingState.filters = { filter, startDate, endDate, typeFilter, senderFilter };
+  }, [readingState, filter, startDate, endDate, typeFilter, senderFilter]);
   const [proofNotification, setProofNotification] = useState<StationNotification | null>(null);
   useEffect(() => { setProofNotification(null); }, [state.user?.username, state.user?.role, state.user?.visibleSiteIds]);
   const [selectedApproval, setSelectedApproval] = useState<StationNotification | null>(null);
@@ -648,6 +664,9 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
     return true;
   }), [facetFilteredNotifications, filter]);
   const hasFacetFilters = Boolean(startDate || endDate || typeFilter !== "all" || senderFilter !== "all");
+  const reading = useNotificationReadingPosition(readingState, !loading && !notificationLoadError,
+    filteredNotifications,
+    Boolean(proofNotification || selectedApproval || selectedProfileApproval || selectedNewCustomerApproval || selectedOwnerAssignment));
 
   const loadNotifications = useCallback(async (silent = false) => {
     const session = captureNewCustomerSession();
@@ -662,6 +681,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
       if (!current()) return;
       if (!response.ok || !result.ok) throw new Error(result.error || "站内信加载失败");
       const loaded = Array.isArray(result.notifications) ? result.notifications : [];
+      reading.beforeListChange();
       setNotifications(loaded);
       setTotalCount(Math.max(loaded.length, Number(result.totalCount ?? loaded.length)));
       setUnreadCount(Math.max(0, Number(result.unreadCount ?? 0)));
@@ -705,6 +725,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
   }): boolean => {
     if (!Array.isArray(result.notifications)) return false;
     const nextUnreadCount = Math.max(0, Number(result.unreadCount ?? 0));
+    reading.beforeListChange();
     setNotifications(result.notifications);
     setTotalCount(Math.max(result.notifications.length, Number(result.totalCount ?? result.notifications.length)));
     setUnreadCount(nextUnreadCount);
@@ -714,6 +735,10 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
 
   const markRead = async (notification: StationNotification) => {
     if (notification.readAt) return;
+    const session = captureNewCustomerSession();
+    const currentSession = () => isNewCustomerSessionCurrent(session, viewerRef.current);
+    if (!currentSession()) return;
+    reading.beforeListChange();
     const readAt = new Date().toISOString();
     setNotifications((current) => current.map((item) =>
       item.id === notification.id ? { ...item, readAt } : item
@@ -726,11 +751,13 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
         body: JSON.stringify({ id: notification.id }),
       });
       const result = await response.json().catch(() => ({}));
+      if (!currentSession()) return;
       if (!response.ok || result.ok === false) throw new Error(result.error || "标记失败");
       const nextUnreadCount = Math.max(0, Number(result.unreadCount ?? 0));
       setUnreadCount(nextUnreadCount);
       notifyNotificationRefresh(nextUnreadCount);
     } catch {
+      if (!currentSession()) return;
       toast.error("标记已读失败，请重试");
       void loadNotifications(true);
     }
@@ -738,6 +765,10 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
 
   const markAllRead = async () => {
     if (unreadCount === 0) return;
+    const session = captureNewCustomerSession();
+    const currentSession = () => isNewCustomerSessionCurrent(session, viewerRef.current);
+    if (!currentSession()) return;
+    reading.beforeListChange();
     const readAt = new Date().toISOString();
     setNotifications((current) => current.map((notification) => ({
       ...notification,
@@ -751,11 +782,13 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
         body: JSON.stringify({ all: true }),
       });
       const result = await response.json().catch(() => ({}));
+      if (!currentSession()) return;
       if (!response.ok || result.ok === false) throw new Error(result.error || "标记失败");
       const nextUnreadCount = Math.max(0, Number(result.unreadCount ?? 0));
       setUnreadCount(nextUnreadCount);
       notifyNotificationRefresh(nextUnreadCount);
     } catch {
+      if (!currentSession()) return;
       toast.error("全部已读保存失败，请重试");
       void loadNotifications(true);
     }
@@ -1104,7 +1137,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
 
   return (
     <>
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+      <div ref={reading.rootRef} tabIndex={-1} onClickCapture={event => reading.rememberAction(event.target)} className="mx-auto flex w-full max-w-6xl flex-col gap-4 outline-none">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md border bg-card text-sky-700">
@@ -1130,7 +1163,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
                 variant={filter === item.value ? "default" : "ghost"}
                 size="sm"
                 className="h-8 shrink-0"
-                onClick={() => setFilter(item.value)}
+                onClick={() => { reading.clearPosition(); setFilter(item.value); }}
               >
                 {item.label}
                 <span className={filter === item.value ? "text-primary-foreground/75" : "text-muted-foreground"}>
@@ -1160,7 +1193,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
               type="date"
               value={startDate}
               max={endDate || undefined}
-              onChange={(event) => setStartDate(event.target.value)}
+              onChange={(event) => { reading.clearPosition(); setStartDate(event.target.value); }}
             />
           </div>
           <div className="grid gap-1.5">
@@ -1172,12 +1205,12 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
               type="date"
               value={endDate}
               min={startDate || undefined}
-              onChange={(event) => setEndDate(event.target.value)}
+              onChange={(event) => { reading.clearPosition(); setEndDate(event.target.value); }}
             />
           </div>
           <div className="grid gap-1.5">
             <label className="text-xs font-medium text-muted-foreground">消息类型</label>
-            <Select value={typeFilter} onValueChange={setTypeFilter}>
+            <Select value={typeFilter} onValueChange={value => { reading.clearPosition(); setTypeFilter(value); }}>
               <SelectTrigger className="w-full" aria-label="消息类型"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部类型</SelectItem>
@@ -1189,7 +1222,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
           </div>
           <div className="grid gap-1.5">
             <label className="text-xs font-medium text-muted-foreground">发件人</label>
-            <Select value={senderFilter} onValueChange={setSenderFilter}>
+            <Select value={senderFilter} onValueChange={value => { reading.clearPosition(); setSenderFilter(value); }}>
               <SelectTrigger className="w-full" aria-label="发件人"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部发件人</SelectItem>
@@ -1205,6 +1238,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
             className="col-span-2 w-full lg:col-span-1 lg:w-auto"
             disabled={!hasFacetFilters}
             onClick={() => {
+              reading.clearPosition();
               setStartDate("");
               setEndDate("");
               setTypeFilter("all");
@@ -1262,6 +1296,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
                 return (
                   <div
                     key={notification.id}
+                    data-notification-id={notification.id}
                     className={`px-4 py-4 sm:px-5 ${notification.readAt ? "bg-card" : "bg-sky-50/60"}`}
                   >
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -1392,7 +1427,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
       </div>
 
       <Dialog open={!!proofNotification} onOpenChange={nextOpen => { if (!nextOpen) setProofNotification(null); }}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
+        <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader><DialogTitle>付款凭证 · {proofNotification?.orderNo || "订单"}</DialogTitle><DialogDescription>此处查看凭证与核验结果，{financeOnDesktopOnly ? "核验请在电脑端财务管理办理。" : "核验操作请前往财务管理。"}</DialogDescription></DialogHeader>
           {proofNotification?.orderId && <OrderPaymentProofPanel key={`notice-proof:${proofNotification.orderId}:${state.user?.username}`} orderId={proofNotification.orderId}
             allowSubmit={false} />}
@@ -1406,7 +1441,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
       </Dialog>
 
       <Dialog open={!!selectedOwnerAssignment} onOpenChange={nextOpen => { if (!nextOpen) setSelectedOwnerAssignment(null); }}>
-        <DialogContent aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+        <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
           <DialogHeader><DialogTitle className="break-words">负责人转交 · {selectedOwnerAssignment?.orderNo || "订单"}</DialogTitle><DialogDescription>核对订单后再确认接手。接收人确认前，当前负责人保持不变。</DialogDescription></DialogHeader>
           {selectedOwnerAssignment?.orderId && <>
             <Button type="button" variant="outline" className="!min-h-[44px] w-fit" onClick={() => { openOrder(selectedOwnerAssignment); setSelectedOwnerAssignment(null); }}><ExternalLink className="size-4" />查看订单</Button>
@@ -1420,7 +1455,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
       <Dialog open={!!selectedNewCustomerApproval} onOpenChange={(nextOpen) => {
         if (!nextOpen) setSelectedNewCustomerApproval(null);
       }}>
-        <DialogContent aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>新客首单审批 · {selectedNewCustomerApproval?.orderNo || "订单"}</DialogTitle>
             <DialogDescription>
@@ -1445,7 +1480,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
           closeStockApproval();
         }
       }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-5xl">
+        <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} className="max-h-[90vh] overflow-y-auto sm:max-w-5xl">
           <DialogHeader>
             <DialogTitle>
               {approvalDecision === "approve"
@@ -1901,7 +1936,7 @@ export function NotificationCenterView({ onOpenOrder, onOpenFinance, financeOnDe
       <Dialog open={!!selectedProfileApproval} onOpenChange={(nextOpen) => {
         if (!nextOpen && !processingProfileApproval) closeProfileApproval();
       }}>
-        <DialogContent className="sm:max-w-4xl">
+        <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} className="sm:max-w-4xl">
           <DialogHeader>
             <DialogTitle>
               {profileDecision === "approve"

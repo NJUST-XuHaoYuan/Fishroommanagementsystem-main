@@ -14,6 +14,7 @@ import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
+import { isFinanceReviewNotification, receivesFinanceReviewNotifications } from "./finance-review-notification-rules.mjs";
 import { createCloudTestRequestGuard, validateCloudTestEnvironment } from "./cloud-test-access.mjs";
 import { createCloudTestMediaResolver } from "./cloud-test-media.mjs";
 import { inspectPreservedVideoFile, preserveOriginalVideoRequested } from "./preserved-video-upload.mjs";
@@ -3244,19 +3245,22 @@ function visibleOrdersForNotificationAuth(state = {}, account = {}) {
   return orders.filter((order) => matchesAnyVisibleSite(order, visibleSiteIds));
 }
 
-function conditionNotificationVisibleOrderIds(state = {}, req) {
+function stationNotificationVisibilityContext(state = {}, req) {
   const accounts = (Array.isArray(state.personnel) ? state.personnel : []).filter(person =>
     person?.id === req.auth?.account?.id && person?.username === req.auth?.user?.username);
   const account = accounts.length === 1 ? accounts[0] : null;
-  return new Set(account && isPersonnelAccountEnabled(account)
+  const visibleOrderIds = new Set(account && isPersonnelAccountEnabled(account)
     ? visibleOrdersForNotificationAuth(state, account).map(order => String(order?.id ?? "")) : []);
+  return { account, visibleOrderIds };
 }
 
-function stationNotificationVisibleForAuth(state = {}, req, notification = {}, visibleOrderIds) {
-  if (notification.type !== "sold_fish_condition") return true;
-  // A notice retains its original recipient, but never retains revoked access
-  // to an order's site. Apply the same rule to list, detail and unread counts.
-  return (visibleOrderIds ?? conditionNotificationVisibleOrderIds(state, req)).has(String(notification.orderId ?? ""));
+function stationNotificationVisibleForAuth(state = {}, req, notification = {}, context) {
+  const financeTask = isFinanceReviewNotification(notification);
+  if (notification.type !== "sold_fish_condition" && !financeTask) return true;
+  // Old reviewer assignments remain in the audit trail, but current role/site
+  // access controls list, detail, unread count and marking read consistently.
+  const { account, visibleOrderIds } = context ?? stationNotificationVisibilityContext(state, req);
+  return (!financeTask || receivesFinanceReviewNotifications(account)) && visibleOrderIds.has(String(notification.orderId ?? ""));
 }
 
 function stationNotificationForAuth(state = {}, req, notification = {}, options = {}) {
@@ -3366,11 +3370,9 @@ function stationNotificationForAuth(state = {}, req, notification = {}, options 
 
 function stationNotificationPayloadForAuth(state = {}, req, requestedLimit = 100, options = {}) {
   const username = String(req.auth?.user?.username ?? "").trim();
-  const conditionVisibleOrders = conditionNotificationVisibleOrderIds(state, req);
+  const notificationVisibility = stationNotificationVisibilityContext(state, req);
   const allNotifications = notificationsForRecipient(currentStationNotifications(state), username)
-    .filter(notification => stationNotificationVisibleForAuth(state, req, notification, conditionVisibleOrders))
-    .filter(notification => notification.type !== "payment_proof" || notification.notificationRole !== "approver" ||
-      hasModulePermission(req.auth?.account, "finance", "update"));
+    .filter(notification => stationNotificationVisibleForAuth(state, req, notification, notificationVisibility));
   const limit = Math.min(500, Math.max(1, Number(requestedLimit) || 100));
   const ordersById = new Map(visibleOrdersForNotificationAuth(state, req.auth?.account)
     .map((order) => [String(order?.id ?? ""), order]));
@@ -10250,10 +10252,10 @@ async function handleApi(req, res, url) {
       if (body.all !== true && ids.length === 0) throw new Error("请选择要标记的站内信");
       await client.query("BEGIN");
       const state = await readStationNotificationState(client, { forUpdate: true });
-      const conditionVisibleOrders = conditionNotificationVisibleOrderIds(state, req);
+      const notificationVisibility = stationNotificationVisibilityContext(state, req);
       const requestedIds = new Set(ids.map(String));
       const visibleIds = notificationsForRecipient(currentStationNotifications(state), req.auth?.user?.username)
-        .filter(notification => stationNotificationVisibleForAuth(state, req, notification, conditionVisibleOrders) &&
+        .filter(notification => stationNotificationVisibleForAuth(state, req, notification, notificationVisibility) &&
           (body.all === true || requestedIds.has(String(notification.id))))
         .map(notification => notification.id);
       const marked = visibleIds.length ? markNotificationsRead(
@@ -10267,7 +10269,7 @@ async function handleApi(req, res, url) {
       }
       await client.query("COMMIT");
       const visibleNotifications = notificationsForRecipient(marked.notifications, req.auth?.user?.username)
-        .filter(notification => stationNotificationVisibleForAuth(state, req, notification, conditionVisibleOrders));
+        .filter(notification => stationNotificationVisibleForAuth(state, req, notification, notificationVisibility));
       sendJson(req, res, 200, {
         ok: true,
         unreadCount: visibleNotifications.filter((notification) => !notification?.readAt).length,
