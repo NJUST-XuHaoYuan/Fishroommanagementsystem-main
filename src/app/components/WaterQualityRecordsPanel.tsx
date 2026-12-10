@@ -55,6 +55,7 @@ type WaterQualityRecordsPanelProps = {
   onDeleteMaintenance?: (log: DailyLog) => void;
   maintenanceSaving?: boolean;
   viewMode?: "page" | "tank";
+  tankRecordType?: "all" | "maintenance" | "water";
 };
 
 type UnifiedTankRecord =
@@ -101,6 +102,7 @@ export function WaterQualityRecordsPanel({
   onDeleteMaintenance,
   maintenanceSaving = false,
   viewMode = "page",
+  tankRecordType = "all",
 }: WaterQualityRecordsPanelProps = {}) {
   const { state, activeSiteId, saveWaterQualityRecord } = useStore();
   const context = `${activeSiteId}:${state.user?.username || ""}:${state.user?.role || ""}:${captureNewCustomerSession()?.key || ""}`;
@@ -121,6 +123,9 @@ export function WaterQualityRecordsPanel({
     if (controlledGroupFilter === undefined) setInternalGroupFilter(groupId);
   };
   const [recordTypeFilter, setRecordTypeFilter] = useState<"all" | "maintenance" | "water">("all");
+  const isTankView = viewMode === "tank";
+  const visibleRecordType = isTankView ? tankRecordType : recordTypeFilter;
+  const tankRecordLabel = tankRecordType === "water" ? "水质记录" : tankRecordType === "maintenance" ? "养护记录" : "养护和水质记录";
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -160,7 +165,7 @@ export function WaterQualityRecordsPanel({
     return [...waterRecords, ...logRecords]
       .filter((item) => {
         if (groupFilter !== "all" && !item.groupIds.includes(groupFilter)) return false;
-        if (recordTypeFilter !== "all" && item.kind !== recordTypeFilter) return false;
+        if (visibleRecordType !== "all" && item.kind !== visibleRecordType) return false;
         const date = item.kind === "water"
           ? localDate(item.record.measuredAt)
           : normalizeBioRecordTime(item.log.date).slice(0, 10);
@@ -169,7 +174,7 @@ export function WaterQualityRecordsPanel({
         return true;
       })
       .sort((a, b) => b.timestamp - a.timestamp);
-  }, [state.tankGroups, state.waterQualityRecords, maintenanceLogs, getMaintenanceGroupId, groupFilter, recordTypeFilter, startDate, endDate]);
+  }, [state.tankGroups, state.waterQualityRecords, maintenanceLogs, getMaintenanceGroupId, groupFilter, visibleRecordType, startDate, endDate]);
 
   const draftParameters = useMemo(() => {
     if (!draft?.tankGroupId) return [];
@@ -286,7 +291,6 @@ export function WaterQualityRecordsPanel({
   const hasFilter = groupFilter !== "all" || recordTypeFilter !== "all" || Boolean(startDate) || Boolean(endDate);
   const canManage = permission.canUpdate || permission.canDelete;
   const isRecordSaving = saving || maintenanceSaving;
-  const isTankView = viewMode === "tank";
 
   const createMaintenance = () => {
     if (!onCreateMaintenance) return;
@@ -299,21 +303,21 @@ export function WaterQualityRecordsPanel({
       {isTankView ? (
         <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="text-sm font-medium">共 {filteredRecords.length} 条记录</div>
-            <div className="mt-0.5 text-xs text-muted-foreground">养护日志和水质记录按时间从新到旧排列</div>
+            <div className="text-sm font-medium">共 {filteredRecords.length} 条{tankRecordLabel}</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">按时间从新到旧排列</div>
           </div>
           {permission.canCreate && (
-            <div className="grid grid-cols-2 gap-2 sm:flex">
-              {onCreateMaintenance && (
-                <Button variant="outline" onClick={createMaintenance} disabled={state.tankGroups.length === 0}>
+            <div className="flex flex-wrap gap-2">
+              {onCreateMaintenance && tankRecordType !== "water" && (
+                <Button variant={tankRecordType === "maintenance" ? "default" : "outline"} onClick={createMaintenance} disabled={state.tankGroups.length === 0}>
                   <ClipboardList className="size-4" />
                   新增养护
                 </Button>
               )}
-              <Button onClick={() => openNewRecord()} disabled={state.tankGroups.length === 0}>
+              {tankRecordType !== "maintenance" && <Button onClick={() => openNewRecord()} disabled={state.tankGroups.length === 0}>
                 <FlaskConical className="size-4" />
                 录入水质
-              </Button>
+              </Button>}
             </div>
           )}
         </div>
@@ -403,7 +407,7 @@ export function WaterQualityRecordsPanel({
       {isTankView ? (
         <div className="divide-y overflow-hidden rounded-lg border bg-card">
           {filteredRecords.length === 0 ? (
-            <div className="px-4 py-12 text-center text-sm text-muted-foreground">该缸暂无养护或水质记录</div>
+            <div className="px-4 py-12 text-center text-sm text-muted-foreground">该缸组暂无{tankRecordLabel}</div>
           ) : filteredRecords.map((item) => (
             <div key={`${item.kind}-${item.id}`} className="grid gap-2.5 p-3 sm:p-4">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">

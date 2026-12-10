@@ -17,7 +17,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { StatusBadge, statusRingClass, statusFrameClass } from "./StatusIcon";
-import { Search, Fish, Camera, Clock, PackageCheck, ShoppingBag, X, Plus, ChevronDown, Video, Download, ArrowRightLeft, AlertTriangle, Check, ClipboardList, FlaskConical, Truck, ExternalLink, Pencil, Trash2, Loader2, UploadCloud } from "lucide-react";
+import { Search, Fish, Camera, Clock, PackageCheck, ShoppingBag, X, Plus, ChevronDown, ChevronRight, Video, Download, ArrowRightLeft, AlertTriangle, Check, ClipboardList, FlaskConical, Truck, ExternalLink, Pencil, Trash2, Loader2, UploadCloud } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./ui/tabs";
 import { toast } from "sonner";
 import { getInventoryOutStockIds, isPhysicallyInTank } from "../utils/inventory";
@@ -96,8 +96,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   const [activeTab, setActiveTab] = useState("visual");
   const [recordGroupFilter, setRecordGroupFilter] = useState("all");
   const [viewRecordGroupId, setViewRecordGroupId] = useState<string | null>(null);
+  const [viewRecordType, setViewRecordType] = useState<"maintenance" | "water">("maintenance");
   const dailyViewRef = useRef<HTMLDivElement>(null);
   const recordScrollSnapshotRef = useRef<{ element: HTMLElement; top: number } | null>(null);
+  const recordTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Bio detail dialog state
   const [bioOpen, setBioOpen] = useState(false);
@@ -299,7 +301,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     return `${visibleValues.join(" · ")}${values.length > visibleValues.length ? ` · 另 ${values.length - visibleValues.length} 项` : ""}`;
   };
 
-  const openGroupRecords = (groupId: string) => {
+  const openGroupRecords = (groupId: string, recordType: "maintenance" | "water", trigger: HTMLButtonElement) => {
+    recordTriggerRef.current = trigger;
     let scrollElement = dailyViewRef.current?.parentElement ?? null;
     while (scrollElement) {
       const style = window.getComputedStyle(scrollElement);
@@ -311,6 +314,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       : document.documentElement;
     const snapshotElement = scrollElement ?? fallbackScrollElement;
     recordScrollSnapshotRef.current = { element: snapshotElement, top: snapshotElement.scrollTop };
+    setViewRecordType(recordType);
     setViewRecordGroupId(groupId);
   };
   const closeGroupRecords = () => {
@@ -320,6 +324,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     window.requestAnimationFrame(() => {
       snapshot.element.scrollTop = snapshot.top;
       recordScrollSnapshotRef.current = null;
+      if (recordTriggerRef.current?.isConnected) recordTriggerRef.current.focus({ preventScroll: true });
+      recordTriggerRef.current = null;
     });
   };
   const viewRecordGroup = viewRecordGroupId
@@ -1362,7 +1368,6 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               const isGroupExpanded = expandedGroupIds.has(g.id);
               const subTanks = visibleSubTanks(g);
               const visibleStockCount = subTanks.reduce((sum, t) => sum + stockBySub(t.id).length, 0);
-              const recordCount = groupLogs.length + groupWaterRecords.length;
               return (
               <Card key={g.id} className="p-3 border border-sky-200 bg-sky-50/30">
                 <div className={isGroupExpanded ? "mb-2.5 grid gap-2.5" : "grid gap-2.5"}>
@@ -1387,61 +1392,43 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                         <div className="truncate text-xs text-muted-foreground">{g.location}</div>
                       </div>
                     </button>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2 md:justify-end">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-8 flex-1 border-slate-200 px-2.5 text-slate-700 hover:bg-white sm:flex-none"
-                        onClick={() => openGroupRecords(g.id)}
-                      >
-                        <ClipboardList className="size-3.5 mr-1" />
-                        查看记录{recordCount > 0 ? ` ${recordCount}` : ""}
-                      </Button>
-                      {permission.canCreate && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-8 flex-1 border-sky-200 px-2.5 text-sky-600 hover:bg-sky-50 sm:flex-none"
-                          onClick={() => openNewLogForGroup(g.id)}
-                        >
-                          <Plus className="size-3.5 mr-1" />
-                          新增养护
-                        </Button>
-                      )}
-                    </div>
                   </div>
                   <div className="grid gap-1.5 border-t border-sky-100 pt-2 sm:grid-cols-2 sm:gap-3">
                     <button
                       type="button"
-                      className="flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-white/80"
-                      onClick={() => openGroupRecords(g.id)}
+                      aria-label={`${g.name}最新养护，查看养护记录${permission.canCreate ? "或录入" : ""}`}
+                      aria-haspopup="dialog"
+                      className="flex min-h-11 min-w-0 items-center gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+                      onClick={(event) => openGroupRecords(g.id, "maintenance", event.currentTarget)}
                     >
                       <Clock className="mt-0.5 size-3.5 shrink-0 text-sky-700" />
-                      <span className="min-w-0 text-xs">
+                      <span className="min-w-0 flex-1 text-xs">
                         <span className="mr-1.5 font-semibold text-slate-700">最新养护</span>
                         {latestLog ? (
                           <span className="text-slate-600">{formatBioRecordTime(latestLog.date)} · {latestLog.action || "未填写操作"}</span>
                         ) : (
-                          <span className="text-muted-foreground">暂无记录</span>
+                          <span className="text-muted-foreground">{groupLogs.length > 0 ? `历史记录 ${groupLogs.length} 条` : "暂无记录"}</span>
                         )}
                       </span>
+                      <ChevronRight className="size-4 shrink-0 text-sky-700" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
-                      className="flex min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-white/80"
-                      onClick={() => openGroupRecords(g.id)}
+                      aria-label={`${g.name}最新水质，查看水质记录${permission.canCreate ? "或录入" : ""}`}
+                      aria-haspopup="dialog"
+                      className="flex min-h-11 min-w-0 items-center gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+                      onClick={(event) => openGroupRecords(g.id, "water", event.currentTarget)}
                     >
                       <FlaskConical className="mt-0.5 size-3.5 shrink-0 text-cyan-700" />
-                      <span className="min-w-0 text-xs">
+                      <span className="min-w-0 flex-1 text-xs">
                         <span className="mr-1.5 font-semibold text-slate-700">最新水质</span>
                         {latestWaterRecord ? (
                           <span className="text-slate-600">{isoToDatetimeLocal(latestWaterRecord.measuredAt).replace("T", " ")} · 共用水体 · {formatWaterSummary(latestWaterRecord.values)}</span>
                         ) : (
-                          <span className="text-muted-foreground">暂无记录</span>
+                          <span className="text-muted-foreground">{groupWaterRecords.length > 0 ? `历史记录 ${groupWaterRecords.length} 条` : "暂无记录"}</span>
                         )}
                       </span>
+                      <ChevronRight className="size-4 shrink-0 text-cyan-700" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -1652,7 +1639,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       </Tabs>
 
       {/* Keep tank-context records over the tank view so closing returns to the same position. */}
-      <Dialog open={Boolean(viewRecordGroupId)} onOpenChange={(open) => !open && closeGroupRecords()}>
+      <Dialog open={Boolean(viewRecordGroupId) && !logOpen} onOpenChange={(open) => !open && closeGroupRecords()}>
         <DialogContent
           aria-describedby={undefined}
           className="flex max-h-[90dvh] w-[min(96vw,56rem)] max-w-[96vw] flex-col overflow-hidden sm:max-w-4xl"
@@ -1661,8 +1648,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
         >
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2 pr-6 text-left">
-              <ClipboardList className="size-5 shrink-0 text-sky-700" />
-              <span>{viewRecordGroup?.name ?? "缸组"}养护与水质</span>
+              {viewRecordType === "water" ? <FlaskConical className="size-5 shrink-0 text-cyan-700" /> : <ClipboardList className="size-5 shrink-0 text-sky-700" />}
+              <span>{viewRecordGroup?.name ?? "缸组"} · {viewRecordType === "water" ? "水质记录" : "养护记录"}</span>
             </DialogTitle>
             {viewRecordGroup?.location && (
               <div className="text-left text-sm text-muted-foreground">{viewRecordGroup.location}</div>
@@ -1674,17 +1661,12 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                 maintenanceLogs={state.logs ?? []}
                 groupFilter={viewRecordGroupId}
                 getMaintenanceGroupId={logGroupId}
-                onCreateMaintenance={(groupId) => {
-                  closeGroupRecords();
-                  openNewLogForGroup(groupId);
-                }}
-                onEditMaintenance={(log) => {
-                  closeGroupRecords();
-                  editLog(log);
-                }}
+                onCreateMaintenance={openNewLogForGroup}
+                onEditMaintenance={editLog}
                 onDeleteMaintenance={deleteLog}
                 maintenanceSaving={logSaving}
                 viewMode="tank"
+                tankRecordType={viewRecordType}
               />
             )}
           </div>
