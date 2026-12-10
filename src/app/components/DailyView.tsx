@@ -32,6 +32,7 @@ import { buildStockPriceBaselines, buildStockPriceDetailsPatch, isStockSpecialPr
 import { StockPriceField } from "./StockPriceField";
 import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
 import { FishArchiveSearch } from "./FishArchiveSearch";
+import { OffTankTreatmentControl } from "./OffTankTreatmentControl";
 import { mobileFishFeeding, mobileFishFeedingType, mobileFishDiseaseNote, mobileFishStatusSummary } from "../utils/mobileFishStatus";
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory, type StockOrderReleaseEvent } from "./StockOrderReleaseHistory";
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
@@ -1581,7 +1582,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                           className={`relative size-9 rounded overflow-hidden bg-muted hover:opacity-80 transition-opacity cursor-pointer ${
                                             selected ? "ring-2 ring-emerald-500 ring-offset-2" : statusRingClass(s.status, s.sold)
                                           }`}
-                                          title={`${p?.name ?? ""}${s.code ? ` · 编号：${s.code}` : ""} · 售价：¥${Number(s.basePrice ?? 0).toFixed(2)} · ${stockPriceModeLabel(stockPriceMode(s, p))} · ${mobileFishStatusSummary(s.status, mobileFishFeeding(s), mobileFishFeedingType(s), mobileFishDiseaseNote(s))}${s.notes ? " · " + s.notes : ""}`}
+                                          title={`${p?.name ?? ""}${s.code ? ` · 编号：${s.code}` : ""} · 售价：¥${Number(s.basePrice ?? 0).toFixed(2)} · ${stockPriceModeLabel(stockPriceMode(s, p))} · ${mobileFishStatusSummary(s.status, mobileFishFeeding(s), mobileFishFeedingType(s), mobileFishDiseaseNote(s))}${s.offTankTreatment ? ` · 缸外治疗：桶 ${s.offTankTreatment.bucketNo}` : ""}${s.notes ? " · " + s.notes : ""}`}
                                         >
                                           {iconUrl ? (
                                             <ImageWithFallback src={iconUrl} alt={p?.name ?? ""} className="size-full object-cover" />
@@ -1600,6 +1601,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                               {priceBadgeText(s)}
                                             </span>
                                           )}
+                                          {s.offTankTreatment && <span className="absolute right-0 top-0 z-20 max-w-full truncate rounded-bl bg-violet-100 px-0.5 text-[8px] font-bold leading-3 text-violet-900">桶{s.offTankTreatment.bucketNo}</span>}
                                           <StatusBadge sold={s.sold} />
                                           {selected && (
                                             <div className="absolute inset-0 z-10 bg-emerald-500/35 flex items-center justify-center">
@@ -1764,6 +1766,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               </div>
             </div>
 
+            {bioOpen && bioItem && <OffTankTreatmentControl item={bioItem} disabled={recordActionSaving || recordMediaUploading || conditionSaving} onSaved={() => setBioHistoryRevision(value => value + 1)} />}
+
             {bioOpen && bioItemId && <StockStatusHistoryPanel key={`${bioItemId}:${bioHistoryRevision}`} stockItemId={bioItemId} />}
 
             {/* 时间轴 */}
@@ -1797,8 +1801,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                         <div className="flex flex-wrap items-center gap-2">
                           {ev.type === "stock_in" && <PackageCheck className="size-3.5 text-sky-600" />}
                           {ev.type === "record" && ev.sourceType === "dailyLog" && <ClipboardList className="size-3.5 text-blue-600" />}
-                          {ev.type === "record" && (stockTransferRecordLabel(ev.sourceType) || ev.sourceType === "shipmentCancellation") && <ArrowRightLeft className="size-3.5 text-emerald-600" />}
-                          {ev.type === "record" && ev.sourceType !== "dailyLog" && ev.sourceType !== "shipmentCancellation" && !stockTransferRecordLabel(ev.sourceType) && <Camera className="size-3.5 text-emerald-600" />}
+                          {ev.type === "record" && (stockTransferRecordLabel(ev.sourceType) || (ev.sourceType === "shipmentCancellation" || ev.sourceType === "offTankTreatment")) && <ArrowRightLeft className="size-3.5 text-emerald-600" />}
+                          {ev.type === "record" && ev.sourceType !== "dailyLog" && ev.sourceType !== "shipmentCancellation" && ev.sourceType !== "offTankTreatment" && !stockTransferRecordLabel(ev.sourceType) && <Camera className="size-3.5 text-emerald-600" />}
                           {ev.type === "sold" && <ShoppingBag className="size-3.5 text-yellow-600" />}
                           {ev.type === "shipment" && <Truck className="size-3.5 text-violet-600" />}
                           <span className={`text-xs ${
@@ -1816,7 +1820,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                   ? "物流"
                                   : ev.sourceType === "dailyLog"
                                     ? "缸组养护"
-                                    : ev.sourceType === "stockLoss" ? "损耗记录" : ev.sourceType === "shipmentCancellation" ? "取消出库回缸核对" : stockTransferRecordLabel(ev.sourceType) || "观察/治疗记录"}
+                                    : ev.sourceType === "offTankTreatment" ? "缸外治疗" : ev.sourceType === "stockLoss" ? "损耗记录" : ev.sourceType === "shipmentCancellation" ? "取消出库回缸核对" : stockTransferRecordLabel(ev.sourceType) || "观察/治疗记录"}
                           </span>
                         </div>
                         <span className="text-xs tabular-nums text-muted-foreground">{formatBioRecordTime(ev.date)}</span>
@@ -1866,8 +1870,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                       {ev.type === "record" && (
                         <>
                           {ev.text && <p className="text-foreground">{ev.text}</p>}
-                          <div className="mt-2"><MaintenancePublicVisibilityControl kind="bio" recordId={ev.id} hidden={ev.publicHidden} groupRecord={ev.sourceType === "dailyLog"} /></div>
-                          {(stockTransferRecordLabel(ev.sourceType) || ev.sourceType === "shipmentCancellation") && <p className="mt-1 text-xs text-muted-foreground">系统留存记录，不可修改或删除{ev.operator ? `；操作员：${ev.operator}` : ""}</p>}
+                          {ev.sourceType !== "offTankTreatment" && <div className="mt-2"><MaintenancePublicVisibilityControl kind="bio" recordId={ev.id} hidden={ev.publicHidden} groupRecord={ev.sourceType === "dailyLog"} /></div>}
+                          {(stockTransferRecordLabel(ev.sourceType) || (ev.sourceType === "shipmentCancellation" || ev.sourceType === "offTankTreatment")) && <p className="mt-1 text-xs text-muted-foreground">系统留存记录，不可修改或删除{ev.operator ? `；操作员：${ev.operator}` : ""}</p>}
                           {ev.sourceType === "dailyLog" && (
                             <p className="mt-1 text-xs text-blue-700">
                               来自养护日志
@@ -1932,7 +1936,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                               ))}
                             </div>
                           )}
-                          {ev.sourceType !== "dailyLog" && ev.sourceType !== "stockLoss" && ev.sourceType !== "shipmentCancellation" && !stockTransferRecordLabel(ev.sourceType) && (permission.canUpdate || permission.canDelete) && (
+                          {ev.sourceType !== "dailyLog" && ev.sourceType !== "stockLoss" && ev.sourceType !== "shipmentCancellation" && ev.sourceType !== "offTankTreatment" && !stockTransferRecordLabel(ev.sourceType) && (permission.canUpdate || permission.canDelete) && (
                             editingRecordId === ev.id ? (
                               <div className="mt-3 grid gap-3 border-t pt-3">
                                 <div className="grid gap-1.5">

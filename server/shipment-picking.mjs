@@ -1,4 +1,5 @@
 import { isPlatformOrderSource, orderSourceLabel, platformOrderNoForOrder } from "./order-source-rules.mjs";
+import { hasOffTankTreatment } from "./off-tank-treatment.mjs";
 
 const text = value => String(value ?? "").trim();
 const list = value => Array.isArray(value) ? value : [];
@@ -39,6 +40,7 @@ export function buildPickingSlip(state, order, shipment, { operator = "", operat
       ? text(transfer?.dispatchSiteId || stock?.siteId) : text(tank?.group.siteId || stock?.siteId);
     const groupName = !inTransfer ? text(tank?.group.name) : "";
     const tankName = !inTransfer ? text(tank?.tank.name) : "";
+    const treatment = !inTransfer && hasOffTankTreatment(stock) ? stock.offTankTreatment : null;
     return {
       stockItemId: text(stockItemId), fishCode: text(stock?.code || line?.fishCode), productId,
       productName: text(product?.name || line?.productName) || "未找到商品档案", size: text(product?.size || line?.size),
@@ -46,8 +48,9 @@ export function buildPickingSlip(state, order, shipment, { operator = "", operat
       siteId: actualSite, siteName: siteName(actualSite),
       tankGroupId: !inTransfer ? text(tank?.group.id) : "", tankGroupName: groupName,
       subTankId: !inTransfer ? text(tank?.tank.id) : "", subTankName: tankName,
-      locationKind: inTransfer ? "transfer" : tank ? "tank" : "unknown",
+      locationKind: inTransfer ? "transfer" : treatment ? "treatment" : tank ? "tank" : "unknown",
       location: inTransfer ? `${siteName(actualSite) || "场地待核对"} · 移缸在途直接出库（未入缸）`
+        : treatment ? `${siteName(actualSite) || "当前场地"} / 治疗桶 ${treatment.bucketNo}`
         : tank ? [siteName(actualSite), groupName, tankName].filter(Boolean).join(" / ") : "原始缸位未留存，请核对",
     };
   });

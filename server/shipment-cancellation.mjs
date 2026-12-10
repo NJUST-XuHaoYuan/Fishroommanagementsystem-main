@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { projectedShippedOutStockIds } from "./shipment-inventory-integrity.mjs";
 import { isStockInTransfer } from "./stock-transfer-rules.mjs";
 import { restoreCancelledTransferDispatch } from "./stock-transfer-dispatch.mjs";
+import { hasOffTankTreatment } from "./off-tank-treatment.mjs";
 
 const list = (value) => Array.isArray(value) ? value : [];
 const text = (value) => String(value ?? "").trim();
@@ -111,7 +112,7 @@ export function shipmentCancellationReview(state, shipment, order, { visibleSite
         text(candidate.productId) === text(stock.productId) && text(candidate.batchId) === text(stock.batchId) &&
         candidateTank && candidateTank.siteId === text(candidate.siteId) &&
         !candidate.sold && ["healthy", "feeding", "sick"].includes(candidate.status) && !candidate.lost && !isStockInTransfer(candidate) &&
-        !candidate.tankTransfer && !outIds.has(candidateId) && !reservedIds.has(candidateId) &&
+        !candidate.tankTransfer && !hasOffTankTreatment(candidate) && !outIds.has(candidateId) && !reservedIds.has(candidateId) &&
         !pendingStockReference(state, candidateId) &&
         !list(state.bioRecords).some((record) => text(record.stockItemId) === candidateId &&
           String(record.sourceType ?? "").startsWith("stockTransfer"));

@@ -14,7 +14,7 @@ export type ShipmentPickingItem = {
   subTankId: string;
   subTankName: string;
   location: string;
-  locationKind: "tank" | "transfer" | "unknown";
+  locationKind: "tank" | "transfer" | "treatment" | "unknown";
 };
 
 export type ShipmentPickingSlip = {
@@ -78,7 +78,7 @@ export function isPickingEntryForShipment(value: unknown, shipmentId: string): v
   return slip.items.every(item => {
     if (!item || typeof item.stockItemId !== "string" || !item.stockItemId.trim() || ids.has(item.stockItemId)
       || typeof item.productName !== "string" || typeof item.location !== "string"
-      || !["tank", "transfer", "unknown"].includes(item.locationKind)) return false;
+      || !["tank", "transfer", "treatment", "unknown"].includes(item.locationKind)) return false;
     ids.add(item.stockItemId);
     return true;
   });

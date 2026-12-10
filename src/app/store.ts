@@ -250,6 +250,37 @@ export type StockTransferHistoryItem = StockTransferListItem & {
   dispatchSiteName?: string;
 };
 
+export type OffTankTreatment = {
+  id: string;
+  revision: string;
+  bucketNo: string;
+  siteId: string;
+  originSubTankId: string;
+  startedAt: string;
+  operator: string;
+};
+
+export type OffTankBucketOccupant = { stockItemId: string; code: string; productName: string };
+
+export type OffTankTreatmentChange = {
+  stockItemId: string;
+  action: "start" | "changeBucket" | "end";
+  bucketNo?: string;
+  expectedRevision: string;
+  expectedSubTankId: string;
+  clientMutationId: string;
+  acknowledgedOccupantIds?: string[];
+};
+
+export type OffTankTreatmentSaveResult = {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  conflict?: boolean;
+  occupants?: OffTankBucketOccupant[];
+  stockItem?: StockItem;
+};
+
 export type StockItem = {
   id: string;
   siteId?: string;
@@ -267,6 +298,10 @@ export type StockItem = {
   feedingType?: string;
   /** 疾病状态的可选说明；恢复健康时清空当前标注，历史仍保留。 */
   diseaseNote?: string;
+  /** 临时治疗位置，保留原缸位。仅专用接口可修改。 */
+  offTankTreatment?: OffTankTreatment;
+  /** 治疗结束后仍保留版本，防止过期页面重新占桶。 */
+  offTankTreatmentRevision?: string;
   tankTransfer?: StockTankTransfer;
   /** 是否已售（由销售模块写入，与健康状态独立） */
   sold?: boolean;
@@ -1335,6 +1370,7 @@ export type StoreContextType = {
   saveLossReason: (change: LossReasonSaveChange) => Promise<MaintenanceSaveResult>;
   saveMaintenanceAction: (change: MaintenanceSaveChange) => Promise<MaintenanceSaveResult>;
   saveBioRecordChange: (change: BioRecordSaveChange) => Promise<BioRecordSaveResult>;
+  saveOffTankTreatment: (change: OffTankTreatmentChange) => Promise<OffTankTreatmentSaveResult>;
   saveMaintenancePublicVisibility: (change: { kind: "bio" | "daily"; recordId: string; hidden: boolean; expectedHidden: boolean }) => Promise<BioRecordSaveResult>;
   saveTankGroupChange: (change: {
     mode: "upsertGroup" | "deleteGroup" | "upsertSubTank" | "deleteSubTank";
@@ -1584,6 +1620,7 @@ export const StoreContext = createContext<StoreContextType>({
   saveLossReason: async () => ({ ok: false, error: "损耗原因保存功能尚未初始化" }),
   saveMaintenanceAction: async () => ({ ok: false, error: "维护保存功能尚未初始化" }),
   saveBioRecordChange: async () => ({ ok: false, error: "生物记录保存功能尚未初始化" }),
+  saveOffTankTreatment: async () => ({ ok: false, error: "缸外治疗功能尚未初始化" }),
   saveMaintenancePublicVisibility: async () => ({ ok: false, error: "展示设置尚未初始化" }),
   saveTankGroupChange: async () => false,
   saveDailyLog: async () => false,

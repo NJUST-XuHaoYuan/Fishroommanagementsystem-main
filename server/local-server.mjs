@@ -1,4 +1,5 @@
 import { preserveLegacyStockCondition, stockFeeding, stockFeedingType, stockDiseaseNote, applyStockCondition } from "./stock-condition.mjs";
+import { createOffTankTreatmentHandler, hasOffTankTreatment, preserveServerOwnedOffTankTreatment, reconcileOffTankTreatmentLifecycle } from "./off-tank-treatment.mjs";
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -4335,7 +4336,7 @@ function applyStockMutationToState(state = {}, change = {}, operator = "system",
   let upsertItems = (Array.isArray(change?.upsert) ? change.upsert : []).map((item) => {
     const stockId = String(item?.id ?? "").trim();
     const existing = pricingExistingById.get(stockId);
-    const protectedItem = preserveLegacyStockCondition(preserveReceivingStockIdentity(preserveServerOwnedTankTransfer(item, existing), existing), existing);
+    const protectedItem = preserveServerOwnedOffTankTreatment(preserveLegacyStockCondition(preserveReceivingStockIdentity(preserveServerOwnedTankTransfer(item, existing), existing), existing), existing);
     return normalizeStockItem(normalizeStockPricing(
       protectedItem,
       pricingProductById.get(String(item?.productId ?? "").trim()),
@@ -4448,7 +4449,10 @@ function applyStockMutationToState(state = {}, change = {}, operator = "system",
   for (const item of upsertItems) {
     if (!existingIds.has(item.id)) changedStock.push(item);
   }
-  const nextStock = setStockSoldForOrders({ ...state, stock: changedStock, shipments: nextShipments }, nextOrders, state);
+  const lifecycle = reconcileOffTankTreatmentLifecycle(state, { ...state,
+    stock: setStockSoldForOrders({ ...state, stock: changedStock, shipments: nextShipments }, nextOrders, state),
+    shipments: nextShipments }, { operator, createId: uid, date: nowDatetimeInChina() });
+  const nextStock = lifecycle.state.stock;
   const nextBatches = refreshBatchStockCounts(batches, nextStock);
   const upsertIdSet = new Set(upsertItems.map((item) => String(item?.id ?? "")));
   const stockUpdates = nextStock.filter((item) => upsertIdSet.has(String(item?.id ?? "")));
@@ -4488,6 +4492,7 @@ function applyStockMutationToState(state = {}, change = {}, operator = "system",
     batches: nextBatches,
     orders: nextOrders,
     shipments: nextShipments,
+    ...(lifecycle.bioRecords.length ? { bioRecords: lifecycle.state.bioRecords } : {}),
     ...(deleteIdSet.size > 0 && state.publicCatalogPolicy ? {
       publicCatalogPolicy: {
         ...state.publicCatalogPolicy,
@@ -4507,6 +4512,7 @@ function applyStockMutationToState(state = {}, change = {}, operator = "system",
     shipmentUpdates,
     stockUpdates,
     batchUpdates,
+    bioRecordUpdates: lifecycle.bioRecords,
     affectedOrderCount: affectedOrderIds.size,
     operationLog,
     upsertItems,
@@ -4858,7 +4864,7 @@ function activeStockItemsInTankGroup(state = {}, tankGroupId, subTankId = "") {
   );
   const shippedIds = shippedOutStockIds(state);
   return (Array.isArray(state.stock) ? state.stock : [])
-    .filter((item) => subTankIds.has(String(item?.subTankId ?? "")) && (!subTankId || String(item?.subTankId ?? "") === subTankId) && isPhysicallyInTank(item, shippedIds));
+    .filter((item) => subTankIds.has(String(item?.subTankId ?? "")) && (!subTankId || String(item?.subTankId ?? "") === subTankId) && isPhysicallyInTank(item, shippedIds) && !hasOffTankTreatment(item));
 }
 
 function dailyLogRecordText(log = {}) {
@@ -9000,6 +9006,14 @@ const handleTankGroupLegacyHistoryApi = createTankGroupLegacyHistoryHandler({
   requireSite: requireVisibleSiteForAuth, hasPermission: hasModulePermission,
 });
 
+const handleOffTankTreatmentApi = createOffTankTreatmentHandler({
+  pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMaintenanceMutationAuth,
+  requireSite: requireVisibleSiteForAuth, requirePermission: requireModulePermissionForAuth,
+  operatorFor: authenticatedOperator, createId: uid, findTank: findSubTank, normalizeSite: normalizeSiteId,
+  shippedIdsFor: shippedOutStockIds, isInTank: isPhysicallyInTank,
+  sanitizeDelta: sanitizedMaintenanceDeltaForAuth, nowLocal: nowDatetimeInChina, maxOperationLogs: MAX_OPERATION_LOGS,
+});
+
 const stockLossService = createStockLossService({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMaintenanceMutationAuth,
   requireSite: requireVisibleSiteForAuth, hasPermission: hasModulePermission, requirePermission: requireModulePermissionForAuth,
@@ -12922,6 +12936,7 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (await handleOffTankTreatmentApi(req, res, url)) return;
   if (await handlePurchaseBatchApi(req, res, url)) return;
   if (await handleBatchReceivingApi(req, res, url)) return;
   if (await handleTankGroupLegacyHistoryApi(req, res, url)) return;
@@ -14878,14 +14893,15 @@ async function handleApi(req, res, url) {
           ? `订单「${order.orderNo}」自提出库 ${selectedItemIds.length} 条商品，等待打包前视频及确认自提`
           : `订单「${order.orderNo}」出库 ${selectedItemIds.length} 条商品${transferDispatchPlan ? `，其中在途直接出库 ${transferDispatchPlan.items.length} 条，实际发货场地「${transferDispatchPlan.siteName}」（未入缸）` : ""}`,
       };
-      const nextState = {
+      const treatmentLifecycle = reconcileOffTankTreatmentLifecycle(state, {
         ...state,
         orders: nextOrders,
         shipments: nextShipments,
         ...transferChanges,
         notifications: nextNotifications,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
-      };
+      }, { operator, createId: uid, date: nowDatetimeInChina(), shippedIds: shippedOutStockIds({ ...state, shipments: nextShipments, orders: nextOrders }) });
+      const nextState = treatmentLifecycle.state;
       await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
@@ -14896,6 +14912,7 @@ async function handleApi(req, res, url) {
         shipments: visibleNextState.shipments,
         stock: visibleNextState.stock,
         inventoryProjection: visibleNextState.inventoryProjection,
+        bioRecordUpdates: sanitizedMaintenanceDeltaForAuth(nextState, { bioRecordUpdates: treatmentLifecycle.bioRecords }, req.auth?.account).bioRecordUpdates,
         operationLog,
       });
     } catch (error) {
@@ -15694,7 +15711,13 @@ async function handleApi(req, res, url) {
 	      // generic edit. Append the new server-generated entries in PostgreSQL
 	      // below, while keeping the in-memory candidate limited to validation
 	      // dependencies and actually patched fields.
-	      const nextState = { ...stateWithoutLogs };
+	      const treatmentLifecycle = Object.keys(patch).some(key => key === "orders" || key === "shipments")
+            ? reconcileOffTankTreatmentLifecycle(current, stateWithoutLogs, {
+                operator: authenticatedOperator(req), createId: uid, date: nowDatetimeInChina(), shippedIds: shippedOutStockIds(stateWithoutLogs),
+              }) : { state: stateWithoutLogs, bioRecords: [] };
+          const nextState = { ...treatmentLifecycle.state };
+          // History is not loaded for generic patches; append only server events.
+          delete nextState.bioRecords;
 	      delete nextState.operationLogs;
 
       const persistedKeys = STATE_KEYS.filter((key) =>
@@ -15702,7 +15725,7 @@ async function handleApi(req, res, url) {
         Object.prototype.hasOwnProperty.call(nextState, key) &&
         stableJson(persistedCurrent[key]) !== stableJson(nextState[key])
       );
-      if (persistedKeys.length > 0 || appliedOperationLogs.length > 0) {
+      if (persistedKeys.length > 0 || appliedOperationLogs.length > 0 || treatmentLifecycle.bioRecords.length > 0) {
         let dataExpression = "data";
         const updateValues = [stateId];
         if (persistedKeys.some((key) => ["orders", "shipments", "customers", "personnel"].includes(key))) {
@@ -15727,6 +15750,10 @@ async function handleApi(req, res, url) {
         for (const key of persistedKeys) {
           updateValues.push(JSON.stringify(nextState[key] ?? null));
           dataExpression = `jsonb_set(${dataExpression}, '{${key}}', $${updateValues.length}::jsonb, true)`;
+        }
+        if (treatmentLifecycle.bioRecords.length > 0) {
+          updateValues.push(JSON.stringify(treatmentLifecycle.bioRecords));
+          dataExpression = `jsonb_set(${dataExpression}, '{bioRecords}', COALESCE(data -> 'bioRecords', '[]'::jsonb) || $${updateValues.length}::jsonb, true)`;
         }
         if (appliedOperationLogs.length > 0) {
           updateValues.push(JSON.stringify(appliedOperationLogs));
@@ -15948,6 +15975,7 @@ async function handleApi(req, res, url) {
             batchUpdates: mutation.batchUpdates,
             orderUpdates: mutation.orderUpdates,
             shipmentUpdates: mutation.shipmentUpdates,
+            bioRecordUpdates: mutation.bioRecordUpdates,
           }
         : null;
       sendJson(req, res, 200, {
@@ -16397,6 +16425,7 @@ async function handleApi(req, res, url) {
           orderUpdates: visibleOrderUpdates,
           shipmentUpdates: visibleShipmentUpdates,
           affectedOrderCount: visibleOrderUpdates.length,
+          bioRecordUpdates: sanitizedMaintenanceDeltaForAuth(nextState, { bioRecordUpdates: mutation.bioRecordUpdates }, req.auth?.account).bioRecordUpdates,
           operationLog,
         });
       } catch (error) {
@@ -16780,7 +16809,17 @@ async function handleApi(req, res, url) {
 	          throw new Error("Unsupported maintenance save mode");
 	        }
 
-		        operationLog = withMaintenanceMutationMetadata(operationLog, {
+		        const treatmentLifecycle = reconcileOffTankTreatmentLifecycle(state,
+                  { ...state, stock: nextStock, bioRecords: nextBioRecords },
+                  { operator, createId: uid, date: nowDatetimeInChina(), shippedIds: shippedOutStockIds(state) });
+                if (treatmentLifecycle.bioRecords.length) {
+                  nextStock = treatmentLifecycle.state.stock;
+                  nextBioRecords = treatmentLifecycle.state.bioRecords;
+                  const updatedById = new Map(treatmentLifecycle.stockUpdates.map(item => [item.id, item]));
+                  stockUpdates = stockUpdates.map(item => updatedById.get(item.id) || item);
+                  bioRecordUpdates = [...bioRecordUpdates, ...treatmentLifecycle.bioRecords];
+                }
+                operationLog = withMaintenanceMutationMetadata(operationLog, {
 		          clientMutationId: preparedMutation.clientMutationId,
 		          digest: preparedMutation.digest,
 		          delta: {
@@ -17204,6 +17243,7 @@ async function handleApi(req, res, url) {
                        AND btrim(COALESCE(stock_row.item ->> 'subTankId', '')) = ANY($5::text[])
                        AND lower(COALESCE(stock_row.item ->> 'lost', 'false')) <> 'true'
                        AND COALESCE(stock_row.item -> 'tankTransfer' ->> 'status', '') <> 'in_transit'
+                       AND btrim(COALESCE(stock_row.item -> 'offTankTreatment' ->> 'id', '')) = ''
                        AND NOT EXISTS (
                          SELECT 1 FROM outbound_stock_ids outbound
                          WHERE outbound.stock_id = btrim(COALESCE(stock_row.item ->> 'id', ''))

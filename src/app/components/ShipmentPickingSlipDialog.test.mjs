@@ -55,3 +55,15 @@ test("response guard rejects another shipment or order, duplicate fish and incom
   assert.equal(isPickingEntryForShipment({ ...entry, pickingSlip: { ...slip, items: [fish("same"), fish("same")] } }, "sh1"), false);
   assert.equal(isPickingEntryForShipment({ ...entry, pickingSlip: { ...slip, items: [] } }, "sh1"), false);
 });
+
+test("treatment bucket snapshots remain distinct from the original tank on picking slips", () => {
+  const items = [fish("in-tank"), fish("in-bucket", "A-1", {
+    locationKind: "treatment", location: "南京 / 缸外治疗桶 B-01（原缸位 A / A-1）",
+  })];
+  assert.equal(isPickingEntryForShipment({ shipment, pickingSlip: { ...slip, items } }, "sh1"), true);
+  assert.equal(groupPickingItems(items).length, 2);
+  const html = render({ items });
+  assert.match(html, /缸外治疗桶 B-01/);
+  assert.match(html, /鱼-in-bucket/);
+  assert.match(html, /2 个位置/);
+});

@@ -176,7 +176,7 @@ function appStateRow(sql, values = []) {
   if (/\bAS target_stock\b/.test(sql) && /\bAS existing_bio_records\b/.test(sql)) {
     const out = new Set((state.shipments ?? []).filter(shipment => shipment.status !== "preparing").flatMap(shipment => shipment.itemStockIds ?? []));
     for (const order of state.orders ?? []) if (order.status === "completed") for (const item of order.items ?? []) if (!item.inventoryRemovedAt) out.add(item.stockItemId);
-    row.target_stock = (state.stock ?? []).filter(item => values[2] ? values[3].includes(item.id) || values[5] && (state.bioRecords ?? []).some(record => record.sourceType === "dailyLog" && record.sourceLogId === values[1] && record.stockItemId === item.id) : values[4].includes(item.subTankId) && !item.lost && item.tankTransfer?.status !== "in_transit" && !out.has(item.id));
+    row.target_stock = (state.stock ?? []).filter(item => values[2] ? values[3].includes(item.id) || values[5] && (state.bioRecords ?? []).some(record => record.sourceType === "dailyLog" && record.sourceLogId === values[1] && record.stockItemId === item.id) : values[4].includes(item.subTankId) && !item.lost && item.tankTransfer?.status !== "in_transit" && !String(item.offTankTreatment?.id ?? "").trim() && !out.has(item.id));
     row.existing_bio_records = (state.bioRecords ?? []).filter(record => record.sourceType === "dailyLog" && record.sourceLogId === values[1]);
   }
   if (/\bAS stock_id_counts\b/.test(sql)) {

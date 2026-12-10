@@ -1,4 +1,5 @@
 import { soldFishConditionNotifications } from "./sold-fish-condition-notifications.mjs";
+import { endOffTankTreatment } from "./off-tank-treatment.mjs";
 import { normalizeMaintenanceMedia } from "./daily-log-save-rules.mjs";
 import { assertMaintenanceExpectedItems, findMaintenanceMutationLog, resolveMaintenanceDeltaByIds, withMaintenanceMutationMetadata } from "./maintenance-save-rules.mjs";
 
@@ -96,7 +97,12 @@ export function createStockLossService(deps) {
         sourceType: "stockLoss", sourceLossRecordId: record.id, operator, tankGroupId: record.tankGroupId, subTankId: record.subTankId,
         tankGroupName: record.tankGroupName, subTankName: record.subTankName, tankLocation: record.tankLocation });
     }
-    const nextStock = state.stock.map(item => change.itemIds.includes(text(item.id)) ? { ...item, lost: true, lossDate: date, lossReason: reason, lossProof: proof } : item);
+    const nextStock = state.stock.map(item => {
+      if (!change.itemIds.includes(text(item.id))) return item;
+      const ended = endOffTankTreatment(item, { reason: "损耗", operator, now: createdAt, date: nowLocal(), createId });
+      if (ended.bioRecord) bioRecordUpdates.push(ended.bioRecord);
+      return { ...ended.stockItem, lost: true, lossDate: date, lossReason: reason, lossProof: proof };
+    });
     const stockUpdates = nextStock.filter(item => change.itemIds.includes(text(item.id)));
     const nextBatches = refreshBatches(state.batches, nextStock), affectedBatches = new Set(targets.map(item => item.batchId));
     const batchUpdates = nextBatches.filter(batch => affectedBatches.has(batch.id));

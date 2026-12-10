@@ -20,6 +20,7 @@ const SYSTEM_BIO_RECORD_SOURCE_TYPES = new Set([
   "stockTransferDispatched",
   "stockTransferDispatchCancelled",
   "shipmentCancellation",
+  "offTankTreatment",
 ]);
 
 export function isSystemBioRecord(record) {

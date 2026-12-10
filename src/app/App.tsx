@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { toast } from "sonner";
 import { StoreContext, initialState, DEFAULT_FISH_LIST_FOOTER_TEXT, DEFAULT_ORDER_PACKAGING_FEE, DEFAULT_PAYMENT_METHOD_SETTINGS, DEFAULT_SHIPPING_CARRIER_SETTINGS, DEFAULT_WATER_QUALITY_PARAMETERS, BioRecordSaveChange, BioRecordSaveResult, DailyLog, MaintenanceSaveChange, MaintenanceSaveResult, OperationLog, PaymentRecord, PermissionSet, Personnel, Product, ProductDeleteResult, StockChangeRequest, StockChangeResult, StockItem, Store, TankGroup, SubTank, User, WaterQualityParameterSetting, WaterQualityRecord, WaterQualityTankGroupAssignment, isPersonnelAccountEnabled, normalizePaymentMethodSettings, normalizeShippingCarrierSettings, normalizeSpeciesCategoryMajorMap, normalizeWaterQualityParameters, waterQualityParameterIdsForGroup, uid } from "./store";
-import type { AuthAccountPermissionSummary, LossReasonSaveChange } from "./store";
+import type { AuthAccountPermissionSummary, LossReasonSaveChange, OffTankTreatmentChange, OffTankTreatmentSaveResult } from "./store";
 import { Login } from "./components/Login";
 import { PublicCatalogPage } from "./components/PublicCatalogPage";
 import { LogoLoader } from "./components/LogoLoader";
@@ -1251,6 +1251,9 @@ function AdminApp() {
           ...current,
           stock: Array.isArray(result.stock) ? result.stock : current.stock,
           batches: Array.isArray(result.batches) ? result.batches : current.batches,
+          bioRecords: Array.isArray(result.bioRecordUpdates) && result.bioRecordUpdates.length
+            ? [...current.bioRecords.filter(record => !result.bioRecordUpdates.some((updated: Store["bioRecords"][number]) => updated.id === record.id)), ...result.bioRecordUpdates]
+            : current.bioRecords,
           orders: Array.isArray(result.orders)
             ? retainNewerOwnerAssignments(current.orders, retainNewerWholesaleOrderTags(current.orders, result.orders))
             : orderUpdates.size > 0
@@ -1435,6 +1438,53 @@ function AdminApp() {
     } catch (error) {
       settleMutation(mutationSession, "error", 3000);
       return { ok: false, error: error instanceof Error ? error.message : "展示设置保存失败，请重试" };
+    }
+  };
+
+  const saveOffTankTreatment = async (change: OffTankTreatmentChange): Promise<OffTankTreatmentSaveResult> => {
+    if (bioSaveInFlight.current) return { ok: false, error: "鱼只信息正在保存，请稍候", conflict: true };
+    clearTimeout(saveTimer.current);
+    saveAbort.current?.abort();
+    saveAbort.current = null;
+    bioSaveInFlight.current = true;
+    const mutationSession = beginMutation();
+    try {
+      const response = await fetch(`${API}/stock/off-tank-treatment`, {
+        method: "POST", headers: authJsonHeaders(), body: JSON.stringify(change),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!isMutationSessionCurrent(mutationSession)) {
+        return { ok: false, error: "当前页面已变化，请重新打开记录确认保存结果", conflict: true };
+      }
+      if (!response.ok || !result.ok) {
+        settleMutation(mutationSession, "error", 3000);
+        return { ok: false, error: result.error || `HTTP ${response.status}`, code: result.code,
+          conflict: response.status === 409, occupants: Array.isArray(result.occupants) ? result.occupants : undefined };
+      }
+      setStateForMutation(mutationSession, current => {
+        const item = result.stockItem as StockItem | undefined;
+        const record = result.bioRecord;
+        const next = {
+          ...current,
+          stock: item?.id ? current.stock.map(existing => existing.id === item.id ? {
+            ...existing,
+            offTankTreatment: item.offTankTreatment,
+            offTankTreatmentRevision: item.offTankTreatmentRevision,
+          } : existing) : current.stock,
+          bioRecords: record?.id ? [...current.bioRecords.filter(existing => existing.id !== record.id), record] : current.bioRecords,
+          operationLogs: result.operationLog ? [result.operationLog, ...(current.operationLogs ?? [])]
+            .filter((log, index, all) => all.findIndex(existing => existing.id === log.id) === index).slice(0, MAX_OPERATION_LOGS) : current.operationLogs,
+        };
+        lastSavedState.current = withoutUser(next);
+        return next;
+      });
+      settleMutation(mutationSession, "saved", 2000);
+      return { ok: true, stockItem: result.stockItem };
+    } catch (error) {
+      settleMutation(mutationSession, "error", 3000);
+      return { ok: false, error: error instanceof Error ? error.message : "缸外治疗保存失败，请重试" };
+    } finally {
+      bioSaveInFlight.current = false;
     }
   };
 
@@ -1737,6 +1787,10 @@ function AdminApp() {
           ...current,
           orders: Array.isArray(result.orders) ? retainNewerOwnerAssignments(current.orders, retainNewerWholesaleOrderTags(current.orders, result.orders)) : current.orders,
           shipments: Array.isArray(result.shipments) ? result.shipments : current.shipments,
+          stock: Array.isArray(result.stock) ? result.stock : current.stock,
+          bioRecords: Array.isArray(result.bioRecordUpdates) && result.bioRecordUpdates.length
+            ? [...current.bioRecords.filter(record => !result.bioRecordUpdates.some((updated: Store["bioRecords"][number]) => updated.id === record.id)), ...result.bioRecordUpdates]
+            : current.bioRecords,
           inventoryProjection: result.inventoryProjection ?? current.inventoryProjection,
           operationLogs: result.operationLog
             ? [result.operationLog, ...(current.operationLogs ?? [])].filter((log, idx, arr) =>
@@ -2415,7 +2469,7 @@ function AdminApp() {
   }
 
 	  return (
-			    <StoreContext.Provider value={{ state: visibleState, activeSiteId, setActiveSiteId, setState, savePatch, saveProduct, deleteProduct, saveStockChange, saveMaintenanceAction, saveLossReason, saveBioRecordChange, saveMaintenancePublicVisibility, saveTankGroupChange, saveDailyLog, saveWaterQualitySettings, saveWaterQualityRecord, saveShipmentOutbound, saveOrderPaymentChange, savePersonnelAccount, resignPersonnelAccount, deletePersonnelAccount, savePersonnelPermissions, changePersonnelPassword, saveStateTransform }}>
+			    <StoreContext.Provider value={{ state: visibleState, activeSiteId, setActiveSiteId, setState, savePatch, saveProduct, deleteProduct, saveStockChange, saveMaintenanceAction, saveLossReason, saveBioRecordChange, saveOffTankTreatment, saveMaintenancePublicVisibility, saveTankGroupChange, saveDailyLog, saveWaterQualitySettings, saveWaterQualityRecord, saveShipmentOutbound, saveOrderPaymentChange, savePersonnelAccount, resignPersonnelAccount, deletePersonnelAccount, savePersonnelPermissions, changePersonnelPassword, saveStateTransform }}>
       {isPublicSite ? (
         <PublicCatalogPage />
       ) : !state.user ? (
