@@ -13,6 +13,7 @@ import { OrderFollowupPanel } from "./OrderFollowupPanel";
 import { readOrderFollowupSummary, salesCollectionRemaining, salesPendingShipment, type FollowupSummaryRow, type SalesTodoKind } from "../utils/salesWorkbench";
 import { ShippingSettlementChoice } from "./ShippingSettlementChoice";
 import { OrderCashierPanel } from "./OrderCashierPanel";
+import { OrderCustomerPointsPanel } from "./OrderCustomerPointsPanel";
 import { OrderProofUploader as ProofUploader } from "./OrderProofUploader";
 import { ShipmentWorkflowHeader } from "./ShipmentWorkflowHeader";
 import { OrderCompletionActions, type OrderCompletionCheck } from "./OrderCompletionActions";
@@ -65,7 +66,7 @@ import { ORIGINAL_VIDEO_ACCEPT, downloadMedia, uploadOriginalMedia } from "../ut
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { MediaVideo } from "./MediaVideo";
 import { authJsonHeaders } from "../utils/authSession";
-import { visibleSitesForUser } from "../utils/sites";
+import { normalizeSiteId, visibleSitesForUser } from "../utils/sites";
 import { orderFishSearchCodes, rankOrderSearchRows } from "../utils/orderSearch";
 import { paymentClaimsForOrderScope } from "../utils/personalOrderWorkspace";
 import { canManageOrderBusiness, isMyOrder, orderBusinessContext } from "../utils/orderBusinessOwnership";
@@ -5476,6 +5477,14 @@ function OrderDetailDialog({
                 {order.notes && <div className="col-span-2"><span className="text-muted-foreground">备注：</span>{order.notes}</div>}
               </div>
             )}
+
+            {open && !editMode && <OrderCustomerPointsPanel
+              key={`customer-points:${businessContextKey}:${normalizeSiteId(order.siteId)}`}
+              order={order}
+              siteId={normalizeSiteId(order.siteId)}
+              customerName={customer?.name}
+              canUpdate={canUpdateBusiness}
+            />}
 
             {/* ── Items table ── */}
             <div className="rounded-lg border flex flex-col">

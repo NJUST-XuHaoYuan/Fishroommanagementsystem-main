@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useStore, Customer, CustomerType, uid } from "../store";
 import { DataTable } from "./common";
+import { MiniMembershipReview } from "./MiniMembershipReview";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -470,16 +471,19 @@ export function CustomersView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-start justify-between">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2>客户管理</h2>
           <p className="text-sm text-muted-foreground">维护客户联系方式、来源渠道与常用地址</p>
         </div>
-        {(permission.canCreate || permission.canUpdate || permission.canDelete) && (
-          <Button variant="outline" size="sm" onClick={() => setManageOpen(true)}>
-            <Settings2 className="size-3.5 mr-1.5" />管理来源
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {permission.isAdmin && <MiniMembershipReview key={state.user?.username} customers={customers} />}
+          {(permission.canCreate || permission.canUpdate || permission.canDelete) && (
+            <Button variant="outline" size="sm" onClick={() => setManageOpen(true)}>
+              <Settings2 className="size-3.5 mr-1.5" />管理来源
+            </Button>
+          )}
+        </div>
       </div>
 
       <DataTable

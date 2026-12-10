@@ -1,6 +1,7 @@
 const { buildUrl, getApiBaseUrl } = require("./api");
 
 const PRIVACY_VERSION = "2026-09-09";
+const MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
 let memorySession = null;
 let memorySessionKey = "";
 let loginPending = null;
@@ -39,7 +40,8 @@ function request(path, method = "GET", data, authenticated = false) {
       if (status >= 200 && status < 300 && body.ok === true) return resolve(body);
       if (status === 401) clearSession();
       const unavailable = status === 404 || (path === "config" && status === 401);
-      reject(Object.assign(new Error(unavailable ? "账号服务尚未上线，仍可浏览鱼单和咨询客服" : body.error || "账号服务暂时不可用"), { status }));
+      const unavailableMessage = path === "membership" ? "会员服务暂不可用，请稍后重试" : "账号服务尚未上线，仍可浏览鱼单和咨询客服";
+      reject(Object.assign(new Error(unavailable ? unavailableMessage : body.error || "账号服务暂时不可用"), { status }));
     },
     fail() { reject(new Error("网络连接失败，请稍后重试")); }
   }));
@@ -77,6 +79,17 @@ async function currentCustomer() {
   return result.customer;
 }
 
+async function currentMembership() {
+  const result = await request("membership", "GET", undefined, true);
+  return result.membership;
+}
+
+async function applyForMembership(name, existingCustomer, privacyAccepted) {
+  if (!privacyAccepted) throw new Error("请先阅读并同意会员登记隐私说明");
+  const result = await request("membership", "POST", { name, existingCustomer, privacyVersion: MEMBERSHIP_PRIVACY_VERSION }, true);
+  return result.membership;
+}
+
 async function endSession(deleteAccount = false) {
   try {
     await request(deleteAccount ? "account/delete" : "logout", "POST", undefined, true);
@@ -87,4 +100,4 @@ async function endSession(deleteAccount = false) {
   }
 }
 
-module.exports = { PRIVACY_VERSION, login, currentCustomer, endSession };
+module.exports = { PRIVACY_VERSION, login, currentCustomer, currentMembership, applyForMembership, endSession };

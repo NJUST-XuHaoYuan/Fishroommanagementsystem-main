@@ -1,0 +1,190 @@
+import { randomBytes } from "node:crypto";
+
+export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
+export const MAX_ORDER_POINTS = 1_000_000;
+
+export class MembershipError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS mini_memberships (
+    mini_customer_id UUID PRIMARY KEY REFERENCES mini_customers(id) ON DELETE CASCADE,
+    state_id TEXT NOT NULL,
+    reference TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    existing_customer BOOLEAN NOT NULL,
+    consent_version TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'rejected')),
+    customer_id TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reviewed_at TIMESTAMPTZ,
+    reviewed_by TEXT,
+    CHECK ((status = 'active') = (customer_id IS NOT NULL))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS mini_memberships_customer_unique
+    ON mini_memberships (state_id, customer_id) WHERE status = 'active';
+  CREATE INDEX IF NOT EXISTS mini_memberships_pending_idx
+    ON mini_memberships (state_id, created_at) WHERE status = 'pending';
+  CREATE TABLE IF NOT EXISTS mini_order_point_awards (
+    state_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    points INTEGER NOT NULL CHECK (points BETWEEN 1 AND ${MAX_ORDER_POINTS}),
+    granted_by TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (state_id, order_id)
+  );
+  CREATE INDEX IF NOT EXISTS mini_order_point_awards_customer_idx
+    ON mini_order_point_awards (state_id, customer_id, created_at DESC);
+`;
+
+const reference = () => randomBytes(8).toString("hex").toUpperCase();
+
+export async function readMembershipBody(req, readBody) {
+  if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+    throw new MembershipError(415, "请求格式不正确");
+  }
+  try {
+    const body = JSON.parse(await readBody(req, 2048));
+    if (body && typeof body === "object" && !Array.isArray(body)) return body;
+  } catch (_) { /* Invalid JSON or request size. */ }
+  throw new MembershipError(400, "请求格式不正确");
+}
+
+function applicationInput(body) {
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || [...name].length > 60 || /[\p{Cc}\p{Cf}]/u.test(name)) {
+    throw new MembershipError(400, "请填写 60 字以内的称呼");
+  }
+  if (typeof body.existingCustomer !== "boolean") throw new MembershipError(400, "请选择是否为已有客户");
+  if (body.privacyVersion !== MINI_MEMBERSHIP_PRIVACY_VERSION) {
+    throw new MembershipError(400, "请阅读并同意最新会员隐私说明");
+  }
+  return name;
+}
+
+export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) {
+  let schemaReady;
+  async function ensureSchema(ensureMiniAuthSchema) {
+    if (!schemaReady) schemaReady = (async () => {
+      await ensureMiniAuthSchema();
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(732684121)");
+        await client.query(schema);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally { client.release(); }
+    })().catch((error) => { schemaReady = null; throw error; });
+    return schemaReady;
+  }
+
+  async function customerMembership(miniCustomerId) {
+    // Read the link, awards and their authoritative order state in a single snapshot.
+    const { rows } = await pool.query(`
+      SELECT m.name, m.status, m.reference, a.points, a.created_at, a.customer_id,
+             current_order.data AS "order"
+      FROM mini_memberships m
+      LEFT JOIN mini_order_point_awards a ON a.state_id = m.state_id AND a.customer_id = m.customer_id
+      LEFT JOIN app_state s ON s.id = m.state_id AND a.order_id IS NOT NULL
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN COUNT(*) = 1 THEN jsonb_agg(o.value)->0 END AS data
+        FROM jsonb_array_elements(COALESCE(s.data->'orders', '[]'::jsonb)) o
+        WHERE o.value->>'id' = a.order_id
+      ) current_order ON true
+      WHERE m.state_id = $1 AND m.mini_customer_id = $2
+      ORDER BY a.created_at DESC, a.order_id`, [stateId, miniCustomerId]);
+    if (!rows.length) return null;
+    const { name, reference, status } = rows[0];
+    let points = 0;
+    const entries = [];
+    for (const row of rows) {
+      if (!row.points || !isAwardApplied(row.order, row.customer_id)) continue;
+      points += row.points;
+      if (entries.length < 50) entries.push({
+        orderNo: String(row.order.orderNo || ""), points: row.points, createdAt: row.created_at,
+      });
+    }
+    return { name, reference, status, points, entries };
+  }
+
+  async function apply(miniCustomerId, body) {
+    const name = applicationInput(body);
+    await pool.query(`
+      INSERT INTO mini_memberships (mini_customer_id, state_id, reference, name, existing_customer, consent_version, status)
+      VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+      ON CONFLICT (mini_customer_id) DO UPDATE SET reference = EXCLUDED.reference, name = EXCLUDED.name,
+        existing_customer = EXCLUDED.existing_customer, consent_version = EXCLUDED.consent_version,
+        status = 'pending', created_at = now(), reviewed_at = NULL, reviewed_by = NULL
+      WHERE mini_memberships.status = 'rejected' AND mini_memberships.state_id = EXCLUDED.state_id`,
+    [miniCustomerId, stateId, reference(), name, body.existingCustomer, body.privacyVersion]);
+    return customerMembership(miniCustomerId);
+  }
+
+  async function listApplications() {
+    const { rows } = await pool.query(`
+      SELECT m.mini_customer_id AS id, m.reference, m.name,
+             m.existing_customer AS "existingCustomer", m.created_at AS "createdAt"
+      FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
+      WHERE m.state_id = $1 AND c.app_id = $2 AND m.status = 'pending'
+      ORDER BY m.created_at, m.mini_customer_id LIMIT 200`, [stateId, appId]);
+    return rows;
+  }
+
+  async function review(client, { id, action, customerId, customers, createCustomer, reviewer }) {
+    const { rows: [application] } = await client.query(`
+      SELECT m.status, m.name, m.existing_customer, m.customer_id FROM mini_memberships m
+      JOIN mini_customers c ON c.id = m.mini_customer_id
+      WHERE m.state_id = $1 AND m.mini_customer_id = $2 AND c.app_id = $3 FOR UPDATE OF m`, [stateId, id, appId]);
+    if (!application) throw new MembershipError(404, "找不到该会员申请");
+    if (application.status !== "pending") throw new MembershipError(409, "该申请已处理，请刷新列表");
+    let customer;
+    if (action === "link") {
+      const matches = customers.filter((item) => item?.id === customerId);
+      if (matches.length !== 1) throw new MembershipError(409, "客户档案不可用，请刷新后重试");
+      customer = matches[0];
+      if (await hasCustomerLink(client, [customer.id])) throw new MembershipError(409, "该客户已关联其他会员账号");
+    } else if (action === "create") {
+      if (application.existing_customer) throw new MembershipError(409, "已有客户请关联原客户档案");
+      customer = createCustomer(application.name);
+    }
+    await client.query(`
+      UPDATE mini_memberships SET status = $3, customer_id = $4, reviewed_at = now(), reviewed_by = $5
+      WHERE state_id = $1 AND mini_customer_id = $2`,
+    [stateId, id, customer ? "active" : "rejected", customer?.id ?? null, reviewer]);
+    return customer;
+  }
+
+  async function hasCustomerLink(client, customerIds, currentAppOnly = false) {
+    if (!customerIds.length) return false;
+    const { rowCount } = await client.query(`
+      SELECT 1 FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
+      WHERE m.state_id = $1 AND m.status = 'active' AND m.customer_id = ANY($2::text[])
+        AND ($3::text IS NULL OR c.app_id = $3) LIMIT 1`, [stateId, customerIds, currentAppOnly ? appId : null]);
+    return rowCount > 0;
+  }
+
+  async function findOrderAward(client, orderId) {
+    const { rows } = await client.query(`
+      SELECT customer_id, points, created_at FROM mini_order_point_awards
+      WHERE state_id = $1 AND order_id = $2`, [stateId, orderId]);
+    return rows[0];
+  }
+
+  async function grantOrderPoints(client, { orderId, customerId, points, grantedBy }) {
+    const { rows } = await client.query(`
+      INSERT INTO mini_order_point_awards (state_id, order_id, customer_id, points, granted_by)
+      VALUES ($1, $2, $3, $4, $5) ON CONFLICT (state_id, order_id) DO NOTHING
+      RETURNING customer_id, points, created_at`, [stateId, orderId, customerId, points, grantedBy]);
+    return rows[0] ?? await findOrderAward(client, orderId);
+  }
+
+  return { ensureSchema, customerMembership, apply, listApplications, review, hasCustomerLink, findOrderAward, grantOrderPoints };
+}

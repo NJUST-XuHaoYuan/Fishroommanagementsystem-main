@@ -25,12 +25,12 @@
     </view>
   </view>
 
-  <view wx:if="{{showCustomerTools}}" class="catalog-utilities">
-    <button class="utility-button" size="mini" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
+  <view class="catalog-utilities">
+    <button wx:if="{{showCustomerTools}}" class="utility-button" size="mini" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
       <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text>
     </button>
     <button class="utility-button" size="mini" bindtap="onAccountTap">
-      <image class="utility-icon" src="/assets/user-round.svg" aria-hidden="true" /><text>我的</text>
+      <image class="utility-icon" src="/assets/user-round.svg" aria-hidden="true" /><text>会员中心</text>
     </button>
   </view>
 

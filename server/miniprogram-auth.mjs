@@ -56,7 +56,7 @@ export async function exchangeMiniProgramCode({ appId, appSecret, code, fetchImp
 // Customer identities and opaque sessions are separate from staff accounts,
 // staff cookies, app_state, orders and management permissions.
 export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identitySecret = "", readBody,
-  fetchImpl = fetch, now = Date.now }) {
+  membership, readMembershipBody, fetchImpl = fetch, now = Date.now }) {
   const configured = /^wx[0-9a-f]{16}$/.test(appId) && Boolean(appSecret) && identitySecret.length >= 32;
   let schemaPromise;
   let rateWindow = 0;
@@ -172,6 +172,14 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
         const current = await session(req);
         return reply(200, { ok: true, customer: customerView(current.id), expiresAt: current.expiresAt });
       }
+      if (membership && path === "/api/mini/membership" && ["GET", "POST"].includes(req.method)) {
+        const current = await session(req);
+        await membership.ensureSchema(ensureSchema);
+        const record = req.method === "POST"
+          ? await membership.apply(current.id, await readMembershipBody(req, readBody))
+          : await membership.customerMembership(current.id);
+        return reply(200, { ok: true, membership: record });
+      }
       if (path === "/api/mini/logout" && req.method === "POST") {
         const tokenHash = readToken(req);
         await ensureSchema();
@@ -186,9 +194,11 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
       }
       return reply(404, { ok: false, error: "接口不存在" });
     } catch (error) {
-      return reply(error instanceof MiniAuthError ? error.status : 503,
-        { ok: false, error: error instanceof MiniAuthError ? error.message : "账号服务暂时不可用，请稍后重试" });
+      const expected = error instanceof MiniAuthError || (path === "/api/mini/membership"
+        && Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500);
+      return reply(expected ? (error.status || error.statusCode) : 503,
+        { ok: false, error: expected ? error.message : "账号服务暂时不可用，请稍后重试" });
     }
   }
-  return { handle };
+  return { handle, ensureSchema };
 }

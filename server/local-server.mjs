@@ -14,6 +14,7 @@ import { createGzip } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
+import { createMiniMemberships, MAX_ORDER_POINTS, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
 import { isFinanceReviewNotification, receivesFinanceReviewNotifications } from "./finance-review-notification-rules.mjs";
 import { createCloudTestRequestGuard, validateCloudTestEnvironment } from "./cloud-test-access.mjs";
@@ -694,12 +695,16 @@ const pool = new Pool(
     : pgConfig
 );
 let schemaReady;
+const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
+const miniMemberships = createMiniMemberships({ pool, stateId, appId: miniProgramAppId, isAwardApplied: isOrderPointsApplied });
 const miniProgramAuth = createMiniProgramAuth({
   pool,
-  appId: process.env.WECHAT_MINIPROGRAM_APP_ID || "",
+  appId: miniProgramAppId,
   appSecret: process.env.WECHAT_MINIPROGRAM_APP_SECRET || "",
   identitySecret: process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret,
   readBody,
+  membership: miniMemberships,
+  readMembershipBody,
 });
 
 const jsonHeaders = {
@@ -9046,6 +9051,97 @@ const handleBatchReceivingApi = createBatchReceivingHandler({
   hasPermission: hasModulePermission, normalizeSiteId, todayInChina, maxOperationLogs: MAX_OPERATION_LOGS,
 });
 
+function isOrderPointsApplied(order, customerId) {
+  return Boolean(order && order.status === "completed" && order.customerId === customerId && calcAmountPaidForOrder(order) > 0);
+}
+
+async function handleMiniMembershipManagement(req, res, url) {
+  const listing = url.pathname === "/api/customers/mini-memberships" && req.method === "GET";
+  const review = req.method === "POST" && /^\/api\/customers\/mini-memberships\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/review$/.exec(url.pathname);
+  const orderPoints = ["GET", "POST"].includes(req.method) && /^\/api\/orders\/([^/]+)\/customer-points$/.exec(url.pathname);
+  if (!listing && !review && !orderPoints) return false;
+  const requireMembershipAdmin = () => {
+    if (req.auth?.account?.accessRole !== "admin") throw new MembershipError(403, "仅管理员可以处理会员申请");
+  };
+  const reply = (status, body) => sendJson(req, res, status, body, { "Cache-Control": "no-store" });
+  let client;
+  try {
+    if (orderPoints) requireModulePermissionForAuth(req, "orders", "update");
+    else requireMembershipAdmin();
+    const body = req.method === "POST" ? await readMembershipBody(req, readBody) : {};
+    if (review && (!["link", "create", "reject"].includes(body.action)
+        || (body.action === "link" && (typeof body.customerId !== "string" || !body.customerId)))) {
+      throw new MembershipError(400, "请选择会员审核操作及客户档案");
+    }
+    if (orderPoints && req.method === "POST" && (!Number.isSafeInteger(body.points) || body.points < 1 || body.points > MAX_ORDER_POINTS)) {
+      throw new MembershipError(400, "请填写 1 至 1000000 的整数积分");
+    }
+    await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
+    if (listing) {
+      reply(200, { ok: true, applications: await miniMemberships.listApplications() });
+      return true;
+    }
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+    const state = rows[0]?.data ?? {};
+    refreshLockedMutationAuth(req, state);
+    const actor = authenticatedOperator(req);
+    let result;
+    if (review) {
+      requireMembershipAdmin();
+      const customers = Array.isArray(state.customers) ? state.customers : [];
+      const customer = await miniMemberships.review(client, {
+        id: review[1], action: body.action, customerId: body.customerId, customers,
+        createCustomer: (name) => normalizeCustomerInput({ name, source: "微信" }), reviewer: actor,
+      });
+      if (body.action === "create") {
+        const customerSources = Array.isArray(state.customerSources) ? state.customerSources : [];
+        const operationLog = createOperationLog(req, "客户管理", "添加记录", `从会员申请新增客户「${customer.name}」`);
+        await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify({
+          ...state, customers: [...customers, customer], customerSources: [...new Set([...customerSources, "微信"])],
+          operationLogs: pushOperationLog(state.operationLogs, operationLog),
+        })]);
+      }
+      result = { customer };
+    } else {
+      requireModulePermissionForAuth(req, "orders", "update");
+      let orderId;
+      try { orderId = decodeURIComponent(orderPoints[1]); }
+      catch (_) { throw new MembershipError(400, "订单编号无效"); }
+      const { order } = resolveAuthorizedLockedOrderTarget(req, state, orderId);
+      assertOrderBusinessMutationOwner(state, order, req.auth.account);
+      let award = await miniMemberships.findOrderAward(client, orderId);
+      let reason = "";
+      if (award) reason = "该订单已发放过积分";
+      else if (order.status !== "completed") reason = "订单完成并结清后可赠送积分";
+      else if (!orderCompletionFinancialCheck(order, calcAmountDueForOrder(order, state.shipments ?? [])).canComplete
+        || !isOrderPointsApplied(order, order.customerId)) reason = "订单须有已核验的净收款并已结清";
+      else if (!order.customerId || !await miniMemberships.hasCustomerLink(client, [order.customerId], true)) {
+        reason = "该订单客户尚未关联小程序会员";
+      }
+      if (req.method === "POST" && !award) {
+        if (reason) throw new MembershipError(409, reason);
+        award = await miniMemberships.grantOrderPoints(client, { orderId, customerId: order.customerId, points: body.points, grantedBy: actor });
+        reason = "该订单已发放过积分";
+      }
+      // A replay after a lost response returns the existing grant, without changing its amount or owner.
+      const applied = Boolean(award && isOrderPointsApplied(order, award.customer_id));
+      if (award && !applied) reason = "订单当前不符合计分条件，这笔积分已失效";
+      result = { eligible: !reason, reason, award: award ? {
+        points: award.points, createdAt: award.created_at, applied,
+      } : null };
+    }
+    await client.query("COMMIT");
+    reply(200, { ok: true, ...result });
+  } catch (error) {
+    if (client) await client.query("ROLLBACK").catch(() => {});
+    const expected = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500;
+    reply(expected ? error.statusCode : 503, { ok: false, error: expected ? error.message : "会员或积分服务暂时不可用，请稍后重试" });
+  } finally { client?.release(); }
+  return true;
+}
+
 async function handleApi(req, res, url) {
   if (req.method === "OPTIONS") {
     res.writeHead(204, jsonHeaders);
@@ -9215,6 +9311,8 @@ async function handleApi(req, res, url) {
     }
     req.auth = auth;
   }
+
+  if (await handleMiniMembershipManagement(req, res, url)) return;
 
   if (url.pathname === "/api/weather/forecast" && req.method === "GET") {
     try {
@@ -15592,6 +15690,7 @@ async function handleApi(req, res, url) {
 	      if (Array.isArray(parsed?.operationLogs) && parsed.operationLogs.length > 0) {
 	        throw new Error("操作日志只能由服务端生成");
 	      }
+	      if (Array.isArray(rawPatch.customers)) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
 	      client = await pool.connect();
 	      await client.query("BEGIN");
 	      const projectedKeys = planGenericStatePatchReadKeys(Object.keys(rawPatch));
@@ -15689,6 +15788,10 @@ async function handleApi(req, res, url) {
 	      validateStatePatchActions(req, current, validationState, Object.keys(rawPatch));
 	      validateOrderStatePatch(req, current, validationState, Object.keys(rawPatch));
 	      validateReferenceIntegrity(current, validationState, Object.keys(rawPatch));
+          if (Array.isArray(rawPatch.customers) && await miniMemberships.hasCustomerLink(client,
+            deletedIdsByKey(current.customers, validationState.customers))) {
+            throw httpError(409, "该客户已关联小程序会员，不能删除", "CUSTOMER_HAS_MINI_MEMBERSHIP");
+          }
           assertPurchaseBatchCostingPatch(current, validationState, Object.keys(rawPatch), req.auth?.account);
           assertGenericReceivingStockPatch(current, validationState, Object.keys(rawPatch));
 	      validateGenericStatePatchSiteScope(req, current, validationState, Object.keys(rawPatch));
