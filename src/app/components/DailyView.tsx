@@ -36,7 +36,7 @@ import { mobileFishFeeding, mobileFishFeedingType, mobileFishDiseaseNote, mobile
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory, type StockOrderReleaseEvent } from "./StockOrderReleaseHistory";
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
 import { formatWaterQualityValue } from "../../../server/water-quality-value.mjs";
-import { isInheritedMaintenanceHistory, maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
+import { maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
 import { StockTransferDialog, StockTransferPoolButton, notifyStockTransfersChanged, stockTransferRecordLabel, type StockTransferTarget } from "./StockTransferDialog";
 import { RecordMediaPasteArea } from "./RecordMediaPasteArea";
@@ -277,7 +277,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       }
     }
     for (const [gid, logs] of map) {
-      map.set(gid, logs.sort((a, b) => b.date.localeCompare(a.date)));
+      map.set(gid, logs.sort((a, b) =>
+        (Date.parse(normalizeBioRecordTime(b.date)) || 0) - (Date.parse(normalizeBioRecordTime(a.date)) || 0)
+      ));
     }
     return map;
   }, [state.logs, state.tankGroups]);
@@ -289,7 +291,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       }
     }
     for (const [groupId, records] of map) {
-      map.set(groupId, records.sort((a, b) => b.measuredAt.localeCompare(a.measuredAt)));
+      map.set(groupId, records.sort((a, b) => (Date.parse(b.measuredAt) || 0) - (Date.parse(a.measuredAt) || 0)));
     }
     return map;
   }, [state.waterQualityRecords, state.tankGroups]);
@@ -1362,9 +1364,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
             )}
             {visibleGroups.map((g) => {
               const groupLogs = logsByGroup.get(g.id) ?? [];
-              const latestLog = groupLogs.find(log => !isInheritedMaintenanceHistory(log));
+              const latestLog = groupLogs[0];
               const groupWaterRecords = waterRecordsByGroup.get(g.id) ?? [];
-              const latestWaterRecord = groupWaterRecords.find(record => !isInheritedMaintenanceHistory(record));
+              const latestWaterRecord = groupWaterRecords[0];
               const isGroupExpanded = expandedGroupIds.has(g.id);
               const subTanks = visibleSubTanks(g);
               const visibleStockCount = subTanks.reduce((sum, t) => sum + stockBySub(t.id).length, 0);
@@ -1405,9 +1407,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                       <span className="min-w-0 flex-1 text-xs">
                         <span className="mr-1.5 font-semibold text-slate-700">最新养护</span>
                         {latestLog ? (
-                          <span className="text-slate-600">{formatBioRecordTime(latestLog.date)} · {latestLog.action || "未填写操作"}</span>
+                          <span className="text-slate-600">{formatBioRecordTime(latestLog.date)} · {latestLog.action?.trim() || latestLog.notes?.trim() || "未填写操作"}</span>
                         ) : (
-                          <span className="text-muted-foreground">{groupLogs.length > 0 ? `历史记录 ${groupLogs.length} 条` : "暂无记录"}</span>
+                          <span className="text-muted-foreground">暂无记录</span>
                         )}
                       </span>
                       <ChevronRight className="size-4 shrink-0 text-sky-700" aria-hidden="true" />
@@ -1425,7 +1427,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                         {latestWaterRecord ? (
                           <span className="text-slate-600">{isoToDatetimeLocal(latestWaterRecord.measuredAt).replace("T", " ")} · 共用水体 · {formatWaterSummary(latestWaterRecord.values)}</span>
                         ) : (
-                          <span className="text-muted-foreground">{groupWaterRecords.length > 0 ? `历史记录 ${groupWaterRecords.length} 条` : "暂无记录"}</span>
+                          <span className="text-muted-foreground">暂无记录</span>
                         )}
                       </span>
                       <ChevronRight className="size-4 shrink-0 text-cyan-700" aria-hidden="true" />
