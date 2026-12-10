@@ -16,7 +16,7 @@ Page({
   data: {
     showCustomerTools, serviceWechatId, customer: null, membership: null,
     checking: true, busy: false, applying: false, accepted: false, error: "",
-    membershipError: "", applicationName: "", customerType: "", applicationAccepted: false, applicationError: ""
+    membershipError: "", applicationName: "", applicationAccepted: false, applicationError: "", copyingReference: false
   },
   onShow() { this.refreshAccount(); },
   onBackTap() { returnToParent("pages/catalog/index"); },
@@ -50,7 +50,7 @@ Page({
   clearAccount(error = "") {
     this.setData({
       customer: null, membership: null, accepted: false, error, membershipError: "",
-      applicationName: "", customerType: "", applicationAccepted: false, applicationError: ""
+      applicationName: "", applicationAccepted: false, applicationError: ""
     });
   },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
@@ -60,6 +60,17 @@ Page({
       data: this.data.serviceWechatId,
       success() { wx.showToast({ title: "已复制客服微信号", icon: "none", duration: 2200 }); },
       fail() { wx.showToast({ title: "复制失败，请重试", icon: "none", duration: 2200 }); }
+    });
+  },
+  onCopyMembershipReference() {
+    const { membership, copyingReference } = this.data;
+    if (copyingReference || membership?.status !== "pending" || !membership.reference) return;
+    this.setData({ copyingReference: true });
+    wx.setClipboardData({
+      data: membership.reference,
+      success() { wx.showToast({ title: "已复制申请编号", icon: "none", duration: 2200, mask: false }); },
+      fail() { wx.showToast({ title: "复制失败，请重试", icon: "none", duration: 2500, mask: false }); },
+      complete: () => this.setData({ copyingReference: false })
     });
   },
   async onLoginTap() {
@@ -72,25 +83,28 @@ Page({
     catch (error) { this.setData({ error: error.message }); }
     finally { this.setData({ busy: false }); }
   },
-  onApplicationNameInput(event) { this.setData({ applicationName: event.detail.value, applicationError: "" }); },
-  onCustomerTypeChange(event) { this.setData({ customerType: event.detail.value, applicationError: "" }); },
+  onApplicationNameChange(event) {
+    const { value } = event.detail;
+    if (typeof value === "string") this.setData({ applicationName: value, applicationError: "" });
+  },
   onApplicationConsentChange(event) { this.setData({ applicationAccepted: event.detail.value.includes("membership-privacy") }); },
-  async onApplyTap() {
-    const { customer, membership, membershipError, checking, busy, applying, applicationAccepted, customerType, applicationName } = this.data;
+  async onApplySubmit(event) {
+    const { customer, membership, membershipError, checking, busy, applying, applicationAccepted } = this.data;
     if (!customer || membershipError || checking || busy || applying || (membership && membership.status !== "rejected")) return;
-    const name = applicationName.trim();
-    if (!name || !customerType || !applicationAccepted) {
-      this.setData({ applicationError: "请填写客户称呼、选择客户类型并同意会员登记隐私说明" });
+    const { nickname } = event.detail.value;
+    const name = typeof nickname === "string" ? nickname.trim() : "";
+    if (!name || !applicationAccepted) {
+      this.setData({ applicationError: "请填写昵称并同意会员登记隐私说明" });
       return;
     }
     if (Array.from(name).length > 60) {
-      this.setData({ applicationError: "客户称呼不能超过 60 个字符" });
+      this.setData({ applicationError: "昵称不能超过 60 个字符" });
       return;
     }
     this.setData({ applying: true, applicationError: "" });
     try {
-      const result = await auth.applyForMembership(name, customerType === "existing", applicationAccepted);
-      this.setData({ membership: displayMembership(result), applicationName: "", customerType: "", applicationAccepted: false });
+      const result = await auth.applyForMembership(name, applicationAccepted);
+      this.setData({ membership: displayMembership(result), applicationName: "", applicationAccepted: false });
     } catch (error) {
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
       else {

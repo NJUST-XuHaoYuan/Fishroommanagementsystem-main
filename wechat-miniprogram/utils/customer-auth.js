@@ -1,7 +1,7 @@
 const { buildUrl, getApiBaseUrl } = require("./api");
 
 const PRIVACY_VERSION = "2026-09-09";
-const MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
+const MEMBERSHIP_PRIVACY_VERSION = "2026-12-11";
 let memorySession = null;
 let memorySessionKey = "";
 let loginPending = null;
@@ -84,9 +84,9 @@ async function currentMembership() {
   return result.membership;
 }
 
-async function applyForMembership(name, existingCustomer, privacyAccepted) {
+async function applyForMembership(name, privacyAccepted) {
   if (!privacyAccepted) throw new Error("请先阅读并同意会员登记隐私说明");
-  const result = await request("membership", "POST", { name, existingCustomer, privacyVersion: MEMBERSHIP_PRIVACY_VERSION }, true);
+  const result = await request("membership", "POST", { name, privacyVersion: MEMBERSHIP_PRIVACY_VERSION }, true);
   return result.membership;
 }
 

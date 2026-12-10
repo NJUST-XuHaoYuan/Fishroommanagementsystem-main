@@ -56,19 +56,6 @@
   font-size: 15px;
 }
 .membership-placeholder { color: var(--muted); }
-.membership-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 20px;
-}
-.membership-option {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink-soft);
-  font-size: 14px;
-}
 .membership-consent { justify-content: flex-start; }
 .membership-link {
   display: flex;
@@ -97,6 +84,8 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.membership-reference-value { min-width: 0; }
+.membership-reference .account-copy { flex-shrink: 0; }
 .points-summary {
   margin-top: 12px;
   padding: 12px 0;

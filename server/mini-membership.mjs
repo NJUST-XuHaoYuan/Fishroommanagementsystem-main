@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 
-export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
+export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-11";
+const LEGACY_MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
 export const MAX_ORDER_POINTS = 1_000_000;
 
 export class MembershipError extends Error {
@@ -16,7 +17,7 @@ const schema = `
     state_id TEXT NOT NULL,
     reference TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
-    existing_customer BOOLEAN NOT NULL,
+    existing_customer BOOLEAN,
     consent_version TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'rejected')),
     customer_id TEXT,
@@ -25,6 +26,7 @@ const schema = `
     reviewed_by TEXT,
     CHECK ((status = 'active') = (customer_id IS NOT NULL))
   );
+  ALTER TABLE mini_memberships ALTER COLUMN existing_customer DROP NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS mini_memberships_customer_unique
     ON mini_memberships (state_id, customer_id) WHERE status = 'active';
   CREATE INDEX IF NOT EXISTS mini_memberships_pending_idx
@@ -58,13 +60,15 @@ export async function readMembershipBody(req, readBody) {
 function applicationInput(body) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || [...name].length > 60 || /[\p{Cc}\p{Cf}]/u.test(name)) {
-    throw new MembershipError(400, "请填写 60 字以内的称呼");
+    throw new MembershipError(400, "请填写 60 字以内的昵称");
   }
-  if (typeof body.existingCustomer !== "boolean") throw new MembershipError(400, "请选择是否为已有客户");
+  if (body.privacyVersion === LEGACY_MEMBERSHIP_PRIVACY_VERSION && typeof body.existingCustomer === "boolean") {
+    return { name, existingCustomer: body.existingCustomer };
+  }
   if (body.privacyVersion !== MINI_MEMBERSHIP_PRIVACY_VERSION) {
     throw new MembershipError(400, "请阅读并同意最新会员隐私说明");
   }
-  return name;
+  return { name, existingCustomer: null };
 }
 
 export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) {
@@ -116,7 +120,7 @@ export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) 
   }
 
   async function apply(miniCustomerId, body) {
-    const name = applicationInput(body);
+    const { name, existingCustomer } = applicationInput(body);
     await pool.query(`
       INSERT INTO mini_memberships (mini_customer_id, state_id, reference, name, existing_customer, consent_version, status)
       VALUES ($1, $2, $3, $4, $5, $6, 'pending')
@@ -124,7 +128,7 @@ export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) 
         existing_customer = EXCLUDED.existing_customer, consent_version = EXCLUDED.consent_version,
         status = 'pending', created_at = now(), reviewed_at = NULL, reviewed_by = NULL
       WHERE mini_memberships.status = 'rejected' AND mini_memberships.state_id = EXCLUDED.state_id`,
-    [miniCustomerId, stateId, reference(), name, body.existingCustomer, body.privacyVersion]);
+    [miniCustomerId, stateId, reference(), name, existingCustomer, body.privacyVersion]);
     return customerMembership(miniCustomerId);
   }
 

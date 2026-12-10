@@ -42,27 +42,30 @@
     <block wx:elif="{{membership && membership.status === 'pending'}}">
       <view class="membership-heading" role="heading">会员申请待核实</view>
       <view class="membership-copy">请将下方申请编号发给客服，方便核对您的客户档案。</view>
-      <view class="membership-reference"><text>申请编号</text><text user-select="{{true}}">{{membership.reference}}</text></view>
+      <view class="membership-reference">
+        <view class="membership-reference-value">
+          <view class="service-label">申请编号</view>
+          <text user-select="{{true}}">{{membership.reference}}</text>
+        </view>
+        <button class="account-copy" size="mini" aria-label="复制申请编号" bindtap="onCopyMembershipReference"
+          disabled="{{copyingReference || !membership.reference}}">复制</button>
+      </view>
       <button class="membership-link" bindtap="refreshAccount" disabled="{{busy}}">刷新审核状态</button>
     </block>
-    <block wx:else>
+    <form wx:else bindsubmit="onApplySubmit">
       <view class="membership-heading" role="heading">{{membership ? '重新申请会员' : '客户注册'}}</view>
-      <view wx:if="{{membership}}" class="membership-copy" role="status">上次申请未通过。请核对称呼和客户类型，或联系客服。</view>
-      <label for="application-name" class="membership-field-title">客户称呼</label>
-      <input id="application-name" class="membership-input" value="{{applicationName}}" placeholder="填写与客服联系时使用的称呼"
-        placeholder-class="membership-placeholder" maxlength="120" aria-label="客户称呼" bindinput="onApplicationNameInput" disabled="{{applying || busy}}" />
-      <view class="membership-field-title">是否在海洋森林购买过？</view>
-      <radio-group class="membership-options" bindchange="onCustomerTypeChange">
-        <label class="membership-option"><radio value="new" checked="{{customerType === 'new'}}" color="#07544e" disabled="{{applying || busy}}" />从未购买过</label>
-        <label class="membership-option"><radio value="existing" checked="{{customerType === 'existing'}}" color="#07544e" disabled="{{applying || busy}}" />购买过</label>
-      </radio-group>
+      <view wx:if="{{membership}}" class="membership-copy" role="status">上次申请未通过。请核对昵称或联系客服。</view>
+      <label for="application-name" class="membership-field-title">昵称</label>
+      <input id="application-name" name="nickname" class="membership-input" type="nickname" value="{{applicationName}}" placeholder="选择微信昵称或手动填写"
+        placeholder-class="membership-placeholder" maxlength="120" aria-label="昵称" bindinput="onApplicationNameChange"
+        bindblur="onApplicationNameChange" bindchange="onApplicationNameChange" disabled="{{applying || busy}}" />
       <checkbox-group bindchange="onApplicationConsentChange">
         <label class="consent-label membership-consent"><checkbox value="membership-privacy" checked="{{applicationAccepted}}" color="#07544e" disabled="{{applying || busy}}" />同意会员登记隐私说明</label>
       </checkbox-group>
       <button class="membership-link" bindtap="onPrivacyTap" disabled="{{applying || busy}}">查看会员登记隐私说明</button>
       <view wx:if="{{applicationError}}" class="account-error" role="alert">{{applicationError}}</view>
-      <button class="account-primary" bindtap="onApplyTap" disabled="{{busy || applying || !applicationName || !customerType || !applicationAccepted}}" loading="{{applying}}">提交会员申请</button>
-    </block>
+      <button class="account-primary" form-type="submit" disabled="{{busy || applying || !applicationAccepted}}" loading="{{applying}}">提交会员申请</button>
+    </form>
   </view>
   <view class="account-actions">
     <button wx:if="{{showCustomerTools}}" class="account-row" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">

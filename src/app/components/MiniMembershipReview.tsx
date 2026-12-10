@@ -13,13 +13,19 @@ type MembershipApplication = {
   id: string;
   reference: string;
   name: string;
-  existingCustomer: boolean;
+  existingCustomer: boolean | null;
   createdAt: string;
 };
 
 type ReviewAction = "link" | "create" | "reject";
 
 const membershipPath = "/api/customers/mini-memberships";
+
+function applicantStatus(existingCustomer: MembershipApplication["existingCustomer"]) {
+  if (existingCustomer === true) return "自报购买过";
+  if (existingCustomer === false) return "自报未购买过";
+  return "待核实";
+}
 
 function applicationDate(value: string) {
   const date = new Date(value);
@@ -144,8 +150,8 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
       )) return;
     }
     if (action === "create") {
-      if (application.existingCustomer || !confirmWrite("确认新建并开通会员？",
-        `已查重，确认申请人「${application.name}」暂无客户档案。`,
+      if (application.existingCustomer === true || !confirmWrite("确认新建并开通会员？",
+        `已核实申请人身份，确认暂无对应档案。将使用昵称「${application.name}」新建客户档案。`,
       )) return;
     }
     if (action === "reject" && !confirmWrite("确认拒绝此申请？", `申请编号 ${application.reference}`)) return;
@@ -203,7 +209,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>小程序会员审核</DialogTitle>
-          <DialogDescription>核对会员申请，并将小程序账号关联到客户档案。</DialogDescription>
+          <DialogDescription>核对申请人身份后，关联已有客户档案或新建档案。</DialogDescription>
         </DialogHeader>
 
         {application ? (
@@ -212,10 +218,14 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
               <ArrowLeft className="size-4" aria-hidden="true" /> 返回申请列表
             </Button>
 
-            <dl className="grid gap-3 rounded-md border bg-muted/40 p-3 text-sm sm:grid-cols-2">
+            <dl className="grid gap-3 rounded-md border bg-muted/40 p-3 text-sm sm:grid-cols-3">
               <div className="min-w-0">
-                <dt className="text-muted-foreground">申请人</dt>
-                <dd className="break-words font-medium">{application.name} · {application.existingCustomer ? "已有客户" : "新客户"}</dd>
+                <dt className="text-muted-foreground">申请昵称</dt>
+                <dd className="break-words font-medium">{application.name}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">客户身份</dt>
+                <dd className="font-medium">{applicantStatus(application.existingCustomer)}</dd>
               </div>
               <div>
                 <dt className="text-muted-foreground">申请编号</dt>
@@ -250,7 +260,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
             {busy && <p role="status" className="text-sm text-muted-foreground">正在提交审核…</p>}
             <div className="flex flex-wrap gap-2 border-t pt-4">
               <Button type="button" className="min-h-11" disabled={busy || !selectedCustomer} onClick={() => void review("link")}>关联已有客户</Button>
-              {!application.existingCustomer && (
+              {application.existingCustomer !== true && (
                 <Button type="button" className="min-h-11" variant="outline" disabled={busy || Boolean(selectedCustomer)} onClick={() => void review("create")}>
                   新建客户并开通
                 </Button>
@@ -274,7 +284,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
                 {applications.map((item) => (
                   <li key={item.id}>
                     <button type="button" className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" onClick={() => selectApplication(item)}>
-                      <span className="min-w-0 break-words"><span className="font-medium">{item.name}</span> · {item.existingCustomer ? "已有客户" : "新客户"}</span>
+                      <span className="min-w-0 break-words"><span className="font-medium">{item.name}</span> · {applicantStatus(item.existingCustomer)}</span>
                       <span className="min-w-0 break-all text-xs text-muted-foreground">{item.reference} · {applicationDate(item.createdAt)}</span>
                     </button>
                   </li>
