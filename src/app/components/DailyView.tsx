@@ -33,6 +33,7 @@ import { StockPriceField } from "./StockPriceField";
 import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
 import { FishArchiveSearch } from "./FishArchiveSearch";
 import { OffTankTreatmentControl } from "./OffTankTreatmentControl";
+import { TankFishSummary } from "./TankFishSummary";
 import { mobileFishFeeding, mobileFishFeedingType, mobileFishDiseaseNote, mobileFishStatusSummary } from "../utils/mobileFishStatus";
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory, type StockOrderReleaseEvent } from "./StockOrderReleaseHistory";
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
@@ -1402,16 +1403,17 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               const latestWaterValues = waterSummariesByGroup.get(g.id) ?? [];
               const isGroupExpanded = expandedGroupIds.has(g.id);
               const subTanks = visibleSubTanks(g);
-              const visibleStockCount = subTanks.reduce((sum, t) => sum + stockBySub(t.id).length, 0);
+              const visibleStockItems = subTanks.flatMap(t => stockBySub(t.id));
+              const visibleStockCount = visibleStockItems.length;
               return (
               <Card key={g.id} className="p-3 border border-sky-200 bg-sky-50/30">
                 <div className={isGroupExpanded ? "mb-2.5 grid gap-2.5" : "grid gap-2.5"}>
-                  <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
+                  <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-start md:justify-between">
                     <button
                       type="button"
                       aria-expanded={isGroupExpanded}
                       aria-controls={`daily-group-${g.id}`}
-                      className="flex min-w-0 items-start gap-2 rounded-lg px-1 py-0.5 text-left transition-colors hover:bg-white/70"
+                      className="flex min-w-0 items-start gap-2 rounded-lg px-1 py-0.5 text-left transition-colors hover:bg-white/70 md:max-w-[28%] md:shrink-0"
                       onClick={() => toggleGroupExpand(g.id)}
                     >
                       <ChevronDown
@@ -1427,6 +1429,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                         <div className="truncate text-xs text-muted-foreground">{g.location}</div>
                       </div>
                     </button>
+                    <TankFishSummary items={visibleStockItems} products={state.products} filtered={anyFilter} groupName={g.name} />
                   </div>
                   <div className="grid gap-1.5 border-t border-sky-100 pt-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-3">
                     <button
