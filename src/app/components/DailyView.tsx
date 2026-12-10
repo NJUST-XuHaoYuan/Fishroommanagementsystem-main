@@ -1,6 +1,6 @@
 import { MaintenancePublicVisibilityControl } from "./MaintenancePublicVisibilityControl";
 import { useState, useRef, useMemo, useEffect } from "react";
-import { useStore, BioRecord, DailyLog, MaintenanceSaveResult, Order, Shipment, StockStatus, StockItem, TankGroup, isPersonnelResigned, uid } from "../store";
+import { useStore, BioRecord, DailyLog, MaintenanceSaveResult, Order, Shipment, StockStatus, StockItem, TankGroup, isPersonnelResigned, normalizeWaterQualityParameters, uid } from "../store";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { Input } from "./ui/input";
@@ -38,6 +38,8 @@ import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderRelease
 import { WaterQualityRecordsPanel } from "./WaterQualityRecordsPanel";
 import { formatWaterQualityValue } from "../../../server/water-quality-value.mjs";
 import { maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
+import { formatMaintenanceSummaryTime } from "../utils/maintenanceSummaryTime";
+import { latestWaterQualityMeasurements } from "../utils/latestWaterQualityMeasurements";
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
 import { StockTransferDialog, StockTransferPoolButton, notifyStockTransfersChanged, stockTransferRecordLabel, type StockTransferTarget } from "./StockTransferDialog";
 import { RecordMediaPasteArea } from "./RecordMediaPasteArea";
@@ -61,6 +63,21 @@ import {
 } from "../utils/localDateTime";
 
 type RecordDraft = { date: string; text: string; photos: string[]; videos: string[] };
+
+function MaintenanceSummaryTime({ value, now }: { value: string; now: number }) {
+  const time = formatMaintenanceSummaryTime(value, now);
+  if (!time) return <span className="text-slate-500">时间未记录</span>;
+  const toneClass = {
+    today: "bg-emerald-50 text-emerald-800",
+    yesterday: "bg-blue-50 text-blue-800",
+    dayBefore: "bg-yellow-100 text-yellow-900",
+    older: "text-slate-600",
+  }[time.tone];
+  return <time dateTime={time.fullLabel.replace(" ", "T")} title={time.fullLabel} className="inline-flex shrink-0 items-center gap-1.5 tabular-nums">
+    <span className={time.tone === "older" ? toneClass : `rounded px-1.5 py-0.5 font-medium ${toneClass}`}>{time.dateLabel}</span>
+    {time.timeLabel && <span className="text-slate-600">{time.timeLabel}</span>}
+  </time>;
+}
 
 function expectedBioRecord(record: BioRecord) {
   return {
@@ -98,6 +115,23 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   const [recordGroupFilter, setRecordGroupFilter] = useState("all");
   const [viewRecordGroupId, setViewRecordGroupId] = useState<string | null>(null);
   const [viewRecordType, setViewRecordType] = useState<"maintenance" | "water">("maintenance");
+  const [, refreshSummaryDay] = useState(() => Date.now());
+  const summaryNow = Date.now();
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      const now = Date.now();
+      refreshSummaryDay(now);
+      clearTimeout(timer);
+      const day = 86_400_000, chinaOffset = 8 * 3_600_000;
+      timer = setTimeout(refresh, day - (now + chinaOffset) % day + 100);
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearTimeout(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", onVisible); };
+  }, []);
   const dailyViewRef = useRef<HTMLDivElement>(null);
   const recordScrollSnapshotRef = useRef<{ element: HTMLElement; top: number } | null>(null);
   const recordTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -296,13 +330,12 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     }
     return map;
   }, [state.waterQualityRecords, state.tankGroups]);
-
-  const formatWaterSummary = (values: (typeof state.waterQualityRecords)[number]["values"]) => {
-    const visibleValues = values.slice(0, 4).map((measurement) => {
-      return `${measurement.parameterName || measurement.parameterId} ${formatWaterQualityValue(measurement.value, measurement.precision)}${measurement.unit ? ` ${measurement.unit}` : ""}`;
-    });
-    return `${visibleValues.join(" · ")}${values.length > visibleValues.length ? ` · 另 ${values.length - visibleValues.length} 项` : ""}`;
-  };
+  const waterSummariesByGroup = useMemo(() => {
+    const parameterOrder = normalizeWaterQualityParameters(state.systemSettings).map(parameter => parameter.id);
+    return new Map([...waterRecordsByGroup].map(([groupId, records]) =>
+      [groupId, latestWaterQualityMeasurements(records, parameterOrder)]
+    ));
+  }, [waterRecordsByGroup, state.systemSettings]);
 
   const openGroupRecords = (groupId: string, recordType: "maintenance" | "water", trigger: HTMLButtonElement) => {
     recordTriggerRef.current = trigger;
@@ -1366,8 +1399,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
             {visibleGroups.map((g) => {
               const groupLogs = logsByGroup.get(g.id) ?? [];
               const latestLog = groupLogs[0];
-              const groupWaterRecords = waterRecordsByGroup.get(g.id) ?? [];
-              const latestWaterRecord = groupWaterRecords[0];
+              const latestWaterValues = waterSummariesByGroup.get(g.id) ?? [];
               const isGroupExpanded = expandedGroupIds.has(g.id);
               const subTanks = visibleSubTanks(g);
               const visibleStockCount = subTanks.reduce((sum, t) => sum + stockBySub(t.id).length, 0);
@@ -1396,42 +1428,59 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                       </div>
                     </button>
                   </div>
-                  <div className="grid gap-1.5 border-t border-sky-100 pt-2 sm:grid-cols-2 sm:gap-3">
+                  <div className="grid gap-1.5 border-t border-sky-100 pt-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-3">
                     <button
                       type="button"
                       aria-label={`${g.name}最新养护，查看养护记录${permission.canCreate ? "或录入" : ""}`}
                       aria-haspopup="dialog"
-                      className="flex min-h-11 min-w-0 items-center gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+                      className="flex min-h-11 min-w-0 items-start gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
                       onClick={(event) => openGroupRecords(g.id, "maintenance", event.currentTarget)}
                     >
-                      <Clock className="mt-0.5 size-3.5 shrink-0 text-sky-700" />
-                      <span className="min-w-0 flex-1 text-xs">
-                        <span className="mr-1.5 font-semibold text-slate-700">最新养护</span>
+                      <Clock className="mt-1 size-3.5 shrink-0 text-sky-700" />
+                      <span className="grid min-w-0 flex-1 gap-1.5 text-xs">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="font-semibold text-slate-700">最新养护</span>
+                          {latestLog && <MaintenanceSummaryTime value={latestLog.date} now={summaryNow} />}
+                        </span>
                         {latestLog ? (
-                          <span className="text-slate-600">{formatBioRecordTime(latestLog.date)} · {latestLog.action?.trim() || latestLog.notes?.trim() || "未填写操作"}</span>
+                          <span className="break-words leading-relaxed text-slate-700 [overflow-wrap:anywhere]">{latestLog.action?.trim() || latestLog.notes?.trim() || "未填写操作"}</span>
                         ) : (
                           <span className="text-muted-foreground">暂无记录</span>
                         )}
                       </span>
-                      <ChevronRight className="size-4 shrink-0 text-sky-700" aria-hidden="true" />
+                      <ChevronRight className="mt-0.5 size-4 shrink-0 text-sky-700" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       aria-label={`${g.name}最新水质，查看水质记录${permission.canCreate ? "或录入" : ""}`}
                       aria-haspopup="dialog"
-                      className="flex min-h-11 min-w-0 items-center gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+                      className="flex min-h-11 min-w-0 items-start gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
                       onClick={(event) => openGroupRecords(g.id, "water", event.currentTarget)}
                     >
-                      <FlaskConical className="mt-0.5 size-3.5 shrink-0 text-cyan-700" />
-                      <span className="min-w-0 flex-1 text-xs">
-                        <span className="mr-1.5 font-semibold text-slate-700">最新水质</span>
-                        {latestWaterRecord ? (
-                          <span className="text-slate-600">{isoToDatetimeLocal(latestWaterRecord.measuredAt).replace("T", " ")} · 共用水体 · {formatWaterSummary(latestWaterRecord.values)}</span>
+                      <FlaskConical className="mt-1 size-3.5 shrink-0 text-cyan-700" />
+                      <span className="grid min-w-0 flex-1 gap-1.5 text-xs">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="font-semibold text-slate-700">最新水质</span>
+                          {latestWaterValues.length > 0 && <span className="text-slate-500">各参数最近一次</span>}
+                        </span>
+                        {latestWaterValues.length > 0 ? (
+                          <span className="grid gap-x-3 gap-y-2.5 leading-relaxed text-slate-700 [grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))]">
+                            {latestWaterValues.map(({ measurement, measuredAt }) => (
+                              <span key={measurement.parameterId} className="grid min-w-0 content-start gap-0.5 break-words [overflow-wrap:anywhere]">
+                                <span>
+                                  {measurement.parameterName || measurement.parameterId}{" "}
+                                  <span className="font-medium tabular-nums">{formatWaterQualityValue(measurement.value, measurement.precision)}</span>
+                                  {measurement.unit ? ` ${measurement.unit}` : ""}
+                                </span>
+                                <MaintenanceSummaryTime value={measuredAt} now={summaryNow} />
+                              </span>
+                            ))}
+                          </span>
                         ) : (
                           <span className="text-muted-foreground">暂无记录</span>
                         )}
                       </span>
-                      <ChevronRight className="size-4 shrink-0 text-cyan-700" aria-hidden="true" />
+                      <ChevronRight className="mt-0.5 size-4 shrink-0 text-cyan-700" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
