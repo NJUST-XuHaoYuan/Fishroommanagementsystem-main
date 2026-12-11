@@ -25,6 +25,7 @@ import {
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { SearchableSelect } from "./SearchableSelect";
 import { Textarea } from "./ui/textarea";
 import { ClipboardList, FlaskConical, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -326,15 +327,15 @@ export function WaterQualityRecordsPanel({
           <div className="grid grid-cols-2 gap-3 sm:flex sm:flex-wrap sm:items-end">
             <div className="col-span-2 grid gap-1.5 sm:col-span-1">
               <Label className="text-xs">缸组</Label>
-              <Select value={groupFilter} onValueChange={setGroupFilter}>
-                <SelectTrigger className="w-full sm:w-44"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部缸组</SelectItem>
-                  {state.tankGroups.map((group) => (
-                    <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                label="缸组筛选"
+                value={groupFilter}
+                onChange={setGroupFilter}
+                options={[{ value: "all", label: "全部缸组" }, ...state.tankGroups.map((group) => ({ value: group.id, label: group.name }))]}
+                placeholder="全部缸组"
+                searchPlaceholder="搜索缸组名称"
+                className="w-full sm:w-44"
+              />
             </div>
             <div className="col-span-2 grid gap-1.5 sm:col-span-1">
               <Label className="text-xs">记录类型</Label>
@@ -634,18 +635,15 @@ export function WaterQualityRecordsPanel({
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-2">
                   <Label>缸组<span className="ml-0.5 text-red-500">*</span></Label>
-                  <Select
+                  <SearchableSelect
+                    label="缸组"
                     value={draft.tankGroupId}
                     disabled={Boolean(draft.id) || isTankView}
-                    onValueChange={(tankGroupId) => setDraft({ ...draft, tankGroupId, values: {}, methods: {} })}
-                  >
-                    <SelectTrigger><SelectValue placeholder="请选择缸组" /></SelectTrigger>
-                    <SelectContent>
-                      {state.tankGroups.map((group) => (
-                        <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    onChange={(tankGroupId) => setDraft({ ...draft, tankGroupId, values: {}, methods: {} })}
+                    options={state.tankGroups.map((group) => ({ value: group.id, label: group.name }))}
+                    placeholder="请选择缸组"
+                    searchPlaceholder="搜索缸组名称"
+                  />
                 </div>
                 <div className="grid gap-2">
                   <Label>测量时间<span className="ml-0.5 text-red-500">*</span></Label>

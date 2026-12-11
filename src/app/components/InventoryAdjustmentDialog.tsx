@@ -1,3 +1,4 @@
+import { SearchableSelect } from "./SearchableSelect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -1001,12 +1002,7 @@ export function InventoryAdjustmentDialog() {
                 {mode !== "review" && (
                   <div className="border-b p-3 xl:hidden">
                     <Label className="mb-1.5 block text-xs">当前缸位</Label>
-                    <Select value={selectedSubTankId} onValueChange={chooseTank}>
-                      <SelectTrigger className="h-11 sm:h-9"><SelectValue placeholder="选择缸位" /></SelectTrigger>
-                      <SelectContent>
-                        {tankOptions.map((tank) => <SelectItem key={tank.id} value={tank.id}>{tank.label}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect label="当前盘库缸位" value={selectedSubTankId} onChange={chooseTank} placeholder="搜索并选择缸位" searchPlaceholder="搜索缸组或子缸" options={tankOptions.map(tank => ({ value: tank.id, label: tank.label }))} />
                   </div>
                 )}
 
@@ -1093,15 +1089,7 @@ export function InventoryAdjustmentDialog() {
                     <div className="grid gap-4 rounded-md border bg-background p-3 sm:grid-cols-2 sm:p-5">
                       <div className="grid gap-1.5 sm:col-span-2">
                         <Label>入库缸位 *</Label>
-                        <Select value={additionForm.subTankId} onValueChange={(value) => {
-                          setAdditionForm({ ...additionForm, subTankId: value });
-                          setSelectedSubTankId(value);
-                        }}>
-                          <SelectTrigger className="h-11 sm:h-9"><SelectValue placeholder="选择缸位" /></SelectTrigger>
-                          <SelectContent>
-                            {tankOptions.map((tank) => <SelectItem key={tank.id} value={tank.id}>{tank.label}</SelectItem>)}
-                          </SelectContent>
-                        </Select>
+                        <SearchableSelect label="盘库补录入库缸位" value={additionForm.subTankId} onChange={value => { setAdditionForm({ ...additionForm, subTankId: value }); setSelectedSubTankId(value); }} placeholder="搜索并选择缸位" searchPlaceholder="搜索缸组或子缸" options={tankOptions.map(tank => ({ value: tank.id, label: tank.label }))} />
                       </div>
                       <div className="grid gap-1.5 sm:col-span-2">
                         <Label>商品 *</Label>

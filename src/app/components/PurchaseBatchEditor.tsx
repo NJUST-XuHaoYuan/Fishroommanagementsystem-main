@@ -15,6 +15,7 @@ import { BatchPublicArrivalDateField } from "./BatchPublicArrivalDateField";
 import { PurchaseCostAllocationSection } from "./PurchaseCostAllocationSection";
 import { readAndCompressImage } from "../utils/imageUtils";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
+import { SearchableSelect } from "./SearchableSelect";
 
 export type PurchaseBatchEditorSave = {
   batch: PurchaseBatch; procurement: PurchaseProcurement; mode: PurchaseBatchSaveMode; clientMutationId: string;
@@ -161,7 +162,7 @@ export function PurchaseBatchEditor({ batch, products, isAdmin, hasReceived, arr
                   <span className="text-xs text-muted-foreground sm:pb-3">单条占比 {item.quantity > 0 && Number.isFinite(item.weightPercent) ? `${Number((item.weightPercent / item.quantity).toFixed(6))}%` : "—"}</span><Button variant="ghost" size="icon" className="hidden sm:inline-flex" aria-label={`移出 ${box.boxNo} ${line.productName}`} disabled={fishBasedPacking || consumed.sources.has(JSON.stringify([box.id, item.id]))} title={consumed.sources.has(JSON.stringify([box.id, item.id])) ? "该装箱行已有接收记录，不能移出" : undefined} onClick={() => updateBox(box.id, { items: box.items.filter(row => row.id !== item.id) })}><Trash2 className="size-4" /></Button>
                 </div>;
               })}</div>
-              {!fishBasedPacking && unused.length > 0 && <div className="p-3"><select aria-label={`向 ${box.boxNo} 添加采购商品`} className="h-10 w-full rounded-md border bg-background px-3 text-sm sm:max-w-lg" value="" onChange={event => { const lineId = event.target.value; if (!lineId) return; updateBox(box.id, { items: [...box.items, { id: uid(), lineId, quantity: 0, weightPercent: 0 }] }); }}><option value="">添加本箱商品…</option>{unused.map(line => <option key={line.id} value={line.id}>{purchaseLineLabel(line)} · 单价 {money(line.unitPrice)} · 待装 {packing.find(row => row.lineId === line.id)?.remaining ?? 0}</option>)}</select></div>}
+              {!fishBasedPacking && unused.length > 0 && <div className="p-3"><SearchableSelect label={`向 ${box.boxNo} 添加采购商品`} className="sm:max-w-lg" value="" placeholder="添加本箱商品…" searchPlaceholder="搜索商品、规格或产地" disabled={readOnly || busy || stale || uploading} options={unused.map(line => ({ value: line.id, label: `${purchaseLineLabel(line)} · 单价 ${money(line.unitPrice)} · 待装 ${packing.find(row => row.lineId === line.id)?.remaining ?? 0}` }))} onChange={lineId => { if (!lineId) return; updateBox(box.id, { items: [...box.items, { id: uid(), lineId, quantity: 0, weightPercent: 0 }] }); }} /></div>}
             </section>;
           })}</div>
           {!fishBasedPacking && <Button variant="outline" disabled={procurement.boxes.length >= 1000} onClick={() => { const used = new Set(procurement.boxes.map(box => box.boxNo)); let no = procurement.boxes.length + 1; while (used.has(`第 ${no} 箱`)) no++; updateProcurement({ ...procurement, boxes: [...procurement.boxes, { id: uid(), boxNo: `第 ${no} 箱`, items: [] }] }); }}><Plus className="size-4" />添加一箱</Button>}

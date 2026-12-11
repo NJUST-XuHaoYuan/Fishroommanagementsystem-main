@@ -12,6 +12,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "./ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { SearchableSelect } from "./SearchableSelect";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { StatusBadge, StatusLegend, statusRingClass, statusFrameClass } from "./StatusIcon";
@@ -81,7 +82,7 @@ function ProductCombobox({
   const filtered = useMemo(
     () =>
       q.trim()
-        ? products.filter((p) => p.name.toLowerCase().includes(q.toLowerCase()))
+        ? products.filter((p) => [p.name, p.size, p.origin].some((value) => value?.toLowerCase().includes(q.trim().toLowerCase())))
         : products,
     [q, products]
   );
@@ -129,7 +130,7 @@ function ProductCombobox({
               <input
                 ref={inputRef}
                 className="w-full h-8 pl-8 pr-3 text-sm rounded-sm border bg-background outline-none focus:ring-1 focus:ring-ring"
-                placeholder="输入商品名搜索…"
+                placeholder="搜索名称、规格或产地…"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
               />
@@ -1304,37 +1305,29 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="grid gap-2">
                     <Label><span className="text-red-500">*</span> 缸组</Label>
-                    <Select
+                    <SearchableSelect
+                      label="缸组"
                       value={selectedGroupId}
-                      onValueChange={(v) => {
+                      onChange={(v) => {
                         setSelectedGroupId(v);
                         setEditing((prev) => prev ? { ...prev, subTankId: "" } : prev);
                       }}
-                    >
-                      <SelectTrigger><SelectValue placeholder="请选择缸组" /></SelectTrigger>
-                      <SelectContent>
-                        {state.tankGroups.map((g) => (
-                          <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      options={state.tankGroups.map((g) => ({ value: g.id, label: g.name }))}
+                      placeholder="请选择缸组"
+                      searchPlaceholder="搜索缸组名称"
+                    />
                   </div>
                   <div className="grid gap-2">
                     <Label><span className="text-red-500">*</span> 子缸</Label>
-                    <Select
+                    <SearchableSelect
+                      label="子缸"
                       value={editing.subTankId}
-                      onValueChange={(v) => setEditing({ ...editing, subTankId: v })}
+                      onChange={(v) => setEditing({ ...editing, subTankId: v })}
                       disabled={!selectedGroupId || subTanksOfGroup.length === 0}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder={selectedGroupId ? "请选择子缸" : "先选缸组"} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {subTanksOfGroup.map((t) => (
-                          <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      options={subTanksOfGroup.map((t) => ({ value: t.id, label: t.name }))}
+                      placeholder={selectedGroupId ? "请选择子缸" : "先选缸组"}
+                      searchPlaceholder="搜索子缸名称"
+                    />
                   </div>
                 </div>
               )}
