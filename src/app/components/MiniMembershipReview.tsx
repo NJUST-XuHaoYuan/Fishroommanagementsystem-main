@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowLeft, UserRoundCheck } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Search, UserRoundCheck, X } from "lucide-react";
 import { toast } from "sonner";
 import { useStore, type Customer } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
@@ -20,6 +20,7 @@ type MembershipApplication = {
 type ReviewAction = "link" | "create" | "reject";
 
 const membershipPath = "/api/customers/mini-memberships";
+const customerResultLimit = 20;
 
 function applicationDate(value: string) {
   const date = new Date(value);
@@ -33,6 +34,11 @@ function contactDetails(customer: Customer) {
     customer.wechat && `微信 ${customer.wechat}`,
     customer.douyin && `抖音 ${customer.douyin}`,
   ].filter(Boolean).join(" · ");
+}
+
+function normalizeCustomerSearch(value?: string | null) {
+  const text = String(value ?? "").normalize("NFKC").trim().toLowerCase();
+  return /^[+\d() .-]+$/.test(text) ? text.replace(/[() .-]/g, "") : text;
 }
 
 async function membershipResult(response: Response, fallback: string) {
@@ -61,25 +67,41 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   const pendingReview = useRef<AbortController | null>(null);
   const backButton = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement | null>(null);
+  const customerSearch = useRef<HTMLInputElement | null>(null);
+  const firstCustomerResult = useRef<HTMLButtonElement | null>(null);
+  const linkButton = useRef<HTMLButtonElement | null>(null);
   const referenceErrorId = useId();
   const user = state.user;
 
   const application = applications.find((item) => item.id === selectedId);
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
+  const customerIndex = useMemo(() => customers.map((customer) => ({
+    customer,
+    fields: [customer.name, customer.phone, customer.wechat, customer.douyin].map(normalizeCustomerSearch),
+  })), [customers]);
+  const searchTerm = normalizeCustomerSearch(customerQuery);
+  const applicantNickname = normalizeCustomerSearch(application?.name);
   const matches = useMemo(() => {
-    const search = customerQuery.trim().toLowerCase();
-    return customers.filter((customer) =>
-      [customer.name, customer.phone, customer.wechat, customer.douyin].some((value) =>
-        value?.toLowerCase().includes(search),
-      ),
-    );
-  }, [customers, customerQuery]);
+    const term = searchTerm || applicantNickname;
+    if (!term) return [];
+    return customerIndex.flatMap(({ customer, fields }) => {
+      if (fields.includes(term)) return [{ customer, rank: 0 }];
+      if (!searchTerm) return [];
+      if (fields.some((value) => value.startsWith(term))) return [{ customer, rank: 1 }];
+      if (fields.some((value) => value.includes(term))) return [{ customer, rank: 2 }];
+      return [];
+    }).sort((left, right) => left.rank - right.rank);
+  }, [customerIndex, searchTerm, applicantNickname]);
 
   useEffect(() => () => pendingReview.current?.abort(), []);
 
   useEffect(() => {
-    if (selectedId) backButton.current?.focus();
+    if (!selectedId) return;
+    if (window.matchMedia("(pointer: fine) and (min-width: 640px)").matches) customerSearch.current?.focus();
+    else backButton.current?.focus();
   }, [selectedId]);
+
+  useEffect(() => { if (customerId) linkButton.current?.focus(); }, [customerId]);
 
   useEffect(() => {
     if (!open) return;
@@ -132,7 +154,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
 
   const selectApplication = (item?: MembershipApplication) => {
     setSelectedId(item?.id ?? "");
-    setCustomerQuery(item?.name ?? "");
+    setCustomerQuery("");
     setCustomerId("");
     setError("");
   };
@@ -169,7 +191,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
       )) return;
     }
     if (action === "create") {
-      if (application.existingCustomer === true || !confirmWrite("确认新建并开通会员？",
+      if (selectedCustomer || application.existingCustomer === true || !confirmWrite("确认新建并开通会员？",
         `已核实申请人身份，确认暂无对应档案。将使用昵称「${application.name}」新建客户档案。`,
       )) return;
     }
@@ -237,7 +259,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
               <ArrowLeft className="size-4" aria-hidden="true" /> 返回申请列表
             </Button>
 
-            <dl className="grid gap-3 rounded-md border bg-muted/40 p-3 text-sm sm:grid-cols-3">
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md border bg-muted/40 p-3 text-sm sm:grid-cols-3">
               <div className="min-w-0">
                 <dt className="text-muted-foreground">申请昵称</dt>
                 <dd className="break-words font-medium">{application.name}</dd>
@@ -246,41 +268,80 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
                 <dt className="text-muted-foreground">审核状态</dt>
                 <dd className="font-medium">待核实</dd>
               </div>
-              <div>
+              <div className="col-span-2 sm:col-span-1">
                 <dt className="text-muted-foreground">申请编号</dt>
                 <dd className="break-all font-mono font-medium">{application.reference}</dd>
               </div>
             </dl>
 
-            <div className="space-y-2">
-              <label className="grid gap-1.5 text-sm font-medium">
-                查找已有客户档案
-                <Input className="min-h-11" value={customerQuery} disabled={busy} placeholder="姓名、手机号、微信号或抖音号" onChange={(event) => {
-                  setCustomerQuery(event.target.value);
-                  setCustomerId("");
-                }} />
-              </label>
-              <label className="grid gap-1.5 text-sm font-medium">
-                选择客户档案
-                <select className="min-h-11 w-full min-w-0 rounded-md border bg-background px-3 py-2 text-sm" value={customerId} disabled={busy || matches.length === 0} onChange={(event) => setCustomerId(event.target.value)}>
-                  <option value="">{matches.length ? "请选择客户" : "没有匹配的档案"}</option>
-                  {matches.slice(0, 50).map((customer) => (
-                    <option key={customer.id} value={customer.id}>
-                      {customer.name} · {contactDetails(customer) || `档案 ${customer.id.slice(-8)}`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {matches.length > 50 && <p className="text-sm text-muted-foreground">仅显示前 50 条，请输入更具体的关键词。</p>}
-              <p className="text-sm text-muted-foreground">先通过客户原有的联系方式核实本人和申请编号，再确认关联。</p>
-            </div>
+            {selectedCustomer ? (
+              <section className="space-y-2" aria-label="已选客户档案">
+                <h3 className="text-sm font-medium">已选客户档案</h3>
+                <div className="flex items-center gap-3 rounded-md border border-primary/30 bg-primary/5 p-3">
+                  <Check aria-hidden="true" className="size-4 shrink-0 text-primary" />
+                  <div className="min-w-0 flex-1">
+                    <div className="break-words text-sm font-semibold">{selectedCustomer.name}</div>
+                    <div className="break-words text-xs leading-5 text-muted-foreground">{contactDetails(selectedCustomer) || `档案 ${selectedCustomer.id.slice(-8)}`}</div>
+                  </div>
+                  <Button type="button" variant="ghost" className="min-h-11 shrink-0 px-2" disabled={busy} onClick={() => {
+                    setCustomerId("");
+                    setError("");
+                    requestAnimationFrame(() => customerSearch.current?.focus());
+                  }}>更换客户</Button>
+                </div>
+                <p className="text-xs leading-5 text-muted-foreground">请通过档案里的联系方式核实本人和申请编号，再确认关联。</p>
+              </section>
+            ) : (
+              <section className="space-y-2" aria-label="查找客户档案">
+                <label htmlFor="mini-membership-customer-search" className="block text-sm font-medium">查找客户档案</label>
+                <div className="relative">
+                  <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input id="mini-membership-customer-search" ref={customerSearch} className="min-h-11 pl-9 pr-11" value={customerQuery}
+                    disabled={busy} placeholder="姓名、手机号、微信号或抖音号" autoComplete="off" spellCheck={false}
+                    onChange={(event) => { setCustomerQuery(event.target.value); setError(""); }}
+                    onKeyDown={(event) => {
+                      if (event.key !== "ArrowDown" || event.nativeEvent.isComposing || !firstCustomerResult.current) return;
+                      event.preventDefault();
+                      firstCustomerResult.current.focus();
+                    }} />
+                  {customerQuery && <Button type="button" variant="ghost" size="icon" aria-label="清空客户搜索"
+                    className="absolute inset-y-0 right-0 h-full w-11" disabled={busy} onClick={() => {
+                      setCustomerQuery("");
+                      customerSearch.current?.focus();
+                    }}><X aria-hidden="true" className="size-4" /></Button>}
+                </div>
+                {matches.length > 0 ? (
+                  <>
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {searchTerm ? `找到 ${matches.length} 个档案` : `昵称匹配到 ${matches.length} 个档案`}
+                      {matches.length > customerResultLimit && `，显示前 ${customerResultLimit} 个`}
+                    </p>
+                    <ul aria-label="匹配的客户档案" className="max-h-[min(13rem,27dvh)] divide-y overflow-y-auto overscroll-contain rounded-md border">
+                      {matches.slice(0, customerResultLimit).map(({ customer }, index) => (
+                        <li key={customer.id}>
+                          <button ref={index === 0 ? firstCustomerResult : undefined} type="button"
+                            className="flex min-h-12 w-full items-center justify-between gap-3 px-3 py-2 text-left hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+                            disabled={busy} onClick={() => { setCustomerId(customer.id); setError(""); }}>
+                            <span className="min-w-0">
+                              <span className="block break-words text-sm font-medium">{customer.name}</span>
+                              <span className="block break-words text-xs leading-5 text-muted-foreground">{contactDetails(customer) || `档案 ${customer.id.slice(-8)}`}</span>
+                            </span>
+                            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : searchTerm && <p role="status" className="rounded-md border bg-muted/40 px-3 py-3 text-sm text-muted-foreground">没有找到匹配的档案，试试手机号或微信号。</p>}
+              </section>
+            )}
 
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             {busy && <p role="status" className="text-sm text-muted-foreground">正在提交审核…</p>}
             <div className="flex flex-wrap gap-2 border-t pt-4">
-              <Button type="button" className="min-h-11" disabled={busy || !selectedCustomer} onClick={() => void review("link")}>关联已有客户</Button>
-              {application.existingCustomer !== true && (
-                <Button type="button" className="min-h-11" variant="outline" disabled={busy || Boolean(selectedCustomer)} onClick={() => void review("create")}>
+              {selectedCustomer && <Button ref={linkButton} type="button" className="min-h-11" disabled={busy} onClick={() => void review("link")}>关联并开通</Button>}
+              {!selectedCustomer && application.existingCustomer !== true && (
+                <Button type="button" className="min-h-11" variant="outline" disabled={busy} onClick={() => void review("create")}>
                   新建客户并开通
                 </Button>
               )}
