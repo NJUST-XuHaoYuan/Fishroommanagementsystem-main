@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
 
 export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-11";
 const LEGACY_MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
@@ -42,6 +43,7 @@ const schema = `
   );
   CREATE INDEX IF NOT EXISTS mini_order_point_awards_customer_idx
     ON mini_order_point_awards (state_id, customer_id, created_at DESC);
+  ${MINI_GIFT_POINTS_SCHEMA}
 `;
 
 const reference = () => randomBytes(8).toString("hex").toUpperCase();
@@ -71,7 +73,8 @@ function applicationInput(body) {
   return { name, existingCustomer: null };
 }
 
-export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) {
+export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoints }) {
+  const readPoints = createMembershipPointReader(stateId, calculateOrderPoints);
   let schemaReady;
   async function ensureSchema(ensureMiniAuthSchema) {
     if (!schemaReady) schemaReady = (async () => {
@@ -91,31 +94,13 @@ export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) 
   }
 
   async function customerMembership(miniCustomerId) {
-    // Read the link, awards and their authoritative order state in a single snapshot.
-    const { rows } = await pool.query(`
-      SELECT m.name, m.status, m.reference, a.points, a.created_at, a.customer_id,
-             current_order.data AS "order"
-      FROM mini_memberships m
-      LEFT JOIN mini_order_point_awards a ON a.state_id = m.state_id AND a.customer_id = m.customer_id
-      LEFT JOIN app_state s ON s.id = m.state_id AND a.order_id IS NOT NULL
-      LEFT JOIN LATERAL (
-        SELECT CASE WHEN COUNT(*) = 1 THEN jsonb_agg(o.value)->0 END AS data
-        FROM jsonb_array_elements(COALESCE(s.data->'orders', '[]'::jsonb)) o
-        WHERE o.value->>'id' = a.order_id
-      ) current_order ON true
-      WHERE m.state_id = $1 AND m.mini_customer_id = $2
-      ORDER BY a.created_at DESC, a.order_id`, [stateId, miniCustomerId]);
-    if (!rows.length) return null;
-    const { name, reference, status } = rows[0];
-    let points = 0;
-    const entries = [];
-    for (const row of rows) {
-      if (!row.points || !isAwardApplied(row.order, row.customer_id)) continue;
-      points += row.points;
-      if (entries.length < 50) entries.push({
-        orderNo: String(row.order.orderNo || ""), points: row.points, createdAt: row.created_at,
-      });
-    }
+    const { rows: [row] } = await pool.query(`SELECT name, status, reference, customer_id
+      FROM mini_memberships WHERE state_id = $1 AND mini_customer_id = $2`, [stateId, miniCustomerId]);
+    if (!row) return null;
+    const { name, reference, status, customer_id: customerId } = row;
+    const { points, entries } = status === "active"
+      ? (await readPoints(pool, [customerId])).get(customerId)
+      : { points: 0, entries: [] };
     return { name, reference, status, points, entries };
   }
 
@@ -187,13 +172,33 @@ export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) 
     return rows[0];
   }
 
-  async function grantOrderPoints(client, { orderId, customerId, points, grantedBy }) {
-    const { rows } = await client.query(`
-      INSERT INTO mini_order_point_awards (state_id, order_id, customer_id, points, granted_by)
-      VALUES ($1, $2, $3, $4, $5) ON CONFLICT (state_id, order_id) DO NOTHING
-      RETURNING customer_id, points, created_at`, [stateId, orderId, customerId, points, grantedBy]);
-    return rows[0] ?? await findOrderAward(client, orderId);
+  async function activeMembers(client, customerId = null, lock = false) {
+    const { rows } = await client.query(`SELECT m.customer_id AS id, m.name, m.reference FROM mini_memberships m
+      JOIN mini_customers c ON c.id = m.mini_customer_id
+      WHERE m.state_id = $1 AND c.app_id = $2 AND m.status = 'active' AND ($3::text IS NULL OR m.customer_id = $3)
+      ORDER BY m.reviewed_at DESC, m.customer_id${lock ? " FOR KEY SHARE OF m" : ""}`, [stateId, appId, customerId]);
+    return rows;
   }
 
-  return { ensureSchema, customerMembership, apply, listApplications, review, hasCustomerLink, findOrderAward, grantOrderPoints };
+  async function findGift(client, mutationId) {
+    const { rows: [gift] } = await client.query(`SELECT customer_id, points, reason, granted_by_id
+      FROM mini_customer_point_gifts WHERE state_id = $1 AND mutation_id = $2`, [stateId, mutationId]);
+    return gift;
+  }
+
+  async function grantGift(client, { mutationId, customerId, points, reason, grantedBy, grantedById }) {
+    await client.query(`INSERT INTO mini_customer_point_gifts
+      (state_id, mutation_id, customer_id, points, reason, granted_by, granted_by_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [stateId, mutationId, customerId, points, reason, grantedBy, grantedById]);
+  }
+
+  async function hasGifts(client, customerIds) {
+    if (!customerIds.length) return false;
+    const { rowCount } = await client.query(`SELECT 1 FROM mini_customer_point_gifts
+      WHERE state_id = $1 AND customer_id = ANY($2::text[]) LIMIT 1`, [stateId, customerIds]);
+    return rowCount > 0;
+  }
+
+  return { ensureSchema, customerMembership, apply, listApplications, review, hasCustomerLink,
+    findOrderAward, readPoints, activeMembers, findGift, grantGift, hasGifts };
 }

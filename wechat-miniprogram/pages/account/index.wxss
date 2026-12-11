@@ -98,6 +98,7 @@
 .points-entry { min-height: 52px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
 .points-entry:last-child { border-bottom: 0; }
 .points-entry-copy { min-width: 0; }
-.points-order { color: var(--ink); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.points-entry-title { color: var(--ink); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.points-reason { color: var(--ink-soft); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
 .points-date { color: var(--muted); font-size: 12px; line-height: 18px; }
 .points-delta { flex-shrink: 0; color: var(--ink); font-size: 15px; font-weight: 650; }

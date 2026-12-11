@@ -30,10 +30,12 @@
         <text class="points-total">{{membership.points}} 分</text>
       </view>
       <view class="points-heading" role="heading">积分记录</view>
-      <view wx:if="{{!membership.entries.length}}" class="membership-copy">后续订单获得积分后会在这里显示。</view>
+      <view class="membership-copy">订单完成后按扣除运费的实付金额计分，每满 1 元得 1 分。退款核验通过或报损的订单不计积分。</view>
+      <view wx:if="{{!membership.entries.length}}" class="membership-copy">暂无积分记录。</view>
       <view wx:for="{{membership.entries}}" wx:key="key" class="points-entry">
         <view class="points-entry-copy">
-          <view class="points-order">{{item.orderNo ? '订单 ' + item.orderNo : '积分调整'}}</view>
+          <view class="points-entry-title">{{item.title}}</view>
+          <view wx:if="{{item.reason}}" class="points-reason">{{item.reason}}</view>
           <text wx:if="{{item.date}}" class="points-date">{{item.date}}</text>
         </view>
         <text class="points-delta">{{item.points > 0 ? '+' : ''}}{{item.points}} 分</text>

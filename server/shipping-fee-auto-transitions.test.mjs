@@ -119,7 +119,7 @@ function stateWithShipment(mode, {
       source: "私域线上",
       shippingFeeMode: mode,
       paymentGateOpen,
-      payments: paymentGateOpen ? [{ id: "paid", type: "balance", amount: 100, verificationStatus: "verified" }] : [],
+      payments: paymentGateOpen ? [{ id: "paid", type: "balance", amount: 100, verificationStatus: "verified", proof: ["/uploads/receipt.png"] }] : [],
       items: [{ stockItemId: "stock-1" }],
     }],
     shipments: [{
@@ -226,4 +226,6 @@ test("automatic batch skips each financial blocker and continues completing sett
     ["pending-refund", "shipped"], ["overpaid", "shipped"], ["settled", "completed"], ["old-completed", "completed"],
   ]);
   assert.deepEqual(result.state.orders.at(-1), state.orders.at(-1));
+  assert.ok(Date.parse(result.state.orders.find((order) => order.id === "settled").loyaltyCompletedAt));
+  assert.equal(result.state.orders.find((order) => order.id === "pending-refund").loyaltyCompletedAt, undefined);
 });

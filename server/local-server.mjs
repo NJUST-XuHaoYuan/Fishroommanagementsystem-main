@@ -14,7 +14,8 @@ import { createGzip } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
-import { createMiniMemberships, MAX_ORDER_POINTS, MembershipError, readMembershipBody } from "./mini-membership.mjs";
+import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
+import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
 import { isFinanceReviewNotification, receivesFinanceReviewNotifications } from "./finance-review-notification-rules.mjs";
 import { createCloudTestRequestGuard, validateCloudTestEnvironment } from "./cloud-test-access.mjs";
@@ -696,7 +697,7 @@ const pool = new Pool(
 );
 let schemaReady;
 const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
-const miniMemberships = createMiniMemberships({ pool, stateId, appId: miniProgramAppId, isAwardApplied: isOrderPointsApplied });
+const miniMemberships = createMiniMemberships({ pool, stateId, appId: miniProgramAppId, calculateOrderPoints });
 const miniProgramAuth = createMiniProgramAuth({
   pool,
   appId: miniProgramAppId,
@@ -6539,7 +6540,7 @@ function applyAutomaticOrderTransitions(state = {}) {
       return order;
     }
     autoCompletedCount += 1;
-    return { ...order, status: "completed" };
+    return { ...order, status: "completed", loyaltyCompletedAt: new Date().toISOString() };
   });
 
   const changed = autoShippedCount > 0 || autoDeliveredCount > 0 || autoCompletedCount > 0 || notificationCount > 0;
@@ -6801,6 +6802,9 @@ function validateOrderStatePatch(req, current = {}, next = {}, changedKeys = [])
     assertPaymentCorrectionsUnchanged(currentOrder, nextOrder);
     if (stableJson(currentOrder.payments ?? []) !== stableJson(nextOrder.payments ?? [])) throw httpError(409, "资金记录请通过财务专用登记、撤销或更正入口操作", "PAYMENT_CORRECTION_DEDICATED_REQUIRED");
     assertOrderSalesMetadataUnchanged(currentOrder, nextOrder, { partial: false });
+    if (currentOrder.loyaltyCompletedAt !== nextOrder.loyaltyCompletedAt) {
+      throw httpError(409, "订单积分完成记录由服务器生成", "ORDER_POINTS_COMPLETION_IMMUTABLE");
+    }
     if (["shippingFee", "shippingFeeMode", "packagingFee", "discount", "source"].some(key => stableJson(currentOrder[key]) !== stableJson(nextOrder[key]))) {
       throw httpError(409, "订单成交金额相关字段必须通过订单编辑入口修改", "ORDER_SALES_EDIT_DEDICATED_REQUIRED");
     }
@@ -9051,15 +9055,66 @@ const handleBatchReceivingApi = createBatchReceivingHandler({
   hasPermission: hasModulePermission, normalizeSiteId, todayInChina, maxOperationLogs: MAX_OPERATION_LOGS,
 });
 
-function isOrderPointsApplied(order, customerId) {
-  return Boolean(order && order.status === "completed" && order.customerId === customerId && calcAmountPaidForOrder(order) > 0);
+function calculateOrderPoints(order, shipments) {
+  const paid = calcAmountPaidForOrder(order);
+  const { customerShippingFee } = calculateOrderFeeBreakdown(order, { billableShippingFee: getBillableShippingFeeForOrder(order, shipments) });
+  return calculateMembershipOrderPoints(order, shipments, { paid, customerShippingFee });
+}
+
+function normalizeGiftPoints(body) {
+  const { points } = body;
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  const mutationId = typeof body.mutationId === "string" ? body.mutationId.toLowerCase() : "";
+  if (!Number.isSafeInteger(points) || points < 1 || points > MAX_GIFT_POINTS) {
+    throw new MembershipError(400, "请填写 1 至 1000000 的整数积分");
+  }
+  if (!reason || [...reason].length > 100 || /[\p{Cc}\p{Cf}]/u.test(reason)) {
+    throw new MembershipError(400, "请填写 100 字以内的赠送原因");
+  }
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(mutationId)) {
+    throw new MembershipError(400, "赠送请求编号无效，请刷新后再试");
+  }
+  return { mutationId, points, reason };
+}
+
+async function manageMiniPoints(client, req, state, customerId, query, gift) {
+  const customers = Array.isArray(state.customers) ? state.customers : [];
+  if (customerId === null) {
+    const byId = mapRecordsById(customers);
+    const key = query.trim().slice(0, 100).toLowerCase();
+    const linked = await miniMemberships.activeMembers(client);
+    const matches = linked.flatMap((member) => {
+      const customer = byId.get(member.id);
+      if (!customer || (key && ![member.name, member.reference, customer.name, customer.phone, customer.wechat, customer.douyin]
+        .some((value) => String(value ?? "").toLowerCase().includes(key)))) return [];
+      return [{ ...member, customerName: customer.name }];
+    }).slice(0, 30);
+    const balances = await miniMemberships.readPoints(client, matches.map((member) => member.id));
+    return { members: matches.map((member) => ({ ...member, points: balances.get(member.id).points })) };
+  }
+  const grantedById = String(req.auth.account.id);
+  const previous = gift && await miniMemberships.findGift(client, gift.mutationId);
+  if (previous && (previous.customer_id !== customerId || previous.points !== gift.points || previous.reason !== gift.reason
+    || previous.granted_by_id !== grantedById)) {
+    throw new MembershipError(409, "此请求编号已用于另一笔赠送，请刷新后重试");
+  }
+  const matches = customers.filter((customer) => customer?.id === customerId);
+  const [member] = await miniMemberships.activeMembers(client, customerId, Boolean(gift));
+  if (matches.length !== 1 || (!member && !previous)) throw new MembershipError(404, "该客户尚未关联会员或档案已不可用");
+  if (gift && !previous) await miniMemberships.grantGift(client, {
+    ...gift, customerId, grantedById, grantedBy: authenticatedOperatorName(req),
+  });
+  const { points, giftEntries } = (await miniMemberships.readPoints(client, [customerId])).get(customerId);
+  return { member: { id: customerId, name: member?.name ?? matches[0].name, customerName: matches[0].name, reference: member?.reference, points }, giftEntries };
 }
 
 async function handleMiniMembershipManagement(req, res, url) {
   const listing = url.pathname === "/api/customers/mini-memberships" && req.method === "GET";
   const review = req.method === "POST" && /^\/api\/customers\/mini-memberships\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/review$/.exec(url.pathname);
   const orderPoints = ["GET", "POST"].includes(req.method) && /^\/api\/orders\/([^/]+)\/customer-points$/.exec(url.pathname);
-  if (!listing && !review && !orderPoints) return false;
+  const pointMembers = req.method === "GET" && url.pathname === "/api/customers/mini-points";
+  const pointMember = ["GET", "POST"].includes(req.method) && /^\/api\/customers\/mini-points\/([^/]+)$/.exec(url.pathname);
+  if (!listing && !review && !orderPoints && !pointMembers && !pointMember) return false;
   const requireMembershipAdmin = () => {
     if (req.auth?.account?.accessRole !== "admin") throw new MembershipError(403, "仅管理员可以处理会员申请");
   };
@@ -9068,14 +9123,13 @@ async function handleMiniMembershipManagement(req, res, url) {
   try {
     if (orderPoints) requireModulePermissionForAuth(req, "orders", "update");
     else requireMembershipAdmin();
+    if (orderPoints && req.method === "POST") throw new MembershipError(410, "订单积分已改为自动计算，额外赠送请使用积分管理");
     const body = req.method === "POST" ? await readMembershipBody(req, readBody) : {};
     if (review && (!["link", "create", "reject"].includes(body.action)
         || (body.action === "link" && (typeof body.customerId !== "string" || !body.customerId)))) {
       throw new MembershipError(400, "请选择会员审核操作及客户档案");
     }
-    if (orderPoints && req.method === "POST" && (!Number.isSafeInteger(body.points) || body.points < 1 || body.points > MAX_ORDER_POINTS)) {
-      throw new MembershipError(400, "请填写 1 至 1000000 的整数积分");
-    }
+    const gift = pointMember && req.method === "POST" ? normalizeGiftPoints(body) : null;
     await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
     if (listing) {
       reply(200, { ok: true, applications: await miniMemberships.listApplications(url.searchParams.get("reference")) });
@@ -9083,8 +9137,11 @@ async function handleMiniMembershipManagement(req, res, url) {
     }
     client = await pool.connect();
     await client.query("BEGIN");
-    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-    const state = rows[0]?.data ?? {};
+    const pointsManagement = pointMembers || pointMember;
+    const { rows } = await client.query(pointsManagement
+      ? `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state WHERE id = $1${gift ? " FOR UPDATE" : ""}`
+      : "SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+    const state = (pointsManagement ? rows[0] : rows[0]?.data) ?? {};
     refreshLockedMutationAuth(req, state);
     const actor = authenticatedOperator(req);
     let result;
@@ -9104,6 +9161,12 @@ async function handleMiniMembershipManagement(req, res, url) {
         })]);
       }
       result = { customer };
+    } else if (pointMembers || pointMember) {
+      requireMembershipAdmin();
+      let customerId = null;
+      try { if (pointMember) customerId = decodeURIComponent(pointMember[1]); }
+      catch (_) { throw new MembershipError(400, "客户档案编号无效"); }
+      result = await manageMiniPoints(client, req, state, customerId, url.searchParams.get("query") ?? "", gift);
     } else {
       requireModulePermissionForAuth(req, "orders", "update");
       let orderId;
@@ -9111,26 +9174,10 @@ async function handleMiniMembershipManagement(req, res, url) {
       catch (_) { throw new MembershipError(400, "订单编号无效"); }
       const { order } = resolveAuthorizedLockedOrderTarget(req, state, orderId);
       assertOrderBusinessMutationOwner(state, order, req.auth.account);
-      let award = await miniMemberships.findOrderAward(client, orderId);
-      let reason = "";
-      if (award) reason = "该订单已发放过积分";
-      else if (order.status !== "completed") reason = "订单完成并结清后可赠送积分";
-      else if (!orderCompletionFinancialCheck(order, calcAmountDueForOrder(order, state.shipments ?? [])).canComplete
-        || !isOrderPointsApplied(order, order.customerId)) reason = "订单须有已核验的净收款并已结清";
-      else if (!order.customerId || !await miniMemberships.hasCustomerLink(client, [order.customerId], true)) {
-        reason = "该订单客户尚未关联小程序会员";
-      }
-      if (req.method === "POST" && !award) {
-        if (reason) throw new MembershipError(409, reason);
-        award = await miniMemberships.grantOrderPoints(client, { orderId, customerId: order.customerId, points: body.points, grantedBy: actor });
-        reason = "该订单已发放过积分";
-      }
-      // A replay after a lost response returns the existing grant, without changing its amount or owner.
-      const applied = Boolean(award && isOrderPointsApplied(order, award.customer_id));
-      if (award && !applied) reason = "订单当前不符合计分条件，这笔积分已失效";
-      result = { eligible: !reason, reason, award: award ? {
-        points: award.points, createdAt: award.created_at, applied,
-      } : null };
+      const legacy = await miniMemberships.findOrderAward(client, orderId);
+      const shipments = (state.shipments ?? []).filter((shipment) => String(shipment.orderId) === orderId);
+      const credit = membershipOrderCredit(order, shipments, legacy, calculateOrderPoints);
+      result = { eligible: !credit.reason, ...credit };
     }
     await client.query("COMMIT");
     reply(200, { ok: true, ...result });
@@ -14619,7 +14666,7 @@ async function handleApi(req, res, url) {
       validateOrderShippingFeesRecorded(currentOrder, state.shipments);
       validateOrderCanComplete(currentOrder, state.shipments);
 
-      const nextOrder = { ...currentOrder, status: "completed" };
+      const nextOrder = { ...currentOrder, status: "completed", loyaltyCompletedAt: new Date().toISOString() };
       const nextOrders = orders.map((order) => String(order?.id ?? "") === orderId ? nextOrder : order);
       const operationLog = {
         id: uid("log"),
@@ -15788,9 +15835,11 @@ async function handleApi(req, res, url) {
 	      validateStatePatchActions(req, current, validationState, Object.keys(rawPatch));
 	      validateOrderStatePatch(req, current, validationState, Object.keys(rawPatch));
 	      validateReferenceIntegrity(current, validationState, Object.keys(rawPatch));
-          if (Array.isArray(rawPatch.customers) && await miniMemberships.hasCustomerLink(client,
-            deletedIdsByKey(current.customers, validationState.customers))) {
-            throw httpError(409, "该客户已关联小程序会员，不能删除", "CUSTOMER_HAS_MINI_MEMBERSHIP");
+          if (Array.isArray(rawPatch.customers)) {
+            const removedCustomers = deletedIdsByKey(current.customers, validationState.customers);
+            if (await miniMemberships.hasCustomerLink(client, removedCustomers) || await miniMemberships.hasGifts(client, removedCustomers)) {
+              throw httpError(409, "该客户已关联小程序会员或有赠送积分记录，不能删除", "CUSTOMER_HAS_MINI_MEMBERSHIP");
+            }
           }
           assertPurchaseBatchCostingPatch(current, validationState, Object.keys(rawPatch), req.auth?.account);
           assertGenericReceivingStockPatch(current, validationState, Object.keys(rawPatch));

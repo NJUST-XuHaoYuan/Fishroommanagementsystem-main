@@ -1,165 +1,111 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import type { Order } from "../store";
-import { authJsonHeaders } from "../utils/authSession";
+import { authHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
-import { confirmWrite } from "../utils/writeConfirm";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
 
-type CustomerPointsAward = { points: number; createdAt: string; applied: boolean };
-type CustomerPointsDetail = { ok: true; eligible: boolean; reason: string; award: CustomerPointsAward | null };
+type CustomerPointsAward = { points: number; createdAt: string; applied: boolean; kind: "order" | "legacy" };
+type CustomerPointsDetail = { eligible: boolean; reason: string; award: CustomerPointsAward | null };
+type CustomerPointsRead =
+  | { status: "loading" }
+  | { status: "ready"; detail: CustomerPointsDetail }
+  | { status: "error"; message: string };
 
-const MAX_ORDER_POINTS = 1_000_000;
 const awardTimeFormat = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short",
 });
 
-async function requestOrderCustomerPoints(
-  orderId: string, siteId: string, signal: AbortSignal, points?: number,
-): Promise<CustomerPointsDetail> {
-  const url = `/api/orders/${encodeURIComponent(orderId)}/customer-points?${new URLSearchParams({ siteId })}`;
-  const response = await fetch(url, {
-    method: points === undefined ? "GET" : "POST",
-    headers: authJsonHeaders(),
-    cache: "no-store",
-    signal,
-    ...(points === undefined ? {} : { body: JSON.stringify({ points }) }),
+async function readOrderCustomerPoints(orderId: string, siteId: string, signal: AbortSignal): Promise<CustomerPointsDetail> {
+  const params = new URLSearchParams({ siteId });
+  const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/customer-points?${params}`, {
+    method: "GET", headers: authHeaders(), cache: "no-store", signal,
   });
   const payload = await response.json().catch(() => null);
   if (!response.ok || payload?.ok !== true) {
     if (response.status === 401) throw new Error("登录已过期，请重新登录。");
-    if (response.status === 403) throw new Error("当前账号没有权限执行此操作。");
-    throw new Error(payload?.error || (points === undefined ? "读取积分状态失败。" : "暂时无法确认发放结果。"));
+    if (response.status === 403) throw new Error("当前账号没有查看此订单积分的权限。");
+    throw new Error(typeof payload?.error === "string" ? payload.error : "读取积分状态失败。");
   }
   const { eligible, reason, award } = payload;
   if (typeof eligible !== "boolean" || typeof reason !== "string" ||
     (award !== null && (!Number.isSafeInteger(award?.points) || award.points <= 0 ||
-      typeof award.applied !== "boolean" || typeof award.createdAt !== "string" || !Number.isFinite(Date.parse(award.createdAt)))) ||
-    (points !== undefined && !award)) {
+      typeof award.applied !== "boolean" || typeof award.createdAt !== "string" || !Number.isFinite(Date.parse(award.createdAt)) ||
+      (award.kind !== "order" && award.kind !== "legacy")))) {
     throw new Error("服务端返回的积分记录有误。");
   }
-  return { ok: true, eligible, reason, award };
+  return { eligible, reason, award };
 }
 
-export function OrderCustomerPointsPanel({ order, siteId, customerName, canUpdate }: {
+export function OrderCustomerPointsPanel({ order, siteId, canUpdate }: {
   order: Pick<Order, "id" | "status" | "customerId" | "payments" | "paymentClaims">;
   siteId: string;
   customerName?: string;
   canUpdate: boolean;
 }) {
   const { id: orderId, status, customerId, payments, paymentClaims } = order;
-  const inputId = useId();
-  const hintId = useId();
-  const [detail, setDetail] = useState<CustomerPointsDetail | null>(null);
-  const [busy, setBusy] = useState<"reading" | "saving" | null>("reading");
-  const [error, setError] = useState("");
-  const [draft, setDraft] = useState("");
-  const pending = useRef<{ controller: AbortController; saving: boolean } | null>(null);
+  const [result, setResult] = useState<CustomerPointsRead>({ status: "loading" });
+  const [revision, setRevision] = useState(0);
 
-  useEffect(() => () => {
-    pending.current?.controller.abort();
-    pending.current = null;
-  }, []);
+  useEffect(() => {
+    if (!canUpdate) return;
 
-  const request = useCallback(async (points?: number) => {
-    const saving = points !== undefined;
-    if (pending.current && (pending.current.saving || saving)) return;
-    pending.current?.controller.abort();
     const session = captureNewCustomerSession();
     if (!session) {
-      pending.current = null;
-      setDetail(null);
-      setBusy(null);
-      setError("登录已过期，请重新登录。");
+      setResult({ status: "error", message: "登录已过期，请重新登录。" });
       return;
     }
 
     const controller = new AbortController();
-    pending.current = { controller, saving };
-    setBusy(saving ? "saving" : "reading");
-    setError("");
-    try {
-      const result = await requestOrderCustomerPoints(orderId, siteId, controller.signal, points);
-      if (!controller.signal.aborted && isNewCustomerSessionCurrent(session)) {
-        setDetail(result);
-        if (saving) setDraft("");
+    setResult({ status: "loading" });
+    const read = async () => {
+      let next: CustomerPointsRead;
+      try {
+        next = { status: "ready", detail: await readOrderCustomerPoints(orderId, siteId, controller.signal) };
+      } catch (cause) {
+        next = { status: "error", message: cause instanceof TypeError ? "网络连接失败。" : cause instanceof Error ? cause.message : "读取积分状态失败。" };
       }
-    } catch (cause) {
-      if (!controller.signal.aborted && isNewCustomerSessionCurrent(session)) {
-        // A network failure can happen after the server has committed the award.
-        setDetail(null);
-        setError(cause instanceof TypeError ? "网络连接失败。" : cause instanceof Error ? cause.message : "读取积分状态失败。");
-      }
-    } finally {
-      if (pending.current?.controller === controller) {
-        pending.current = null;
-        setBusy(null);
-        if (!isNewCustomerSessionCurrent(session)) {
-          setDetail(null);
-          setError("登录状态已变化，请重新登录。");
-        }
-      }
-    }
-  }, [orderId, siteId]);
-
-  useEffect(() => {
-    if (canUpdate) void request();
-  }, [request, canUpdate, status, customerId, payments, paymentClaims]);
-
-  const points = Number(draft);
-  const validPoints = /^\d+$/.test(draft) && Number.isSafeInteger(points) && points > 0 && points <= MAX_ORDER_POINTS;
-  const canAward = detail?.eligible && !detail.award;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!canAward || busy || pending.current || !validPoints) return;
-    if (!confirmWrite("确认发放积分？", `将向${customerName ? `「${customerName}」` : "此订单关联的会员"}发放 ${points.toLocaleString("zh-CN")} 积分。每笔订单只能发放一次。`)) return;
-    void request(points);
-  };
+      if (controller.signal.aborted) return;
+      setResult(isNewCustomerSessionCurrent(session) ? next : { status: "error", message: "登录状态已变化，请重新登录。" });
+    };
+    void read();
+    return () => controller.abort();
+  }, [canUpdate, orderId, siteId, status, customerId, payments, paymentClaims, revision]);
 
   if (!canUpdate) return (
     <section aria-label="客户积分" className="space-y-2 rounded-lg border p-3">
       <h3 className="text-sm font-semibold">客户积分</h3>
-      <p className="text-sm text-muted-foreground">由有订单修改权限的负责人或管理员查看和发放。</p>
+      <p className="text-sm text-muted-foreground">订单积分自动计算。有订单修改权限的负责人或管理员可查看结果。</p>
     </section>
   );
 
+  const detail = result.status === "ready" ? result.detail : null;
+  const award = detail?.award;
+  const refresh = () => setRevision(value => value + 1);
+
   return (
-    <section aria-label="客户积分" aria-busy={busy !== null} className="space-y-2 rounded-lg border p-3">
+    <section aria-label="客户积分" aria-busy={result.status === "loading"} className="space-y-2 rounded-lg border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">客户积分</h3>
-        {detail?.award && <Badge variant={detail.award.applied ? "secondary" : "outline"}>{detail.award.applied ? "已发放" : "已失效"}</Badge>}
+        {award && <Badge variant={award.applied ? "secondary" : "outline"}>{award.applied ? "已入账" : "已失效"}</Badge>}
       </div>
-      {busy === "reading" && <p role="status" className="text-sm text-muted-foreground">正在读取积分状态…</p>}
-      {error && <div className="flex flex-wrap items-center gap-2">
-        <p role="alert" className="text-sm text-destructive">{error}</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => void request()}>重新读取</Button>
+      {result.status === "loading" && <p role="status" className="text-sm text-muted-foreground">正在读取积分状态…</p>}
+      {result.status === "error" && <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-sm text-destructive">{result.message}</p>
+        <Button type="button" variant="outline" size="sm" onClick={refresh}>重新读取</Button>
       </div>}
-      {detail?.award && <div role="status" className="space-y-1">
-        <p className="text-sm">
-          <span className="font-semibold tabular-nums">{detail.award.points.toLocaleString("zh-CN")} 积分</span>
-          <span className="ml-2 text-xs text-muted-foreground">
-            <time dateTime={detail.award.createdAt}>{awardTimeFormat.format(new Date(detail.award.createdAt))}</time>
-          </span>
+      {award && <div role="status" className="space-y-1">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
+          <span className="font-semibold tabular-nums">{award.points.toLocaleString("zh-CN")} 积分</span>
+          <span className="text-xs text-muted-foreground">{award.kind === "legacy" ? "历史订单发放" : "订单自动积分"}</span>
+          <time className="text-xs text-muted-foreground" dateTime={award.createdAt}>{awardTimeFormat.format(new Date(award.createdAt))}</time>
         </p>
-        {!detail.award.applied && <p className="text-sm text-muted-foreground">{detail.reason || "此笔积分已从客户余额中扣除。"}</p>}
+        {!award.applied && <p className="text-sm text-muted-foreground">{detail?.reason || "此笔积分已失效。"}</p>}
       </div>}
-      {detail && !detail.award && !detail.eligible && <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm text-muted-foreground">{detail.reason || "当前订单暂不满足积分发放条件。"}</p>
-        <Button type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={() => void request()}>刷新状态</Button>
+      {detail && !award && <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm text-muted-foreground">{detail.reason || (detail.eligible ? "符合条件后自动计分。" : "此订单未产生积分。")}</p>
+        <Button type="button" variant="ghost" size="sm" onClick={refresh}>刷新状态</Button>
       </div>}
-      {canAward && (
-        <form className="space-y-2" onSubmit={submit}>
-          <label htmlFor={inputId} className="text-sm font-medium">发放积分数</label>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input id={inputId} inputMode="numeric" autoComplete="off" aria-describedby={hintId}
-              className="w-36 tabular-nums" value={draft} onChange={event => setDraft(event.target.value)}
-              aria-invalid={draft !== "" && !validPoints} disabled={busy !== null} />
-            <Button type="submit" size="sm" disabled={busy !== null || !validPoints}>{busy === "saving" ? "发放中…" : "发放积分"}</Button>
-          </div>
-          <p id={hintId} className="text-xs text-muted-foreground">请输入 1 至 {MAX_ORDER_POINTS.toLocaleString("zh-CN")} 的整数，每笔订单只能发放一次。</p>
-        </form>
-      )}
     </section>
   );
 }

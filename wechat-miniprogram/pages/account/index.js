@@ -2,12 +2,19 @@ const auth = require("../../utils/customer-auth");
 const { showCustomerTools, serviceWechatId } = require("../../utils/config");
 const { returnToParent } = require("../../utils/navigation");
 
+function pointsEntryTitle({ kind, orderNo }) {
+  if (kind === "gift") return "赠送积分";
+  if (orderNo) return `订单 ${orderNo}`;
+  return kind === "order" ? "订单积分" : "积分调整";
+}
+
 function displayMembership(membership) {
   if (membership?.status !== "active") return membership;
   const entries = membership.entries.map((entry, index) => {
     const timestamp = new Date(entry.createdAt).getTime();
     const date = Number.isFinite(timestamp) ? new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) : "";
-    return { orderNo: entry.orderNo, points: entry.points, date, key: `${entry.orderNo}-${entry.createdAt}-${index}` };
+    const reason = entry.kind === "gift" && typeof entry.reason === "string" ? entry.reason.trim() : "";
+    return { title: pointsEntryTitle(entry), reason, points: entry.points, date, key: `${entry.orderNo}-${entry.createdAt}-${index}` };
   });
   return { ...membership, entries };
 }

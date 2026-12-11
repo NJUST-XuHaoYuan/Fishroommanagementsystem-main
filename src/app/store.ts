@@ -821,6 +821,8 @@ export type Order = {
   siteId?: string;
   orderNo: string;
   createdAt?: string;
+  /** 订单完成时由服务器写入，用于新版自动积分。 */
+  loyaltyCompletedAt?: string;
   /** 分步下单、独立收银流程；历史订单未设置。 */
   orderFormSchemaVersion?: 4;
   /** 下单原成交金额；旧单首次变更前留存当前原值，后续退款单列。 */
