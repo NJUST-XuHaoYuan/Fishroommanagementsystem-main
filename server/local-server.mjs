@@ -42,7 +42,7 @@ import {
   resolveNewCustomerEvidence, resolveEvidenceForSubmission, checkNewCustomerEvidenceQuota,
   evidenceIsBound, evidenceIsExpired, encryptNewCustomerEvidence, decryptNewCustomerEvidence, normalizeNewCustomerEvidenceImage,
 } from "./new-customer-evidence.mjs";
-import { buildNewCustomerLinkedDetail } from "./new-customer-linked-detail.mjs";
+import { buildNewCustomerLinkedDetail, buildMembershipCustomerDetail } from "./new-customer-linked-detail.mjs";
 import { reconcileCommissionLedger, personalCommissionSummary, monthlyCommissionSummary, invalidateCommissionAllocations } from "./commission-ledger.mjs";
 import { lossPricingSnapshot, lossStockPricingUpdate, planLossPriceUpdate } from "./stock-loss-price.mjs";
 import { expectedOrderFulfillmentLocation, resolveOrderFulfillmentStock } from "./order-fulfillment-stock.mjs";
@@ -9106,6 +9106,45 @@ async function manageMiniPoints(client, req, state, customerId, query, gift) {
     giftEntries, requests, ...(submission || {}) };
 }
 
+async function handleMembershipCustomerDetail(req, res, url) {
+  if (url.pathname !== "/api/customers/mini-memberships/customer-detail") return false;
+  const headers = { "Cache-Control": "no-store, private" };
+  let client;
+  try {
+    if (req.method !== "GET") throw httpError(405, "此接口仅用于查看客户资料", "METHOD_NOT_ALLOWED");
+    const requireAdmin = () => {
+      if (req.auth?.account?.accessRole !== "admin") throw httpError(403, "仅管理员可以查看会员审核客户资料", "MEMBERSHIP_CUSTOMER_DETAIL_FORBIDDEN");
+    };
+    requireAdmin();
+    if (url.searchParams.getAll("customerId").length !== 1 || url.searchParams.getAll("targetOrderId").length > 1) {
+      throw httpError(400, "请选择一个客户档案及历史订单", "MEMBERSHIP_CUSTOMER_DETAIL_QUERY_INVALID");
+    }
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const { rows } = await client.query(`SELECT data -> 'personnel' AS personnel, data -> 'sites' AS sites,
+      data -> 'customers' AS customers, data -> 'orders' AS orders, data -> 'products' AS products,
+      data -> 'species' AS species, data -> 'shipments' AS shipments FROM app_state WHERE id = $1 FOR SHARE`, [stateId]);
+    const state = rows[0] ?? {};
+    refreshLockedMutationAuth(req, state, { code: "MEMBERSHIP_ACCOUNT_CHANGED" });
+    requireAdmin();
+    const detail = buildMembershipCustomerDetail(state, {
+      customerId: url.searchParams.get("customerId"), targetOrderId: url.searchParams.get("targetOrderId"),
+      visibleSiteIds: visibleSiteIdsForAccount(req.auth.account, state),
+    }, (order, shipments) => calculateOrderFeeBreakdown(order, {
+      billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
+      damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
+    }));
+    await client.query("COMMIT");
+    sendJson(req, res, 200, detail, headers);
+  } catch (error) {
+    await client?.query("ROLLBACK").catch(() => undefined);
+    const statusCode = Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500 ? Number(error.statusCode) : 503;
+    sendJson(req, res, statusCode, { ok: false, error: statusCode >= 500 ? "客户资料暂时无法加载，请稍后重试" : error.message,
+      ...(error?.code ? { code: error.code } : {}) }, headers);
+  } finally { client?.release(); }
+  return true;
+}
+
 async function handleMiniMembershipManagement(req, res, url) {
   const listing = url.pathname === "/api/customers/mini-memberships" && req.method === "GET";
   const review = req.method === "POST" && /^\/api\/customers\/mini-memberships\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/review$/.exec(url.pathname);
@@ -9369,6 +9408,7 @@ async function handleApi(req, res, url) {
     req.auth = auth;
   }
 
+  if (await handleMembershipCustomerDetail(req, res, url)) return;
   if (await handleMiniMembershipManagement(req, res, url)) return;
 
   if (url.pathname === "/api/weather/forecast" && req.method === "GET") {

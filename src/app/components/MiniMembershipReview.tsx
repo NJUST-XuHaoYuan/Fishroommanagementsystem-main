@@ -8,6 +8,7 @@ import { confirmWrite } from "../utils/writeConfirm";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { MembershipCustomerDetailDialog } from "./NewCustomerLinkedDetailDialog";
 
 type MembershipApplication = {
   id: string;
@@ -60,6 +61,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   const [selectedId, setSelectedId] = useState("");
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerId, setCustomerId] = useState("");
+  const [detailCustomerId, setDetailCustomerId] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState("");
@@ -75,6 +77,10 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
 
   const application = applications.find((item) => item.id === selectedId);
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
+  const openCustomerDetail = (id: string, button: HTMLButtonElement) => {
+    button.focus({ preventScroll: true });
+    setDetailCustomerId(id);
+  };
   const customerIndex = useMemo(() => customers.map((customer) => ({
     customer,
     fields: [customer.name, customer.phone, customer.wechat, customer.douyin].map(normalizeCustomerSearch),
@@ -156,6 +162,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
     setSelectedId(item?.id ?? "");
     setCustomerQuery("");
     setCustomerId("");
+    setDetailCustomerId("");
     setError("");
   };
 
@@ -166,6 +173,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
 
   const changeOpen = (nextOpen: boolean) => {
     if (pendingReview.current) return;
+    if (!nextOpen) setDetailCustomerId("");
     if (nextOpen) {
       setApplications([]);
       setReferenceInput("");
@@ -254,7 +262,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
         </DialogHeader>
 
         {application ? (
-          <section className="space-y-4" aria-label="审核会员申请" aria-busy={busy}>
+          <section className="min-w-0 space-y-4" aria-label="审核会员申请" aria-busy={busy}>
             <Button ref={backButton} type="button" variant="outline" className="min-h-11" disabled={busy} onClick={backToList}>
               <ArrowLeft className="size-4" aria-hidden="true" /> 返回申请列表
             </Button>
@@ -275,14 +283,16 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
             </dl>
 
             {selectedCustomer ? (
-              <section className="space-y-2" aria-label="已选客户档案">
+              <section className="min-w-0 space-y-2" aria-label="已选客户档案">
                 <h3 className="text-sm font-medium">已选客户档案</h3>
-                <div className="flex items-center gap-3 rounded-md border border-primary/30 bg-primary/5 p-3">
+                <div className="flex flex-wrap items-center gap-3 rounded-md border border-primary/30 bg-primary/5 p-3">
                   <Check aria-hidden="true" className="size-4 shrink-0 text-primary" />
-                  <div className="min-w-0 flex-1">
-                    <div className="break-words text-sm font-semibold">{selectedCustomer.name}</div>
-                    <div className="break-words text-xs leading-5 text-muted-foreground">{contactDetails(selectedCustomer) || `档案 ${selectedCustomer.id.slice(-8)}`}</div>
+                  <div className="min-w-0 flex-1 basis-20">
+                    <div className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{selectedCustomer.name}</div>
+                    <div className="break-words text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{contactDetails(selectedCustomer) || `档案 ${selectedCustomer.id.slice(-8)}`}</div>
                   </div>
+                  <Button type="button" variant="outline" className="min-h-11 shrink-0" disabled={busy}
+                    onClick={event => openCustomerDetail(selectedCustomer.id, event.currentTarget)}>详情</Button>
                   <Button type="button" variant="ghost" className="min-h-11 shrink-0 px-2" disabled={busy} onClick={() => {
                     setCustomerId("");
                     setError("");
@@ -292,7 +302,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
                 <p className="text-xs leading-5 text-muted-foreground">请通过档案里的联系方式核实本人和申请编号，再确认关联。</p>
               </section>
             ) : (
-              <section className="space-y-2" aria-label="查找客户档案">
+              <section className="min-w-0 space-y-2" aria-label="查找客户档案">
                 <label htmlFor="mini-membership-customer-search" className="block text-sm font-medium">查找客户档案</label>
                 <div className="relative">
                   <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -318,16 +328,19 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
                     </p>
                     <ul aria-label="匹配的客户档案" className="max-h-[min(13rem,27dvh)] divide-y overflow-y-auto overscroll-contain rounded-md border">
                       {matches.slice(0, customerResultLimit).map(({ customer }, index) => (
-                        <li key={customer.id}>
+                        <li key={customer.id} className="flex items-center">
                           <button ref={index === 0 ? firstCustomerResult : undefined} type="button"
-                            className="flex min-h-12 w-full items-center justify-between gap-3 px-3 py-2 text-left hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+                            className="flex min-h-12 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2 text-left hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
                             disabled={busy} onClick={() => { setCustomerId(customer.id); setError(""); }}>
                             <span className="min-w-0">
-                              <span className="block break-words text-sm font-medium">{customer.name}</span>
-                              <span className="block break-words text-xs leading-5 text-muted-foreground">{contactDetails(customer) || `档案 ${customer.id.slice(-8)}`}</span>
+                              <span className="block break-words text-sm font-medium [overflow-wrap:anywhere]">{customer.name}</span>
+                              <span className="block break-words text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{contactDetails(customer) || `档案 ${customer.id.slice(-8)}`}</span>
                             </span>
                             <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                           </button>
+                          <Button type="button" variant="outline" size="sm" className="mr-2 min-h-11 shrink-0"
+                            aria-label={`档案 ${customer.id.slice(-8)} 详情`} disabled={busy}
+                            onClick={event => openCustomerDetail(customer.id, event.currentTarget)}>详情</Button>
                         </li>
                       ))}
                     </ul>
@@ -389,6 +402,8 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
           </section>
         )}
       </DialogContent>
+      {open && application && detailCustomerId && <MembershipCustomerDetailDialog
+        customerId={detailCustomerId} onClose={() => setDetailCustomerId("")} />}
     </Dialog>
   );
 }
