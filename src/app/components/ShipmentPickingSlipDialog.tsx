@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ClipboardList, Loader2, MapPin, Printer, RefreshCw } from "lucide-react";
+import { AlertTriangle, ClipboardList, Download, Loader2, MapPin, RefreshCw } from "lucide-react";
 import { useStore } from "../store";
 import { authHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
@@ -11,7 +11,7 @@ import "./ShipmentPickingSlipDialog.css";
 
 const statusLabels: Record<string, string> = { preparing: "已取消出库", outbound: "待打包发货", shipped: "运输中", delivered: "已签收", damaged: "已登记损耗" };
 
-/** Shared by the desktop print dialog and the phone's finding-fish step. */
+/** Shared by the desktop picking-slip dialog and the phone's finding-fish step. */
 export function ShipmentPickingSlipContent({ slip, shipment }: { slip: ShipmentPickingSlip; shipment: PickingSafeShipment }) {
   const groups = groupPickingItems(slip.items);
   const pickup = shipment.shipMethod === "pickup";
@@ -53,10 +53,26 @@ export function ShipmentPickingSlipDialog({ shipmentId, onClose }: { shipmentId:
   const [result, setResult] = useState<{ key: string; entry: ShipmentPickingEntry } | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+  const downloadController = useRef<AbortController | null>(null);
+  const downloadUrls = useRef(new Set<string>());
   const session = captureNewCustomerSession();
   const contextKey = JSON.stringify([shipmentId, activeSiteId, session?.key, state.user?.username, state.user?.role, state.user?.visibleSiteIds]);
   const currentContext = useRef(contextKey); currentContext.current = contextKey;
   const entry = result?.key === contextKey ? result.entry : null;
+
+  useEffect(() => {
+    downloadController.current?.abort();
+    downloadController.current = null;
+    setDownloading(false); setDownloadError("");
+    return () => {
+      downloadController.current?.abort();
+      downloadController.current = null;
+      for (const url of downloadUrls.current) URL.revokeObjectURL(url);
+      downloadUrls.current.clear();
+    };
+  }, [contextKey]);
 
   useEffect(() => {
     setResult(null); setError("");
@@ -78,11 +94,69 @@ export function ShipmentPickingSlipDialog({ shipmentId, onClose }: { shipmentId:
     return () => controller.abort();
   }, [shipmentId, contextKey, revision]);
 
-  return <Dialog open={Boolean(shipmentId)} onOpenChange={open => { if (!open) onClose(); }}>
+  const close = () => {
+    downloadController.current?.abort();
+    downloadController.current = null;
+    setDownloading(false); setDownloadError("");
+    onClose();
+  };
+
+  const downloadPdf = async () => {
+    if (!shipmentId || !entry || downloadController.current) return;
+    const capturedSession = captureNewCustomerSession();
+    if (!isNewCustomerSessionCurrent(capturedSession, state.user)) {
+      setDownloadError("登录状态已变化，请重新登录后下载出库单。");
+      return;
+    }
+    const controller = new AbortController();
+    downloadController.current = controller;
+    const valid = () => !controller.signal.aborted && downloadController.current === controller && currentContext.current === contextKey && isNewCustomerSessionCurrent(capturedSession, state.user);
+    setDownloading(true); setDownloadError("");
+    let timedOut = false;
+    const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, 60_000);
+    try {
+      const response = await fetch(`/api/shipments/picking-slip.pdf?shipmentId=${encodeURIComponent(shipmentId)}`, {
+        headers: authHeaders(), cache: "no-store", signal: controller.signal,
+      });
+      if (!valid()) return;
+      if (!response.ok || response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/pdf") {
+        const payload = await response.json().catch(() => null);
+        if (!valid()) return;
+        throw new Error(response.status === 401 ? "登录已过期，请重新登录后下载。" : response.status === 403 ? "当前账号无权下载这张出库单。" : typeof payload?.error === "string" ? payload.error : "PDF 生成失败，请重试。");
+      }
+      const blob = await response.blob();
+      if (!valid()) return;
+      if (!blob.size || await blob.slice(0, 5).text() !== "%PDF-") throw new Error("出库单 PDF 文件不完整，请重新下载。");
+      if (!valid()) return;
+      const orderNo = (entry.pickingSlip.orderNo || "未编号").normalize("NFKC")
+        .replace(/[\u0000-\u001f\u007f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]/g, "-").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100) || "未编号";
+      const objectUrl = URL.createObjectURL(blob);
+      downloadUrls.current.add(objectUrl);
+      const link = document.createElement("a");
+      link.href = objectUrl; link.download = `出库单-${orderNo}.pdf`; link.hidden = true;
+      document.body.appendChild(link);
+      try { link.click(); } finally { link.remove(); }
+      window.setTimeout(() => { URL.revokeObjectURL(objectUrl); downloadUrls.current.delete(objectUrl); }, 1_000);
+    } catch (cause) {
+      if ((valid() || timedOut && downloadController.current === controller && currentContext.current === contextKey && isNewCustomerSessionCurrent(capturedSession, state.user))) {
+        setDownloadError(timedOut ? "PDF 生成超时，请重试。" : cause instanceof TypeError ? "网络连接失败，请检查网络后重试。" : cause instanceof Error ? cause.message : "PDF 下载失败，请重试。");
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (downloadController.current === controller) { downloadController.current = null; setDownloading(false); }
+    }
+  };
+
+  return <Dialog open={Boolean(shipmentId)} onOpenChange={open => { if (!open) close(); }}>
     <DialogContent data-shipment-picking-print="true" className="shipment-picking-dialog min-w-0 sm:max-w-3xl" aria-describedby={undefined}>
       <DialogHeader><DialogTitle className="flex items-center gap-2"><ClipboardList className="size-5" aria-hidden="true" />出库单</DialogTitle></DialogHeader>
       {entry ? <ShipmentPickingSlipContent slip={entry.pickingSlip} shipment={entry.shipment} /> : error ? <div role="alert" className="py-5"><p className="text-sm text-destructive">{error}</p><Button className="mt-3 min-h-11" variant="outline" onClick={() => setRevision(value => value + 1)}><RefreshCw className="size-4" />重新加载</Button></div> : <p role="status" className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />正在加载出库单…</p>}
-      {entry && <div className="shipment-picking-no-print sticky bottom-0 border-t bg-background pt-3"><Button type="button" variant="outline" className="min-h-11 w-full sm:w-auto" onClick={() => window.print()}><Printer className="size-4" aria-hidden="true" />打印出库单</Button></div>}
+      {entry && <div className="shipment-picking-no-print sticky bottom-0 space-y-2 border-t bg-background pt-3">
+        {downloadError && <p role="alert" className="text-sm text-destructive">{downloadError}</p>}
+        <Button type="button" variant="outline" className="min-h-11 w-full sm:w-auto" disabled={downloading} onClick={() => void downloadPdf()}>
+          {downloading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Download className="size-4" aria-hidden="true" />}{downloading ? "正在生成 PDF…" : downloadError ? "重新下载 PDF" : "下载 PDF 出库单"}
+        </Button>
+      </div>}
     </DialogContent>
   </Dialog>;
 }

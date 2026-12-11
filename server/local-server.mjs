@@ -213,7 +213,7 @@ import {
   sickMinimumReturnExemption,
 } from "./order-pricing-rules.mjs";
 import { isSupportedImageMime, validateImageUploadBuffer } from "./media-upload-rules.mjs";
-import { buildPickingSlip, shippingWorkbenchEntry, sanitizePickingSlipForVisibleSites, normalizePackingMedia, assertPackingMediaCount, videoHeaderMatchesMime } from "./shipment-picking.mjs";
+import { buildPickingSlip, buildPickingPdfEntry, shippingWorkbenchEntry, sanitizePickingSlipForVisibleSites, normalizePackingMedia, assertPackingMediaCount, videoHeaderMatchesMime } from "./shipment-picking.mjs";
 import { createConcurrencyLimiter } from "./concurrency-limiter.mjs";
 import { createPublicCosStreamHandler } from "./public-cos-stream.mjs";
 import { resolveCreateRecordId } from "./record-id-rules.mjs";
@@ -14827,15 +14827,26 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  if (["/api/shipping-workbench", "/api/shipments/picking-slip"].includes(url.pathname) && req.method === "GET") {
+  if (["/api/shipping-workbench", "/api/shipments/picking-slip", "/api/shipments/picking-slip.pdf"].includes(url.pathname) && req.method === "GET") {
     try {
       const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       if (!orderPermissionAllowedForAccount(req.auth.account, "update")) throw httpError(403, "当前账号没有发货操作权限", "SHIPMENT_PERMISSION_REQUIRED");
       const visibleSiteIds = visibleSiteIdsForAccount(req.auth.account, state);
-      if (url.pathname === "/api/shipments/picking-slip") {
+      if (["/api/shipments/picking-slip", "/api/shipments/picking-slip.pdf"].includes(url.pathname)) {
         const { shipment, order } = resolveAuthorizedLockedShipmentTarget(req, state, String(url.searchParams.get("shipmentId") ?? "").trim());
+        if (url.pathname.endsWith(".pdf")) {
+          const { renderPickingSlipPdf } = await import("./shipment-picking-pdf.mjs");
+          const buffer = await renderPickingSlipPdf(buildPickingPdfEntry(state, order, shipment, visibleSiteIds));
+          if (res.destroyed) return;
+          const name = `出库单-${String(order.orderNo || shipment.id).replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_").slice(0, 100)}.pdf`;
+          res.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": buffer.length,
+            "Content-Disposition": `attachment; filename="picking-slip.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`,
+            "Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" });
+          res.end(buffer);
+          return;
+        }
         sendJson(req, res, 200, { ok: true, ...shippingWorkbenchEntry(state, order, shipment, visibleSiteIds) }, { "Cache-Control": "no-store, private" });
       } else {
         const siteId = String(url.searchParams.get("siteId") ?? "").trim();
