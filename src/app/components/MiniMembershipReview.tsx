@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowLeft, UserRoundCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useStore, type Customer } from "../store";
@@ -20,12 +20,6 @@ type MembershipApplication = {
 type ReviewAction = "link" | "create" | "reject";
 
 const membershipPath = "/api/customers/mini-memberships";
-
-function applicantStatus(existingCustomer: MembershipApplication["existingCustomer"]) {
-  if (existingCustomer === true) return "自报购买过";
-  if (existingCustomer === false) return "自报未购买过";
-  return "待核实";
-}
 
 function applicationDate(value: string) {
   const date = new Date(value);
@@ -54,8 +48,11 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   const { state, setState } = useStore();
   const [open, setOpen] = useState(false);
   const [applications, setApplications] = useState<MembershipApplication[]>([]);
+  const [referenceInput, setReferenceInput] = useState("");
+  const [reference, setReference] = useState("");
+  const [referenceError, setReferenceError] = useState("");
   const [selectedId, setSelectedId] = useState("");
-  const [query, setQuery] = useState("");
+  const [customerQuery, setCustomerQuery] = useState("");
   const [customerId, setCustomerId] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -64,18 +61,19 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   const pendingReview = useRef<AbortController | null>(null);
   const backButton = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement | null>(null);
+  const referenceErrorId = useId();
   const user = state.user;
 
   const application = applications.find((item) => item.id === selectedId);
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
   const matches = useMemo(() => {
-    const search = query.trim().toLowerCase();
+    const search = customerQuery.trim().toLowerCase();
     return customers.filter((customer) =>
       [customer.name, customer.phone, customer.wechat, customer.douyin].some((value) =>
         value?.toLowerCase().includes(search),
       ),
     );
-  }, [customers, query]);
+  }, [customers, customerQuery]);
 
   useEffect(() => () => pendingReview.current?.abort(), []);
 
@@ -91,7 +89,8 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
     async function load() {
       try {
         if (!isNewCustomerSessionCurrent(session, user)) throw new Error("登录状态已变化，请重新登录。");
-        const response = await fetch(membershipPath, {
+        const path = reference ? `${membershipPath}?${new URLSearchParams({ reference })}` : membershipPath;
+        const response = await fetch(path, {
           headers: authJsonHeaders(), signal: controller.signal, cache: "no-store",
         });
         const body = await membershipResult(response, "会员申请加载失败，请重试。");
@@ -112,11 +111,28 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
     setError("");
     void load();
     return () => controller.abort();
-  }, [open, loadAttempt, user]);
+  }, [open, loadAttempt, reference, user]);
+
+  const refreshApplications = () => {
+    setLoading(true);
+    setLoadAttempt((count) => count + 1);
+  };
+
+  const searchApplications = (value: string) => {
+    const normalizedReference = value.trim().toUpperCase();
+    if (normalizedReference && !/^[0-9A-F]{16}$/.test(normalizedReference)) {
+      setReferenceError("请输入完整的 16 位申请编号。");
+      return;
+    }
+    setReferenceError("");
+    setReferenceInput(normalizedReference);
+    setReference(normalizedReference);
+    refreshApplications();
+  };
 
   const selectApplication = (item?: MembershipApplication) => {
     setSelectedId(item?.id ?? "");
-    setQuery(item?.name ?? "");
+    setCustomerQuery(item?.name ?? "");
     setCustomerId("");
     setError("");
   };
@@ -130,6 +146,9 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
     if (pendingReview.current) return;
     if (nextOpen) {
       setApplications([]);
+      setReferenceInput("");
+      setReference("");
+      setReferenceError("");
       setLoading(true);
       selectApplication();
     }
@@ -224,8 +243,8 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
                 <dd className="break-words font-medium">{application.name}</dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">客户身份</dt>
-                <dd className="font-medium">{applicantStatus(application.existingCustomer)}</dd>
+                <dt className="text-muted-foreground">审核状态</dt>
+                <dd className="font-medium">待核实</dd>
               </div>
               <div>
                 <dt className="text-muted-foreground">申请编号</dt>
@@ -236,8 +255,8 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
             <div className="space-y-2">
               <label className="grid gap-1.5 text-sm font-medium">
                 查找已有客户档案
-                <Input className="min-h-11" value={query} disabled={busy} placeholder="姓名、手机号、微信号或抖音号" onChange={(event) => {
-                  setQuery(event.target.value);
+                <Input className="min-h-11" value={customerQuery} disabled={busy} placeholder="姓名、手机号、微信号或抖音号" onChange={(event) => {
+                  setCustomerQuery(event.target.value);
                   setCustomerId("");
                 }} />
               </label>
@@ -270,12 +289,27 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
           </section>
         ) : (
           <section className="space-y-3" aria-label="待审核会员申请" aria-busy={loading}>
+            <form role="search" aria-label="按申请编号搜索" className="space-y-2" onSubmit={(event) => {
+              event.preventDefault();
+              searchApplications(referenceInput);
+            }}>
+              <div className="flex items-end gap-2">
+                <label className="grid min-w-0 flex-1 gap-1.5 text-sm font-medium">
+                  申请编号
+                  <Input className="min-h-11 font-mono" value={referenceInput} placeholder="输入 16 位编号" autoComplete="off" spellCheck={false}
+                    aria-invalid={Boolean(referenceError)} aria-describedby={referenceError ? referenceErrorId : undefined} onChange={(event) => {
+                      setReferenceInput(event.target.value);
+                      setReferenceError("");
+                    }} />
+                </label>
+                <Button type="submit" className="min-h-11 shrink-0">搜索</Button>
+                <Button type="button" variant="outline" className="min-h-11 shrink-0" disabled={!referenceInput && !reference} onClick={() => searchApplications("")}>清除</Button>
+              </div>
+              {referenceError && <p id={referenceErrorId} role="alert" className="text-sm text-destructive">{referenceError}</p>}
+            </form>
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-medium">待审核申请{!loading && !error && `（${applications.length}）`}</h3>
-              <Button ref={refreshButton} type="button" className="min-h-11" variant="outline" size="sm" disabled={loading} onClick={() => {
-                setLoading(true);
-                setLoadAttempt((count) => count + 1);
-              }}>刷新</Button>
+              <h3 className="text-sm font-medium">{reference ? "搜索结果" : "待审核申请"}{!loading && !error && `（${applications.length}）`}</h3>
+              <Button ref={refreshButton} type="button" className="min-h-11" variant="outline" size="sm" disabled={loading} onClick={refreshApplications}>刷新</Button>
             </div>
             {loading && <p role="status" className="py-3 text-sm text-muted-foreground">正在加载申请…</p>}
             {error && <p role="alert" className="py-3 text-sm text-destructive">{error}</p>}
@@ -284,13 +318,13 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
                 {applications.map((item) => (
                   <li key={item.id}>
                     <button type="button" className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" onClick={() => selectApplication(item)}>
-                      <span className="min-w-0 break-words"><span className="font-medium">{item.name}</span> · {applicantStatus(item.existingCustomer)}</span>
+                      <span className="min-w-0 break-words font-medium">{item.name}</span>
                       <span className="min-w-0 break-all text-xs text-muted-foreground">{item.reference} · {applicationDate(item.createdAt)}</span>
                     </button>
                   </li>
                 ))}
               </ul>
-            ) : <p className="py-3 text-sm text-muted-foreground">暂无待审核的会员申请。</p>)}
+            ) : <p className="py-3 text-sm text-muted-foreground">{reference ? "未找到该编号的待审核申请。" : "暂无待审核的会员申请。"}</p>)}
           </section>
         )}
       </DialogContent>

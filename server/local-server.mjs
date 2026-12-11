@@ -9078,7 +9078,7 @@ async function handleMiniMembershipManagement(req, res, url) {
     }
     await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
     if (listing) {
-      reply(200, { ok: true, applications: await miniMemberships.listApplications() });
+      reply(200, { ok: true, applications: await miniMemberships.listApplications(url.searchParams.get("reference")) });
       return true;
     }
     client = await pool.connect();

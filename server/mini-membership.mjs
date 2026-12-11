@@ -132,13 +132,18 @@ export function createMiniMemberships({ pool, stateId, appId, isAwardApplied }) 
     return customerMembership(miniCustomerId);
   }
 
-  async function listApplications() {
+  async function listApplications(referenceQuery = null) {
+    const reference = referenceQuery?.trim().toUpperCase() ?? null;
+    if (reference !== null && !/^[0-9A-F]{16}$/.test(reference)) {
+      throw new MembershipError(400, "请输入完整的 16 位申请编号");
+    }
     const { rows } = await pool.query(`
       SELECT m.mini_customer_id AS id, m.reference, m.name,
              m.existing_customer AS "existingCustomer", m.created_at AS "createdAt"
       FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
       WHERE m.state_id = $1 AND c.app_id = $2 AND m.status = 'pending'
-      ORDER BY m.created_at, m.mini_customer_id LIMIT 200`, [stateId, appId]);
+        AND ($3::text IS NULL OR m.reference = $3)
+      ORDER BY m.created_at, m.mini_customer_id LIMIT 200`, [stateId, appId, reference]);
     return rows;
   }
 
