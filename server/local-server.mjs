@@ -16,6 +16,7 @@ import COS from "cos-nodejs-sdk-v5";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
+import { normalizePointRequestReview } from "./mini-point-requests.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
 import { isFinanceReviewNotification, receivesFinanceReviewNotifications } from "./finance-review-notification-rules.mjs";
 import { createCloudTestRequestGuard, validateCloudTestEnvironment } from "./cloud-test-access.mjs";
@@ -9087,25 +9088,22 @@ async function manageMiniPoints(client, req, state, customerId, query, gift) {
       const customer = byId.get(member.id);
       if (!customer || (key && ![member.name, member.reference, customer.name, customer.phone, customer.wechat, customer.douyin]
         .some((value) => String(value ?? "").toLowerCase().includes(key)))) return [];
-      return [{ ...member, customerName: customer.name }];
+      const { miniCustomerId: _miniCustomerId, ...publicMember } = member;
+      return [{ ...publicMember, customerName: customer.name }];
     }).slice(0, 30);
     const balances = await miniMemberships.readPoints(client, matches.map((member) => member.id));
     return { members: matches.map((member) => ({ ...member, points: balances.get(member.id).points })) };
   }
-  const grantedById = String(req.auth.account.id);
-  const previous = gift && await miniMemberships.findGift(client, gift.mutationId);
-  if (previous && (previous.customer_id !== customerId || previous.points !== gift.points || previous.reason !== gift.reason
-    || previous.granted_by_id !== grantedById)) {
-    throw new MembershipError(409, "此请求编号已用于另一笔赠送，请刷新后重试");
-  }
+  const submission = gift ? await miniMemberships.pointRequests.submit(client, {
+    ...gift, customerId, customers, requestedById: String(req.auth.account.id), requestedBy: authenticatedOperatorName(req),
+  }) : null;
   const matches = customers.filter((customer) => customer?.id === customerId);
-  const [member] = await miniMemberships.activeMembers(client, customerId, Boolean(gift));
-  if (matches.length !== 1 || (!member && !previous)) throw new MembershipError(404, "该客户尚未关联会员或档案已不可用");
-  if (gift && !previous) await miniMemberships.grantGift(client, {
-    ...gift, customerId, grantedById, grantedBy: authenticatedOperatorName(req),
-  });
+  const [member] = await miniMemberships.activeMembers(client, customerId);
+  const requests = await miniMemberships.pointRequests.list(client, customerId);
+  if (matches.length !== 1 || (!member && !submission?.legacyGift && !requests.length)) throw new MembershipError(404, "该客户尚未关联会员或档案已不可用");
   const { points, giftEntries } = (await miniMemberships.readPoints(client, [customerId])).get(customerId);
-  return { member: { id: customerId, name: member?.name ?? matches[0].name, customerName: matches[0].name, reference: member?.reference, points }, giftEntries };
+  return { member: { id: customerId, name: member?.name ?? matches[0].name, customerName: matches[0].name, reference: member?.reference, points },
+    giftEntries, requests, ...(submission || {}) };
 }
 
 async function handleMiniMembershipManagement(req, res, url) {
@@ -9114,14 +9112,17 @@ async function handleMiniMembershipManagement(req, res, url) {
   const orderPoints = ["GET", "POST"].includes(req.method) && /^\/api\/orders\/([^/]+)\/customer-points$/.exec(url.pathname);
   const pointMembers = req.method === "GET" && url.pathname === "/api/customers/mini-points";
   const pointMember = ["GET", "POST"].includes(req.method) && /^\/api\/customers\/mini-points\/([^/]+)$/.exec(url.pathname);
-  if (!listing && !review && !orderPoints && !pointMembers && !pointMember) return false;
+  const pointRequests = req.method === "GET" && url.pathname === "/api/customers/mini-point-requests";
+  const pointRequestReview = req.method === "POST" && /^\/api\/customers\/mini-point-requests\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/review$/.exec(url.pathname);
+  if (!listing && !review && !orderPoints && !pointMembers && !pointMember && !pointRequests && !pointRequestReview) return false;
   const requireMembershipAdmin = () => {
-    if (req.auth?.account?.accessRole !== "admin") throw new MembershipError(403, "仅管理员可以处理会员申请");
+    if (req.auth?.account?.accessRole !== "admin") throw new MembershipError(403, "仅管理员可以处理会员与积分审核");
   };
   const reply = (status, body) => sendJson(req, res, status, body, { "Cache-Control": "no-store" });
   let client;
   try {
     if (orderPoints) requireModulePermissionForAuth(req, "orders", "update");
+    else if (pointMembers || pointMember) requireModulePermissionForAuth(req, "customers", "update");
     else requireMembershipAdmin();
     if (orderPoints && req.method === "POST") throw new MembershipError(410, "订单积分已改为自动计算，额外赠送请使用积分管理");
     const body = req.method === "POST" ? await readMembershipBody(req, readBody) : {};
@@ -9130,6 +9131,7 @@ async function handleMiniMembershipManagement(req, res, url) {
       throw new MembershipError(400, "请选择会员审核操作及客户档案");
     }
     const gift = pointMember && req.method === "POST" ? normalizeGiftPoints(body) : null;
+    const pointDecision = pointRequestReview ? normalizePointRequestReview(body) : null;
     await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
     if (listing) {
       reply(200, { ok: true, applications: await miniMemberships.listApplications(url.searchParams.get("reference")) });
@@ -9137,9 +9139,9 @@ async function handleMiniMembershipManagement(req, res, url) {
     }
     client = await pool.connect();
     await client.query("BEGIN");
-    const pointsManagement = pointMembers || pointMember;
+    const pointsManagement = pointMembers || pointMember || pointRequests || pointRequestReview;
     const { rows } = await client.query(pointsManagement
-      ? `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state WHERE id = $1${gift ? " FOR UPDATE" : ""}`
+      ? `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state WHERE id = $1${gift || pointRequestReview ? " FOR UPDATE" : " FOR SHARE"}`
       : "SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
     const state = (pointsManagement ? rows[0] : rows[0]?.data) ?? {};
     refreshLockedMutationAuth(req, state);
@@ -9161,8 +9163,16 @@ async function handleMiniMembershipManagement(req, res, url) {
         })]);
       }
       result = { customer };
-    } else if (pointMembers || pointMember) {
+    } else if (pointRequests || pointRequestReview) {
       requireMembershipAdmin();
+      result = pointRequests ? { requests: await miniMemberships.pointRequests.list(client) }
+        : await miniMemberships.pointRequests.review(client, {
+          mutationId: pointRequestReview[1].toLowerCase(), ...pointDecision,
+          reviewedBy: authenticatedOperatorName(req), reviewedById: String(req.auth.account.id),
+          customers: Array.isArray(state.customers) ? state.customers : [],
+        });
+    } else if (pointMembers || pointMember) {
+      requireModulePermissionForAuth(req, "customers", "update");
       let customerId = null;
       try { if (pointMember) customerId = decodeURIComponent(pointMember[1]); }
       catch (_) { throw new MembershipError(400, "客户档案编号无效"); }
@@ -15838,7 +15848,7 @@ async function handleApi(req, res, url) {
           if (Array.isArray(rawPatch.customers)) {
             const removedCustomers = deletedIdsByKey(current.customers, validationState.customers);
             if (await miniMemberships.hasCustomerLink(client, removedCustomers) || await miniMemberships.hasGifts(client, removedCustomers)) {
-              throw httpError(409, "该客户已关联小程序会员或有赠送积分记录，不能删除", "CUSTOMER_HAS_MINI_MEMBERSHIP");
+              throw httpError(409, "该客户已关联小程序会员或有积分赠送、申请记录，不能删除", "CUSTOMER_HAS_MINI_MEMBERSHIP");
             }
           }
           assertPurchaseBatchCostingPatch(current, validationState, Object.keys(rawPatch), req.auth?.account);

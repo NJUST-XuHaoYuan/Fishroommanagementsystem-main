@@ -481,9 +481,9 @@ export function CustomersView() {
           {permission.isAdmin && (
             <div key={state.user?.username} className="flex flex-wrap items-center gap-2">
               <MiniMembershipReview customers={customers} />
-              <MiniCustomerPointsManagement customers={customers} />
             </div>
           )}
+          {permission.canUpdate && <MiniCustomerPointsManagement key={state.user?.username} customers={customers} />}
           {(permission.canCreate || permission.canUpdate || permission.canDelete) && (
             <Button variant="outline" size="sm" onClick={() => setManageOpen(true)}>
               <Settings2 className="size-3.5 mr-1.5" />管理来源
