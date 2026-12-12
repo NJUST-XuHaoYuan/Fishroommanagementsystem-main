@@ -83,13 +83,18 @@ test("customer detail query IDs reject missing, ambiguous and malformed targets"
   }
 });
 
-test("real HTTP route is admin-only, read-only, no-store and handles exact customer/order navigation", async t => {
+test("real HTTP route allows sales with site filtering, remains read-only and denies nonsales", async t => {
   const server = await startMutableRouteServer(fixture()); t.after(() => server.stop());
   const admin = await server.login("pricing-admin", PRICING_TEST_PASSWORD);
   const editor = await server.login("pricing-editor", PRICING_TEST_PASSWORD);
+  const viewer = await server.login("pricing-viewer", PRICING_TEST_PASSWORD);
   const before = await server.readPersistedState();
   assert.equal((await server.request(path())).response.status, 401);
-  assert.equal((await server.request(path(), { token: editor })).response.status, 403);
+  assert.equal((await server.request(path(), { token: viewer })).response.status, 403);
+  const salesCustomer = await server.request(path(), { token: editor }); ok(salesCustomer);
+  assert.deepEqual(salesCustomer.body.orders.map(order => order.id), ["cancelled", "old"]);
+  assert.equal((await server.request(path("customer-a", "other-site"), { token: editor })).response.status, 403);
+  assert.equal((await server.request(path("customer-a", "same-name"), { token: editor })).response.status, 404);
   const customer = await server.request(path(), { token: admin }); ok(customer);
   assert.equal(customer.response.headers.get("cache-control"), "no-store, private");
   assert.deepEqual(customer.body.orders.map(order => order.id), ["other-site", "cancelled", "old"]);

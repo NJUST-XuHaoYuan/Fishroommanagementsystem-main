@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronRight, Search, UserRoundCheck, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ArrowLeft, UserRoundCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useStore, type Customer } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
@@ -9,6 +9,10 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { MembershipCustomerDetailDialog } from "./NewCustomerLinkedDetailDialog";
+import { MembershipCustomerPicker } from "./MembershipCustomerPicker";
+import { MembershipLinkedAccounts, MembershipRelinkReviews } from "./MembershipRelinkManagement";
+import { usePermission } from "../utils/permissions";
+import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
 
 type MembershipApplication = {
   id: string;
@@ -21,25 +25,11 @@ type MembershipApplication = {
 type ReviewAction = "link" | "create" | "reject";
 
 const membershipPath = "/api/customers/mini-memberships";
-const customerResultLimit = 20;
 
 function applicationDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
-}
-
-function contactDetails(customer: Customer) {
-  return [
-    customer.phone && `手机 ${customer.phone}`,
-    customer.wechat && `微信 ${customer.wechat}`,
-    customer.douyin && `抖音 ${customer.douyin}`,
-  ].filter(Boolean).join(" · ");
-}
-
-function normalizeCustomerSearch(value?: string | null) {
-  const text = String(value ?? "").normalize("NFKC").trim().toLowerCase();
-  return /^[+\d() .-]+$/.test(text) ? text.replace(/[() .-]/g, "") : text;
 }
 
 async function membershipResult(response: Response, fallback: string) {
@@ -52,8 +42,18 @@ async function membershipResult(response: Response, fallback: string) {
 }
 
 export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
+  const { state, activeSiteId } = useStore();
+  const orders = usePermission("orders");
+  if (!canManageMiniMemberships(state.user?.role, orders.canCreate)) return null;
+  const contextKey = JSON.stringify([state.user?.username, state.user?.role, state.user?.visibleSiteIds, activeSiteId, orders.canCreate, captureNewCustomerSession()?.key]);
+  return <MembershipReviewContent key={contextKey} customers={customers} />;
+}
+
+function MembershipReviewContent({ customers }: { customers: Customer[] }) {
   const { state, setState } = useStore();
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<"pending" | "linked" | "reviews">("pending");
+  const [secondaryBusy, setSecondaryBusy] = useState(false);
   const [applications, setApplications] = useState<MembershipApplication[]>([]);
   const [referenceInput, setReferenceInput] = useState("");
   const [reference, setReference] = useState("");
@@ -69,8 +69,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   const pendingReview = useRef<AbortController | null>(null);
   const backButton = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement | null>(null);
-  const customerSearch = useRef<HTMLInputElement | null>(null);
-  const firstCustomerResult = useRef<HTMLButtonElement | null>(null);
+  const customerPicker = useRef<HTMLDivElement | null>(null);
   const linkButton = useRef<HTMLButtonElement | null>(null);
   const referenceErrorId = useId();
   const user = state.user;
@@ -81,36 +80,18 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
     button.focus({ preventScroll: true });
     setDetailCustomerId(id);
   };
-  const customerIndex = useMemo(() => customers.map((customer) => ({
-    customer,
-    fields: [customer.name, customer.phone, customer.wechat, customer.douyin].map(normalizeCustomerSearch),
-  })), [customers]);
-  const searchTerm = normalizeCustomerSearch(customerQuery);
-  const applicantNickname = normalizeCustomerSearch(application?.name);
-  const matches = useMemo(() => {
-    const term = searchTerm || applicantNickname;
-    if (!term) return [];
-    return customerIndex.flatMap(({ customer, fields }) => {
-      if (fields.includes(term)) return [{ customer, rank: 0 }];
-      if (!searchTerm) return [];
-      if (fields.some((value) => value.startsWith(term))) return [{ customer, rank: 1 }];
-      if (fields.some((value) => value.includes(term))) return [{ customer, rank: 2 }];
-      return [];
-    }).sort((left, right) => left.rank - right.rank);
-  }, [customerIndex, searchTerm, applicantNickname]);
-
   useEffect(() => () => pendingReview.current?.abort(), []);
 
   useEffect(() => {
     if (!selectedId) return;
-    if (window.matchMedia("(pointer: fine) and (min-width: 640px)").matches) customerSearch.current?.focus();
+    if (window.matchMedia("(pointer: fine) and (min-width: 640px)").matches) customerPicker.current?.querySelector("input")?.focus();
     else backButton.current?.focus();
   }, [selectedId]);
 
   useEffect(() => { if (customerId) linkButton.current?.focus(); }, [customerId]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || tab !== "pending") return;
     const controller = new AbortController();
     const session = captureNewCustomerSession();
 
@@ -139,7 +120,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
     setError("");
     void load();
     return () => controller.abort();
-  }, [open, loadAttempt, reference, user]);
+  }, [open, tab, loadAttempt, reference, user]);
 
   const refreshApplications = () => {
     setLoading(true);
@@ -172,9 +153,10 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   };
 
   const changeOpen = (nextOpen: boolean) => {
-    if (pendingReview.current) return;
+    if (pendingReview.current || secondaryBusy) return;
     if (!nextOpen) setDetailCustomerId("");
     if (nextOpen) {
+      setTab("pending");
       setApplications([]);
       setReferenceInput("");
       setReference("");
@@ -186,7 +168,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   };
 
   const review = async (action: ReviewAction) => {
-    if (!application || user?.role !== "admin" || pendingReview.current) return;
+    if (!application || (action !== "link" && user?.role !== "admin") || pendingReview.current) return;
     const session = captureNewCustomerSession();
     if (!isNewCustomerSessionCurrent(session, user)) {
       setError("登录状态已变化，请重新登录。");
@@ -252,16 +234,19 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-0">
-          <UserRoundCheck className="size-3.5" aria-hidden="true" /> 小程序会员审核
+          <UserRoundCheck className="size-3.5" aria-hidden="true" /> 小程序会员关联
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>小程序会员审核</DialogTitle>
-          <DialogDescription>核对申请人身份后，关联已有客户档案或新建档案。</DialogDescription>
+          <DialogTitle>小程序会员关联</DialogTitle>
+          <DialogDescription>首次关联已有档案立即生效；改换关联须管理员审核。</DialogDescription>
         </DialogHeader>
 
-        {application ? (
+        <nav aria-label="会员关联操作" className="flex min-w-0 gap-1 border-b pb-3">{([
+          ["pending", "待关联"], ["linked", "已关联"], ...(user?.role === "admin" ? [["reviews", "改换审核"]] : []),
+        ] as const).map(([value, label]) => <Button key={value} type="button" variant={tab === value ? "secondary" : "ghost"} className="min-h-11 min-w-0 flex-1 px-2" aria-pressed={tab === value} disabled={busy || secondaryBusy} onClick={() => { selectApplication(); setTab(value as typeof tab); }}>{label}</Button>)}</nav>
+        {tab === "linked" ? <MembershipLinkedAccounts customers={customers} onDetail={openCustomerDetail} onBusy={setSecondaryBusy} /> : tab === "reviews" && user?.role === "admin" ? <MembershipRelinkReviews customers={customers} onDetail={openCustomerDetail} onBusy={setSecondaryBusy} /> : application ? (
           <section className="min-w-0 space-y-4" aria-label="审核会员申请" aria-busy={busy}>
             <Button ref={backButton} type="button" variant="outline" className="min-h-11" disabled={busy} onClick={backToList}>
               <ArrowLeft className="size-4" aria-hidden="true" /> 返回申请列表
@@ -282,83 +267,20 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
               </div>
             </dl>
 
-            {selectedCustomer ? (
-              <section className="min-w-0 space-y-2" aria-label="已选客户档案">
-                <h3 className="text-sm font-medium">已选客户档案</h3>
-                <div className="flex flex-wrap items-center gap-3 rounded-md border border-primary/30 bg-primary/5 p-3">
-                  <Check aria-hidden="true" className="size-4 shrink-0 text-primary" />
-                  <div className="min-w-0 flex-1 basis-20">
-                    <div className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{selectedCustomer.name}</div>
-                    <div className="break-words text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{contactDetails(selectedCustomer) || `档案 ${selectedCustomer.id.slice(-8)}`}</div>
-                  </div>
-                  <Button type="button" variant="outline" className="min-h-11 shrink-0" disabled={busy}
-                    onClick={event => openCustomerDetail(selectedCustomer.id, event.currentTarget)}>详情</Button>
-                  <Button type="button" variant="ghost" className="min-h-11 shrink-0 px-2" disabled={busy} onClick={() => {
-                    setCustomerId("");
-                    setError("");
-                    requestAnimationFrame(() => customerSearch.current?.focus());
-                  }}>更换客户</Button>
-                </div>
-                <p className="text-xs leading-5 text-muted-foreground">请通过档案里的联系方式核实本人和申请编号，再确认关联。</p>
-              </section>
-            ) : (
-              <section className="min-w-0 space-y-2" aria-label="查找客户档案">
-                <label htmlFor="mini-membership-customer-search" className="block text-sm font-medium">查找客户档案</label>
-                <div className="relative">
-                  <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input id="mini-membership-customer-search" ref={customerSearch} className="min-h-11 pl-9 pr-11" value={customerQuery}
-                    disabled={busy} placeholder="姓名、手机号、微信号或抖音号" autoComplete="off" spellCheck={false}
-                    onChange={(event) => { setCustomerQuery(event.target.value); setError(""); }}
-                    onKeyDown={(event) => {
-                      if (event.key !== "ArrowDown" || event.nativeEvent.isComposing || !firstCustomerResult.current) return;
-                      event.preventDefault();
-                      firstCustomerResult.current.focus();
-                    }} />
-                  {customerQuery && <Button type="button" variant="ghost" size="icon" aria-label="清空客户搜索"
-                    className="absolute inset-y-0 right-0 h-full w-11" disabled={busy} onClick={() => {
-                      setCustomerQuery("");
-                      customerSearch.current?.focus();
-                    }}><X aria-hidden="true" className="size-4" /></Button>}
-                </div>
-                {matches.length > 0 ? (
-                  <>
-                    <p role="status" className="text-xs text-muted-foreground">
-                      {searchTerm ? `找到 ${matches.length} 个档案` : `昵称匹配到 ${matches.length} 个档案`}
-                      {matches.length > customerResultLimit && `，显示前 ${customerResultLimit} 个`}
-                    </p>
-                    <ul aria-label="匹配的客户档案" className="max-h-[min(13rem,27dvh)] divide-y overflow-y-auto overscroll-contain rounded-md border">
-                      {matches.slice(0, customerResultLimit).map(({ customer }, index) => (
-                        <li key={customer.id} className="flex items-center">
-                          <button ref={index === 0 ? firstCustomerResult : undefined} type="button"
-                            className="flex min-h-12 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2 text-left hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
-                            disabled={busy} onClick={() => { setCustomerId(customer.id); setError(""); }}>
-                            <span className="min-w-0">
-                              <span className="block break-words text-sm font-medium [overflow-wrap:anywhere]">{customer.name}</span>
-                              <span className="block break-words text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{contactDetails(customer) || `档案 ${customer.id.slice(-8)}`}</span>
-                            </span>
-                            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                          </button>
-                          <Button type="button" variant="outline" size="sm" className="mr-2 min-h-11 shrink-0"
-                            aria-label={`档案 ${customer.id.slice(-8)} 详情`} disabled={busy}
-                            onClick={event => openCustomerDetail(customer.id, event.currentTarget)}>详情</Button>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                ) : searchTerm && <p role="status" className="rounded-md border bg-muted/40 px-3 py-3 text-sm text-muted-foreground">没有找到匹配的档案，试试手机号或微信号。</p>}
-              </section>
-            )}
+            <div ref={customerPicker}><MembershipCustomerPicker customers={customers} selectedId={customerId} query={customerQuery} nickname={application.name}
+              onQuery={value => { setCustomerQuery(value); setError(""); }} onSelect={value => { setCustomerId(value); setError(""); }} onDetail={openCustomerDetail} disabled={busy} /></div>
+            {selectedCustomer && <p className="text-xs leading-5 text-muted-foreground">请通过档案里的联系方式核实本人和申请编号，再确认关联。</p>}
 
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             {busy && <p role="status" className="text-sm text-muted-foreground">正在提交审核…</p>}
             <div className="flex flex-wrap gap-2 border-t pt-4">
               {selectedCustomer && <Button ref={linkButton} type="button" className="min-h-11" disabled={busy} onClick={() => void review("link")}>关联并开通</Button>}
-              {!selectedCustomer && application.existingCustomer !== true && (
+              {user?.role === "admin" && !selectedCustomer && application.existingCustomer !== true && (
                 <Button type="button" className="min-h-11" variant="outline" disabled={busy} onClick={() => void review("create")}>
                   新建客户并开通
                 </Button>
               )}
-              <Button type="button" className="min-h-11 text-destructive" variant="ghost" disabled={busy} onClick={() => void review("reject")}>拒绝申请</Button>
+              {user?.role === "admin" && <Button type="button" className="min-h-11 text-destructive" variant="ghost" disabled={busy} onClick={() => void review("reject")}>拒绝申请</Button>}
             </div>
           </section>
         ) : (
@@ -402,7 +324,7 @@ export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
           </section>
         )}
       </DialogContent>
-      {open && application && detailCustomerId && <MembershipCustomerDetailDialog
+      {open && detailCustomerId && <MembershipCustomerDetailDialog
         customerId={detailCustomerId} onClose={() => setDetailCustomerId("")} />}
     </Dialog>
   );

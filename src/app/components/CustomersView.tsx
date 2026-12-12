@@ -3,6 +3,7 @@ import { useStore, Customer, CustomerType, uid } from "../store";
 import { DataTable } from "./common";
 import { MiniCustomerPointsManagement } from "./MiniCustomerPointsManagement";
 import { MiniMembershipReview } from "./MiniMembershipReview";
+import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -385,6 +386,8 @@ export function CustomersView() {
   const { state, saveStateTransform } = useStore();
   const today = new Date().toISOString().slice(0, 10);
   const permission = usePermission("customers");
+  const orderPermission = usePermission("orders");
+  const canManageMemberships = canManageMiniMemberships(state.user?.role, orderPermission.canCreate);
 
   const [editing, setEditing] = useState<Customer | null>(null);
   const [deleting, setDeleting] = useState<Customer | null>(null);
@@ -478,7 +481,7 @@ export function CustomersView() {
           <p className="text-sm text-muted-foreground">维护客户联系方式、来源渠道与常用地址</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {permission.isAdmin && (
+          {canManageMemberships && (
             <div key={state.user?.username} className="flex flex-wrap items-center gap-2">
               <MiniMembershipReview customers={customers} />
             </div>

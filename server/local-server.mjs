@@ -15,6 +15,7 @@ import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
+import { normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
 import { normalizePointRequestReview } from "./mini-point-requests.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
@@ -9106,16 +9107,20 @@ async function manageMiniPoints(client, req, state, customerId, query, gift) {
     giftEntries, requests, ...(submission || {}) };
 }
 
+function requireMembershipLinkPermission(req) {
+  const account = req.auth?.account;
+  const isSales = account?.accessRole === "staff" && hasModulePermission(account, "orders", "create");
+  if (isSales || (account?.accessRole === "admin" && isPersonnelAccountEnabled(account))) return;
+  throw new MembershipError(403, "仅有建单权限的销售或管理员可以处理会员关联");
+}
+
 async function handleMembershipCustomerDetail(req, res, url) {
   if (url.pathname !== "/api/customers/mini-memberships/customer-detail") return false;
   const headers = { "Cache-Control": "no-store, private" };
   let client;
   try {
     if (req.method !== "GET") throw httpError(405, "此接口仅用于查看客户资料", "METHOD_NOT_ALLOWED");
-    const requireAdmin = () => {
-      if (req.auth?.account?.accessRole !== "admin") throw httpError(403, "仅管理员可以查看会员审核客户资料", "MEMBERSHIP_CUSTOMER_DETAIL_FORBIDDEN");
-    };
-    requireAdmin();
+    requireMembershipLinkPermission(req);
     if (url.searchParams.getAll("customerId").length !== 1 || url.searchParams.getAll("targetOrderId").length > 1) {
       throw httpError(400, "请选择一个客户档案及历史订单", "MEMBERSHIP_CUSTOMER_DETAIL_QUERY_INVALID");
     }
@@ -9126,7 +9131,7 @@ async function handleMembershipCustomerDetail(req, res, url) {
       data -> 'species' AS species, data -> 'shipments' AS shipments FROM app_state WHERE id = $1 FOR SHARE`, [stateId]);
     const state = rows[0] ?? {};
     refreshLockedMutationAuth(req, state, { code: "MEMBERSHIP_ACCOUNT_CHANGED" });
-    requireAdmin();
+    requireMembershipLinkPermission(req);
     const detail = buildMembershipCustomerDetail(state, {
       customerId: url.searchParams.get("customerId"), targetOrderId: url.searchParams.get("targetOrderId"),
       visibleSiteIds: visibleSiteIdsForAccount(req.auth.account, state),
@@ -9145,50 +9150,80 @@ async function handleMembershipCustomerDetail(req, res, url) {
   return true;
 }
 
+const membershipUuidSource = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const membershipRelinkSubmitPath = new RegExp(`^/api/customers/mini-memberships/(${membershipUuidSource})/relink-requests$`, "i");
+const membershipRelinkReviewPath = new RegExp(`^/api/customers/mini-memberships/relink-requests/(${membershipUuidSource})/review$`, "i");
+
 async function handleMiniMembershipManagement(req, res, url) {
   const listing = url.pathname === "/api/customers/mini-memberships" && req.method === "GET";
   const review = req.method === "POST" && /^\/api\/customers\/mini-memberships\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/review$/.exec(url.pathname);
+  const activeMembers = req.method === "GET" && url.pathname === "/api/customers/mini-memberships/active";
+  const relinkRequests = req.method === "GET" && url.pathname === "/api/customers/mini-memberships/relink-requests";
+  const relinkSubmit = req.method === "POST" && membershipRelinkSubmitPath.exec(url.pathname);
+  const relinkReview = req.method === "POST" && membershipRelinkReviewPath.exec(url.pathname);
   const orderPoints = ["GET", "POST"].includes(req.method) && /^\/api\/orders\/([^/]+)\/customer-points$/.exec(url.pathname);
   const pointMembers = req.method === "GET" && url.pathname === "/api/customers/mini-points";
   const pointMember = ["GET", "POST"].includes(req.method) && /^\/api\/customers\/mini-points\/([^/]+)$/.exec(url.pathname);
   const pointRequests = req.method === "GET" && url.pathname === "/api/customers/mini-point-requests";
   const pointRequestReview = req.method === "POST" && /^\/api\/customers\/mini-point-requests\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\/review$/.exec(url.pathname);
-  if (!listing && !review && !orderPoints && !pointMembers && !pointMember && !pointRequests && !pointRequestReview) return false;
+  if (!listing && !review && !activeMembers && !relinkRequests && !relinkSubmit && !relinkReview
+    && !orderPoints && !pointMembers && !pointMember && !pointRequests && !pointRequestReview) return false;
   const requireMembershipAdmin = () => {
     if (req.auth?.account?.accessRole !== "admin") throw new MembershipError(403, "仅管理员可以处理会员与积分审核");
   };
-  const reply = (status, body) => sendJson(req, res, status, body, { "Cache-Control": "no-store" });
+  const reply = (status, body) => sendJson(req, res, status, body, { "Cache-Control": "no-store, private" });
   let client;
   try {
-    if (orderPoints) requireModulePermissionForAuth(req, "orders", "update");
-    else if (pointMembers || pointMember) requireModulePermissionForAuth(req, "customers", "update");
-    else requireMembershipAdmin();
+    const authorize = () => {
+      if (orderPoints) requireModulePermissionForAuth(req, "orders", "update");
+      else if (pointMembers || pointMember) requireModulePermissionForAuth(req, "customers", "update");
+      else if (listing || review || activeMembers || relinkSubmit) requireMembershipLinkPermission(req);
+      else requireMembershipAdmin();
+    };
+    authorize();
     if (orderPoints && req.method === "POST") throw new MembershipError(410, "订单积分已改为自动计算，额外赠送请使用积分管理");
-    const body = req.method === "POST" ? await readMembershipBody(req, readBody) : {};
+    const body = req.method === "POST" ? await readMembershipBody(req, readBody, relinkSubmit || relinkReview ? 4096 : 2048) : {};
     if (review && (!["link", "create", "reject"].includes(body.action)
         || (body.action === "link" && (typeof body.customerId !== "string" || !body.customerId)))) {
       throw new MembershipError(400, "请选择会员审核操作及客户档案");
     }
+    if (review && body.action !== "link") requireMembershipAdmin();
+    const relinkSubmission = relinkSubmit ? normalizeMembershipRelinkRequest({ ...body, miniCustomerId: relinkSubmit[1] }) : null;
+    const relinkDecision = relinkReview ? normalizeMembershipRelinkReview(body) : null;
     const gift = pointMember && req.method === "POST" ? normalizeGiftPoints(body) : null;
     const pointDecision = pointRequestReview ? normalizePointRequestReview(body) : null;
     await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
-    if (listing) {
-      reply(200, { ok: true, applications: await miniMemberships.listApplications(url.searchParams.get("reference")) });
-      return true;
-    }
     client = await pool.connect();
     await client.query("BEGIN");
-    const pointsManagement = pointMembers || pointMember || pointRequests || pointRequestReview;
-    const { rows } = await client.query(pointsManagement
-      ? `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state WHERE id = $1${gift || pointRequestReview ? " FOR UPDATE" : " FOR SHARE"}`
+    const useCustomerProjection = listing || activeMembers || relinkRequests || relinkSubmit || relinkReview || pointMembers || pointMember || pointRequests || pointRequestReview;
+    const lock = gift || pointRequestReview || relinkSubmit || relinkReview ? "FOR UPDATE" : "FOR SHARE";
+    const { rows } = await client.query(useCustomerProjection
+      ? `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state WHERE id = $1 ${lock}`
       : "SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-    const state = (pointsManagement ? rows[0] : rows[0]?.data) ?? {};
+    const state = (useCustomerProjection ? rows[0] : rows[0]?.data) ?? {};
     refreshLockedMutationAuth(req, state);
+    authorize();
     const actor = authenticatedOperator(req);
+    const customers = Array.isArray(state.customers) ? state.customers : [];
     let result;
-    if (review) {
-      requireMembershipAdmin();
-      const customers = Array.isArray(state.customers) ? state.customers : [];
+    if (listing) {
+      result = { applications: await miniMemberships.listApplications(url.searchParams.get("reference"), client) };
+    } else if (activeMembers) {
+      result = { members: await miniMemberships.relinks.listActive(client, { customers, query: url.searchParams.get("query") ?? "" }) };
+    } else if (relinkRequests) {
+      result = { requests: await miniMemberships.relinks.list(client) };
+    } else if (relinkSubmit) {
+      result = await miniMemberships.relinks.submit(client, {
+        ...relinkSubmission, customers,
+        requestedBy: authenticatedOperatorName(req), requestedById: String(req.auth.account.id),
+      });
+    } else if (relinkReview) {
+      result = await miniMemberships.relinks.review(client, {
+        ...relinkDecision, mutationId: relinkReview[1].toLowerCase(), customers,
+        reviewedBy: authenticatedOperatorName(req), reviewedById: String(req.auth.account.id),
+      });
+    } else if (review) {
+      if (body.action !== "link") requireMembershipAdmin();
       const customer = await miniMemberships.review(client, {
         id: review[1], action: body.action, customerId: body.customerId, customers,
         createCustomer: (name) => normalizeCustomerInput({ name, source: "微信" }), reviewer: actor,
@@ -9201,23 +9236,20 @@ async function handleMiniMembershipManagement(req, res, url) {
           operationLogs: pushOperationLog(state.operationLogs, operationLog),
         })]);
       }
-      result = { customer };
+      result = req.auth.account.accessRole === "admin" ? { customer } : {};
     } else if (pointRequests || pointRequestReview) {
-      requireMembershipAdmin();
       result = pointRequests ? { requests: await miniMemberships.pointRequests.list(client) }
         : await miniMemberships.pointRequests.review(client, {
           mutationId: pointRequestReview[1].toLowerCase(), ...pointDecision,
           reviewedBy: authenticatedOperatorName(req), reviewedById: String(req.auth.account.id),
-          customers: Array.isArray(state.customers) ? state.customers : [],
+          customers,
         });
     } else if (pointMembers || pointMember) {
-      requireModulePermissionForAuth(req, "customers", "update");
       let customerId = null;
       try { if (pointMember) customerId = decodeURIComponent(pointMember[1]); }
       catch (_) { throw new MembershipError(400, "客户档案编号无效"); }
       result = await manageMiniPoints(client, req, state, customerId, url.searchParams.get("query") ?? "", gift);
     } else {
-      requireModulePermissionForAuth(req, "orders", "update");
       let orderId;
       try { orderId = decodeURIComponent(orderPoints[1]); }
       catch (_) { throw new MembershipError(400, "订单编号无效"); }
@@ -9233,7 +9265,8 @@ async function handleMiniMembershipManagement(req, res, url) {
   } catch (error) {
     if (client) await client.query("ROLLBACK").catch(() => {});
     const expected = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500;
-    reply(expected ? error.statusCode : 503, { ok: false, error: expected ? error.message : "会员或积分服务暂时不可用，请稍后重试" });
+    reply(expected ? error.statusCode : 503, { ok: false, error: expected ? error.message : "会员或积分服务暂时不可用，请稍后重试",
+      ...(expected && error.code ? { code: error.code } : {}) });
   } finally { client?.release(); }
   return true;
 }

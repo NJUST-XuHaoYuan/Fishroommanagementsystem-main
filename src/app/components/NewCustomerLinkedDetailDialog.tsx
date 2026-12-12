@@ -4,6 +4,8 @@ import { useStore } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import { batchOrderIdentityKey } from "../utils/batchOrderDialog";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
+import { usePermission } from "../utils/permissions";
+import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
 import { ReadonlyOrderContent, type ReadonlyOrderDetail } from "./BatchOrderDialog";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -77,6 +79,8 @@ function LinkedDetailDialog({ orderId, membershipCustomerId, target, onClose }: 
   target: NewCustomerLinkedTarget; onClose: () => void;
 }) {
   const { state } = useStore();
+  const orderPermission = usePermission("orders");
+  const canManageMemberships = canManageMiniMemberships(state.user?.role, orderPermission.canCreate);
   const identityKey = batchOrderIdentityKey(state.user);
   const openingSession = useRef(captureNewCustomerSession());
   const openingIdentity = useRef(identityKey);
@@ -84,7 +88,7 @@ function LinkedDetailDialog({ orderId, membershipCustomerId, target, onClose }: 
   currentIdentity.current = identityKey;
   const membershipReview = Boolean(membershipCustomerId);
   const contextCurrent = Boolean(identityKey && openingIdentity.current === identityKey &&
-    (!membershipReview || (state.user?.role === "admin" && isNewCustomerSessionCurrent(openingSession.current, state.user))));
+    (!membershipReview || (canManageMemberships && isNewCustomerSessionCurrent(openingSession.current, state.user))));
   const openingFocus = useRef(typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;

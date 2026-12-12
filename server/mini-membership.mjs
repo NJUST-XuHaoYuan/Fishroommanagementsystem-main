@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
 import { createMiniPointRequests, MINI_POINT_REQUESTS_SCHEMA } from "./mini-point-requests.mjs";
+import { createMiniMembershipRelinks, MINI_MEMBERSHIP_RELINKS_SCHEMA } from "./mini-membership-relinks.mjs";
 
 export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-11";
 const LEGACY_MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
@@ -46,16 +47,17 @@ const schema = `
     ON mini_order_point_awards (state_id, customer_id, created_at DESC);
   ${MINI_GIFT_POINTS_SCHEMA}
   ${MINI_POINT_REQUESTS_SCHEMA}
+  ${MINI_MEMBERSHIP_RELINKS_SCHEMA}
 `;
 
 const reference = () => randomBytes(8).toString("hex").toUpperCase();
 
-export async function readMembershipBody(req, readBody) {
+export async function readMembershipBody(req, readBody, maxBytes = 2048) {
   if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
     throw new MembershipError(415, "请求格式不正确");
   }
   try {
-    const body = JSON.parse(await readBody(req, 2048));
+    const body = JSON.parse(await readBody(req, maxBytes));
     if (body && typeof body === "object" && !Array.isArray(body)) return body;
   } catch (_) { /* Invalid JSON or request size. */ }
   throw new MembershipError(400, "请求格式不正确");
@@ -78,6 +80,7 @@ function applicationInput(body) {
 export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoints }) {
   const readPoints = createMembershipPointReader(stateId, calculateOrderPoints);
   const pointRequests = createMiniPointRequests({ stateId, activeMembers, findGift, grantGift });
+  const relinks = createMiniMembershipRelinks({ stateId, appId });
   let schemaReady;
   async function ensureSchema(ensureMiniAuthSchema) {
     if (!schemaReady) schemaReady = (async () => {
@@ -120,12 +123,12 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     return customerMembership(miniCustomerId);
   }
 
-  async function listApplications(referenceQuery = null) {
+  async function listApplications(referenceQuery = null, client = pool) {
     const reference = referenceQuery?.trim().toUpperCase() ?? null;
     if (reference !== null && !/^[0-9A-F]{16}$/.test(reference)) {
       throw new MembershipError(400, "请输入完整的 16 位申请编号");
     }
-    const { rows } = await pool.query(`
+    const { rows } = await client.query(`
       SELECT m.mini_customer_id AS id, m.reference, m.name,
              m.existing_customer AS "existingCustomer", m.created_at AS "createdAt"
       FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
@@ -205,5 +208,5 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
   }
 
   return { ensureSchema, customerMembership, apply, listApplications, review, hasCustomerLink,
-    findOrderAward, readPoints, activeMembers, findGift, grantGift, hasGifts, pointRequests };
+    findOrderAward, readPoints, activeMembers, findGift, grantGift, hasGifts, pointRequests, relinks };
 }
