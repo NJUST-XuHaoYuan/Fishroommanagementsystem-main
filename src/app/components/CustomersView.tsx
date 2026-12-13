@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useStore, Customer, CustomerType, uid } from "../store";
 import { DataTable } from "./common";
+import { useCustomerServiceOwners } from "./CustomerServiceOwners";
+import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
 import { MiniCustomerPointsManagement } from "./MiniCustomerPointsManagement";
 import { MiniMembershipReview } from "./MiniMembershipReview";
 import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
@@ -67,6 +69,7 @@ function CustomerTypeBadge({ type }: { type?: CustomerType }) {
 }
 
 type CustomerRow = Customer & { customerTypeText: string };
+const searchKeys: (keyof CustomerRow)[] = ["name", "customerType", "customerTypeText", "phone", "wechat", "douyin", "address", "notes"];
 
 function SourceBadge({ source, sourceList }: { source: string; sourceList: string[] }) {
   if (!source) return <span className="text-muted-foreground text-xs">—</span>;
@@ -383,7 +386,14 @@ function ManageSourcesDialog({
 
 // ── 主组件 ────────────────────────────────────────────────────
 export function CustomersView() {
+  const { state, activeSiteId } = useStore();
+  const context = JSON.stringify([state.user?.username, state.user?.role, activeSiteId, captureNewCustomerSession()?.key]);
+  return <CustomerList key={context} />;
+}
+
+function CustomerList() {
   const { state, saveStateTransform } = useStore();
+  const service = useCustomerServiceOwners();
   const today = new Date().toISOString().slice(0, 10);
   const permission = usePermission("customers");
   const orderPermission = usePermission("orders");
@@ -478,9 +488,10 @@ export function CustomersView() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2>客户管理</h2>
-          <p className="text-sm text-muted-foreground">维护客户联系方式、来源渠道与常用地址</p>
+          <p className="text-sm text-muted-foreground">维护客户资料与客服归属</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {service.toolbar}
           {canManageMemberships && (
             <div key={state.user?.username} className="flex flex-wrap items-center gap-2">
               <MiniMembershipReview customers={customers} />
@@ -495,10 +506,17 @@ export function CustomersView() {
         </div>
       </div>
 
-      <DataTable
+      <DataTable<CustomerRow>
         data={customers}
-        searchKeys={["name", "customerType", "customerTypeText", "phone", "wechat", "douyin", "address", "notes"]}
-        searchPlaceholder="搜索客户名、类型、手机号、微信号、地址、备注..."
+        searchKeys={searchKeys}
+        searchRank={(row, query) => {
+          const owner = service.owners.get(row.id);
+          const term = query.trim().toLowerCase();
+          const ownerText = owner ? owner.ownerName + (owner.isMine ? " 我的客户" : "") : service.loaded ? "未绑定" : "";
+          return ownerText.toLowerCase().includes(term) || searchKeys.some(key => String(row[key] ?? "").toLowerCase().includes(term))
+            ? 0 : Infinity;
+        }}
+        searchPlaceholder="搜索客户、客服、手机号、微信号、地址、备注…"
         onAdd={permission.canCreate ? () => { setEditing(empty()); setOpen(true); } : undefined}
         addLabel="新增客户"
         columns={[
@@ -506,6 +524,11 @@ export function CustomersView() {
             key: "name",
             title: "客户名称",
             render: (r) => <span className="font-medium">{r.name}</span>,
+          },
+          {
+            key: "serviceOwner",
+            title: "客户负责人（客服）",
+            render: service.renderOwner,
           },
           {
             key: "source",

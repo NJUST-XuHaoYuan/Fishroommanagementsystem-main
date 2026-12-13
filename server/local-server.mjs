@@ -13,6 +13,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
+import { bindFirstCustomerOrders, createCustomerServiceHandler, initializeCustomerService } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
@@ -8993,9 +8994,14 @@ async function ensureSchema() {
     await rehashPlaintextPersonnelPasswords();
     await externalizePersistedUploads();
     await backfillDailyLogBioRecords();
+    await initializeCustomerService(pool, stateId);
   })();
   return schemaReady;
 }
+
+const handleCustomerService = createCustomerServiceHandler({
+  pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
+});
 
 const handlePaymentProofApi = createPaymentProofHandler({
   pool, stateId, uploadDir, keyring: personnelDataKeyring, readBody, readRawBody, sendJson,
@@ -9441,6 +9447,7 @@ async function handleApi(req, res, url) {
     req.auth = auth;
   }
 
+  if (await handleCustomerService(req, res, url)) return;
   if (await handleMembershipCustomerDetail(req, res, url)) return;
   if (await handleMiniMembershipManagement(req, res, url)) return;
 
@@ -11827,7 +11834,9 @@ async function handleApi(req, res, url) {
       if (target.accessRole === "admin" && isPersonnelAccountEnabled(target) && countAdmins(personnel, target.id) === 0) {
         throw new Error("至少需要保留一个管理员账号");
       }
-      if (personnelHasBusinessHistory(state, target)) {
+      if (personnelHasBusinessHistory(state, target) || (await client.query(
+        "SELECT 1 FROM customer_service_owners WHERE state_id=$1 AND owner_id=$2 LIMIT 1", [stateId, deleteId]
+      )).rowCount) {
         throw new Error("该人员已有业务或操作历史，不能彻底删除，请改为办理离职");
       }
       const nextPersonnel = personnel.filter((person) => String(person?.id ?? "") !== deleteId);
@@ -13653,6 +13662,7 @@ async function handleApi(req, res, url) {
         return;
       }
       const order = { ...currentOrder, customerId: customer.id };
+      await bindFirstCustomerOrders(client, stateId, { ...state, customers: [customer] }, [order]);
       const orders = target.orders.map((item) => item.id === currentOrder.id ? order : item);
       const operationLog = createOperationLog(req, "订单管理", "关联新客客户档案", `订单「${order.orderNo || order.id}」${hasCustomer ? "新建并" : ""}关联客户「${customer.name}」`);
       if (hasCustomer) {
@@ -13888,6 +13898,7 @@ async function handleApi(req, res, url) {
       }, req.auth.account, body, { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = initializeCreatedOrderWholesaleTag(ownerPlan.order, body, req.auth.account);
       const order = captureOrderSalesAmount(classifiedOrder, nowDatetimeInChina(), "created");
+      await bindFirstCustomerOrders(client, stateId, state, [order]);
       const nextOrders = [...(Array.isArray(state.orders) ? state.orders : []), order];
       const nextStock = setStockSoldForOrders(state, nextOrders);
       const operationLog = {
@@ -13976,6 +13987,9 @@ async function handleApi(req, res, url) {
         ...(currentOrder.shippingSettlementVersion === 1 || currentOrder.shippingSettlementTiming ? { shippingSettlementVersion: 1 } : {}),
       }, req.auth.account, body, { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = synchronizeUpdatedOrderWholesaleTag(currentOrder, ownerPlan.order, body, req.auth.account);
+      if (currentOrder.customerId !== classifiedOrder.customerId) {
+        await bindFirstCustomerOrders(client, stateId, state, [classifiedOrder]);
+      }
       let nextOrder = applyOrderSalesAmountRevision(currentOrder, classifiedOrder, { time: nowDatetimeInChina(), operator });
       let nextNotifications = ownerAssignmentNotifications(currentStationNotifications(state), nextOrder, { now: new Date().toISOString(), actor: req.auth.account, createId: () => uid("notice") });
       let creditApprovalCleared = false;
@@ -15931,6 +15945,11 @@ async function handleApi(req, res, url) {
 	      validateReferenceIntegrity(current, validationState, Object.keys(rawPatch));
           if (Array.isArray(rawPatch.customers)) {
             const removedCustomers = deletedIdsByKey(current.customers, validationState.customers);
+            if (removedCustomers.length && (await client.query(
+              "SELECT 1 FROM customer_service_owners WHERE state_id=$1 AND customer_id=ANY($2::text[]) LIMIT 1", [stateId, removedCustomers]
+            )).rowCount) {
+              throw httpError(409, "该客户已有客服归属记录，不能删除", "CUSTOMER_HAS_SERVICE_OWNER");
+            }
             if (await miniMemberships.hasCustomerLink(client, removedCustomers) || await miniMemberships.hasGifts(client, removedCustomers)) {
               throw httpError(409, "该客户已关联小程序会员或有积分赠送、申请记录，不能删除", "CUSTOMER_HAS_MINI_MEMBERSHIP");
             }
@@ -15983,6 +16002,11 @@ async function handleApi(req, res, url) {
              FROM app_state WHERE id = $1`, [stateId]);
           const before = commissionRows[0] ?? {};
           const after = { ...before, ...Object.fromEntries(persistedKeys.map((key) => [key, nextState[key]])) };
+          if (persistedKeys.includes("orders")) {
+            const previous = mapRecordsById(before.orders);
+            const linked = after.orders.filter(order => previous.get(String(order.id))?.customerId !== order.customerId);
+            await bindFirstCustomerOrders(client, stateId, { ...after, orders: before.orders }, linked);
+          }
           const commissionState = await commissionStateForMutation(client, before, after);
           for (const key of ["orders", "notifications"]) {
             if (stableJson(commissionState[key]) !== stableJson(after[key])) {
