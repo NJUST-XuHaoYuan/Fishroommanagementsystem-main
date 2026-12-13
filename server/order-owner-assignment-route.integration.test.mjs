@@ -155,7 +155,7 @@ test("pending keeps commission with current owner; acceptance transfers once and
 test("completion uses its dedicated financial gate and persists closed assignment with its notices", async (t) => {
   const data = fixture();
   data.state.orders[0].shippingFeeMode = "collect";
-  data.state.orders[0].payments = [{ id: "verified-receipt", type: "balance", amount: 123.45,
+  data.state.orders[0].payments = [{ id: "verified-receipt", type: "balance", amount: 123.45, proof: ["/uploads/owner-receipt.png"],
     time: "2026-11-01T09:00:00+08:00", verificationStatus: "verified", channel: "douyin", account: "test-account" }];
   data.state.shipments = [{ id: "shipment", orderId: "ORDER-PENDING", siteId: "nanjing", status: "delivered", shipMethod: "express",
     deliveredAt: new Date().toISOString(), itemStockIds: ["ordered-pending"], actualShippingFee: 0, packingProof: ["one", "two"] }];

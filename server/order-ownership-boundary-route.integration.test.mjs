@@ -1,3 +1,6 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { evidencePng } from "./test-support/new-customer-evidence-fixture.mjs";
 import { writePackingMedia } from "./test-support/packing-media.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -193,9 +196,10 @@ test("legacy unique owner name works; missing owner and obsolete owner ID never 
 test("finance may verify another owner's money, but legacy staff finance flags grant no financial authority", async t => {
   const s = await setup(t, state => {
     state.personnel.find(person => person.id === "pricing-editor").permissions.finance = { create: true, update: true, delete: true };
-    state.orders[0].payments = [{ id: "pending-money", type: "balance", amount: 50, time: "2026-11-28T09:00:00+08:00",
+    state.orders[0].payments = [{ id: "pending-money", type: "balance", amount: 50, proof: ["/uploads/owner-receipt.png"], time: "2026-11-28T09:00:00+08:00",
       channel: "cash", account: "synthetic-account", verificationStatus: "pending", recordSource: "finance" }];
   });
+  await writeFile(join(s.uploadDir, "owner-receipt.png"), evidencePng());
   const before = await s.readPersistedState();
   denied(await s.post("/api/orders/payment", { orderId: ORDER_ID, action: "verify", paymentId: "pending-money" }));
   assert.deepEqual(await s.readPersistedState(), before);

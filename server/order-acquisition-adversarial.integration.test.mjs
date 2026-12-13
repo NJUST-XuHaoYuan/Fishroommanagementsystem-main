@@ -13,7 +13,7 @@ async function setup(t) {
   Object.assign(order, { source: "平台下单", platformOrderNo: "ACQ-ADVERSARIAL", douyinOrderNo: "ACQ-ADVERSARIAL",
     createdAt: "2026-10-01T09:00:00+08:00",
     paymentChannel: "douyin", paymentAccount: "synthetic-account", plannedShipDate: "2026-09-15",
-    contactPersonnelId: "pricing-admin", contactPerson: "价格测试admin" });
+    contactPersonnelId: "pricing-editor", contactPerson: "价格测试editor" });
   fixture.state.orders = [order];
   order.customerId = "new-client";
   fixture.state.customers = [{ id: "new-client", name: "平台客户", wechat: "platform-client" }];
@@ -27,10 +27,10 @@ async function setup(t) {
   const result = await server.request("/api/orders/update", { token: admin, body: { ...order, orderId: order.id } });
   ok(result);
   const readOrder = async () => (await server.readPersistedState()).orders.find((item) => item.id === order.id);
-  const proof = await uploadRequiredProof(server, admin, order.id);
+  const proof = await uploadRequiredProof(server, staff, order.id);
   const mark = async (value, previous = null) => {
     const before = previous ?? await readOrder();
-    const request = await server.request("/api/orders/new-customer/request", { token: admin, body: {
+    const request = await server.request("/api/orders/new-customer/request", { token: staff, body: {
       orderId: order.id, reason: "核实平台客户为首次购买", evidenceIds: [proof.id], expectedApprovalVersion: before.newCustomerApproval?.version ?? 0,
     } }); ok(request);
     return server.request("/api/orders/new-customer/review", { token: admin, body: {
