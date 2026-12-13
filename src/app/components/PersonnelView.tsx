@@ -1114,7 +1114,7 @@ export function PersonnelView({ embedded = false }: { embedded?: boolean } = {})
                         <span>
                           <span className="block font-medium">允许登录系统</span>
                           <span className="block text-xs font-normal text-muted-foreground">
-                            停用后保留用户名和权限配置，但该账号不能登录。
+                            停用后保留用户名和权限配置，但该账号不能登录。如有负责的客户，请先完成客服转交。
                           </span>
                         </span>
                         <Switch
@@ -1222,7 +1222,7 @@ export function PersonnelView({ embedded = false }: { embedded?: boolean } = {})
           <AlertDialogHeader>
             <AlertDialogTitle>确认人员离职</AlertDialogTitle>
             <AlertDialogDescription>
-              确认将「{resign?.name}」设为离职？人员档案和历史业务记录会保留；如已开通账号，账号将同时停用。
+              确认将「{resign?.name}」设为离职？人员档案和历史业务记录会保留，账号将同时停用。如有负责的客户，请先由本人申请转交并完成审批。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">

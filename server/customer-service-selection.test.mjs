@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { bindFirstCustomerOrders } from "./customer-service.mjs";
 import { selectCustomerServiceOwners as select } from "./customer-service-selection.mjs";
 
 const personnel = [
@@ -98,4 +99,13 @@ test("first_order uses the earliest non-cancelled owner, not the most frequent o
     { customerId: "customer", ownerId: "a", ownerName: "甲", orderId: "order-2", orderCount: 1, tied: false },
   ]);
   assert.deepEqual(select(state([{ ...order(1, "unknown") }, ...orders.slice(1)]), "first_order"), []);
+});
+
+test("backdating cannot turn a subsequent sale into a first order for an unresolved archive", async () => {
+  const client = { query: () => assert.fail("must not attempt an assignment") };
+  for (const previous of [order(1, "unknown"), order(1, "a")]) {
+    await bindFirstCustomerOrders(client, "main", state([previous]), [
+      order(2, "b", { date: "2026-11-01" }),
+    ]);
+  }
 });

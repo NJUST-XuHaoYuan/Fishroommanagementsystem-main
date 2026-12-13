@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
+import { resolveNewCustomerOrderOwner } from "./new-customer-approval.mjs";
 import { selectCustomerServiceOwners } from "./customer-service-selection.mjs";
 
 // Keep customer ownership outside client-editable customer, order and membership records.
@@ -79,9 +80,16 @@ export async function bindFirstCustomerOrders(client, stateId, state, orders) {
   // Historical ambiguity (e.g. two employees with the same legacy name) is
   // not a free customer. Only a newly linked first qualifying order may bind.
   const ids = new Set(newLinks.map(order => order.customerId));
-  const prior = list(state.orders).filter(order => ids.has(order?.customerId));
-  const selected = selectCustomerServiceOwners({ ...state, orders: [...prior, ...newLinks] }, "first_order")
-    .filter(row => newLinks.some(order => order.id === row.orderId));
+  // A backdated new order must not preempt an existing or unresolved link.
+  // Only known inactive former owners and cancellations can be skipped.
+  for (const order of list(state.orders)) {
+    if (!ids.has(order?.customerId) || order.status === "cancelled") continue;
+    const owner = resolveNewCustomerOrderOwner(state.personnel, order);
+    if (!owner || isPersonnelAccountEnabled(owner)) ids.delete(order.customerId);
+  }
+  const eligible = newLinks.filter(order => ids.has(order.customerId));
+  if (!eligible.length) return;
+  const selected = selectCustomerServiceOwners({ ...state, orders: eligible }, "first_order");
   await insertOwners(client, stateId, selected, "first_order");
 }
 
