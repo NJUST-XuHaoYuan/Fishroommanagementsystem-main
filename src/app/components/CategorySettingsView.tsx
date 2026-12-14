@@ -58,7 +58,7 @@ export function CategorySettingsView() {
 
   const usageCount = (draft: CategoryDraft) => {
     if (!draft.originalName) return 0;
-    return state.species.filter((species) => species.category === draft.originalName).length;
+    return state.species.filter((species) => String(species.category ?? "").trim() === draft.originalName).length;
   };
 
   const updateDraft = (id: string, patch: Partial<CategoryDraft>) => {
@@ -129,7 +129,7 @@ export function CategorySettingsView() {
         speciesCategoryMajorMap: nextMajorMap,
         species: latest.species.map((species) => ({
           ...species,
-          category: renamed.get(species.category) ?? species.category,
+          category: renamed.get(String(species.category ?? "").trim()) ?? species.category,
         })),
       };
     });

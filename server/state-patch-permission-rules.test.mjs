@@ -118,6 +118,18 @@ test("scalar and value-list changes receive the expected actions", () => {
   assert.deepEqual(statePatchActionsForKey("systemSettings", { a: 1, b: 2 }, { b: 2, a: 1 }), []);
 });
 
+test("legacy categories may lack a stored list or major map, but submitted values still require valid shapes", () => {
+  for (const missing of [null, undefined]) {
+    assert.deepEqual(statePatchActionsForKey("speciesCategoryMajorMap", missing, { 魨科: "marineFish" }), ["update"]);
+    assert.deepEqual(statePatchActionsForKey("speciesCategories", missing, ["魨科"]), ["create"]);
+    assert.throws(() => statePatchActionsForKey("speciesCategoryMajorMap", {}, missing), /必须是普通对象/);
+    assert.throws(() => statePatchActionsForKey("speciesCategories", [], missing), /必须是字符串数组/);
+    assert.throws(() => statePatchActionsForKey("systemSettings", missing, {}), /必须是普通对象/);
+  }
+  assert.throws(() => statePatchActionsForKey("speciesCategoryMajorMap", [], {}), /必须是普通对象/);
+  assert.throws(() => statePatchActionsForKey("speciesCategories", null, ["魨科", " 魨科 "]), /不能包含重复值/);
+});
+
 test("requires ID collections to be arrays of objects with unique non-empty IDs", () => {
   assert.doesNotThrow(() => validateStatePatchValueShape("species", [{ id: "1" }, { id: 2 }]));
   assert.throws(() => validateStatePatchValueShape("species", {}), /必须是对象数组/);

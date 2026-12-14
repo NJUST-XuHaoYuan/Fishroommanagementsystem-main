@@ -216,6 +216,10 @@ function valueListActions(current, next) {
 }
 
 export function statePatchActionsForKey(key, currentValue, nextValue) {
+  // Older stores derive categories from species and may not have persisted
+  // these fields yet. Only default the stored side of the comparison.
+  if (key === "speciesCategories") currentValue ??= [];
+  if (key === "speciesCategoryMajorMap") currentValue ??= {};
   validateStatePatchValueShape(key, currentValue);
   validateStatePatchValueShape(key, nextValue);
   if (ID_COLLECTION_STATE_KEYS.has(key)) return idCollectionActions(currentValue, nextValue);
