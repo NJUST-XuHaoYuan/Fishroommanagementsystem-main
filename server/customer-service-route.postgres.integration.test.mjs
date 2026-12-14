@@ -59,7 +59,7 @@ function fixtureState() {
   return fixture;
 }
 
-async function startFixture(t) {
+async function startFixture(t, fixture = fixtureState()) {
   const tag = `fishroom-owner-qa-${randomUUID().slice(0, 12)}`, password = randomUUID();
   const uploadDir = await mkdtemp(join(tmpdir(), "fishroom-owner-qa-"));
   let created = false, pool, child;
@@ -88,7 +88,6 @@ async function startFixture(t) {
     try { await pool.query("SELECT 1"); break; }
     catch (err) { if (n >= 60) throw err; await sleep(100); }
   }
-  const fixture = fixtureState();
   await pool.query("CREATE TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, revision bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now())");
   await pool.query("INSERT INTO app_state(id,data) VALUES ('main',$1::jsonb)", [JSON.stringify(fixture)]);
   const socket = createServer();
@@ -143,10 +142,11 @@ async function startFixture(t) {
     owners: async () => (await pool.query("SELECT * FROM customer_service_owners WHERE state_id='main' ORDER BY customer_id")).rows,
     requests: async id => (await pool.query("SELECT * FROM customer_service_requests WHERE state_id='main' AND customer_id=$1 ORDER BY created_at", [id])).rows,
     list: actor => request(path, actor),
-    create: (actor, customerId, stockItemId, date) => request("/api/orders/create", actor, {
+    request,
+    create: (actor, customerId, stockItemId, date, extra = {}) => request("/api/orders/create", actor, {
       siteId: "nanjing", date, plannedShipDate: date, contactPersonnelId: actor, customerId,
       source: customerId ? "私域线上" : "平台下单", platformOrderNo: customerId ? "" : "PLATFORM-123",
-      orderFormSchemaVersion: 4, shippingFeeMode: "collect", items: [{ stockItemId, price: 150 }],
+      orderFormSchemaVersion: 4, shippingFeeMode: "collect", items: [{ stockItemId, price: 150 }], ...extra,
     }),
     link: (orderId, customerId) => request("/api/orders/new-customer/customer", "admin", {
       orderId, customerId, expectedCustomerId: "", expectedApprovalVersion: 0,
@@ -181,6 +181,17 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     const candidates = alice.candidates.map(entry => entry.id);
     assert.ok(candidates.includes("bob") && candidates.includes("admin"));
     for (const id of ["viewer", "finance", "resigned", "disabled"]) assert.ok(!candidates.includes(id));
+  });
+  await t.test("single-customer lookup returns only the selected binding and caller ownership", async () => {
+    const lookup = (customerId, actor = "alice") => s.request(`${path}?customerId=${customerId}`, actor);
+    for (const actor of ["alice", "bob", "admin"]) {
+      assert.deepEqual(ok(await lookup("majority", actor)), {
+        ok: true, bindings: [{ customerId: "majority", ownerId: "alice", ownerName: "甲", isMine: actor === "alice" }],
+      });
+    }
+    assert.deepEqual(ok(await lookup("none")), { ok: true, bindings: [] });
+    status(await lookup("missing"), 409);
+    status(await lookup("majority", null), 401);
   });
   await t.test("guest, non-owner and administrator cannot impersonate a customer owner", async () => {
     status(await s.list(null), 401);
@@ -266,14 +277,38 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     assert.equal((await binding("reject")).ownerId, "alice");
     status(await s.apply("bob", "reject", "admin"), 403);
   });
-  await t.test("first new order binds once, subsequent orders by another salesperson do not displace the owner", async () => {
-    const first = ok(await s.create("alice", "none", "follower", "2026-11-10")).order;
+  await t.test("first order binds the authenticated seller directly and neither another salesperson nor admin can create by proxy", async () => {
+    const attemptedDelegation = {
+      contactPersonnelId: "admin", contactPerson: "管理员", expectedServiceOwnerId: "",
+      ownerAssignment: { status: "accepted", toPersonnelId: "admin" },
+    };
+    const unbound = await s.appState();
+    status(await s.create("alice", "none", "follower", "2026-11-10", attemptedDelegation), 409);
+    assert.ok(!(await s.owners()).some(row => row.customer_id === "none"));
+    assert.deepEqual(await s.appState(), unbound);
+    const first = ok(await s.create("alice", "none", "follower", "2026-11-10", { expectedServiceOwnerId: "" })).order;
+    assert.equal(first.contactPersonnelId, "alice");
+    assert.equal(first.contactPerson, "甲");
+    assert.notEqual(first.ownerAssignment?.status, "pending");
     const initial = (await s.owners()).find(row => row.customer_id === "none");
     assert.equal(initial.owner_id, "alice");
     assert.equal(initial.order_id, first.id);
     assert.equal(initial.source, "first_order");
-    const second = ok(await s.create("bob", "none", "manual-equal", "2026-11-11")).order;
-    assert.equal(second.contactPersonnelId, "bob");
+    const before = await s.appState();
+    status(await s.create("alice", "none", "manual-equal", "2026-11-11", {
+      ...attemptedDelegation, expectedServiceOwnerId: "alice",
+    }), 409);
+    for (const actor of ["bob", "admin"]) {
+      status(await s.create(actor, "none", "manual-equal", "2026-11-11", {
+        contactPersonnelId: "alice", contactPerson: "甲", expectedServiceOwnerId: "alice",
+      }), 403);
+    }
+    assert.deepEqual(await s.appState(), before);
+    const second = ok(await s.create("alice", "none", "manual-equal", "2026-11-11")).order;
+    assert.equal(second.contactPersonnelId, "alice");
+    assert.equal(second.contactPerson, "甲");
+    assert.notEqual(second.ownerAssignment?.status, "pending");
+    assert.equal((await s.appState()).orders.find(row => row.id === second.id).contactPersonnelId, "alice");
     assert.deepEqual((await s.owners()).find(row => row.customer_id === "none"), initial);
     assert.equal((await binding("none")).ownerId, "alice");
   });
@@ -293,5 +328,293 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     assert.equal((await binding("cancel-only")).ownerId, "alice");
     assert.equal((await binding("none")).ownerId, "alice");
     assert.equal((await binding("majority")).ownerId, "bob");
+  });
+});
+
+test("new customer archives bind their creator before the first order, authenticated HTTP and isolated PostgreSQL", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const state = fixtureState();
+  state.personnel.find(row => row.id === "alice").permissions.customers = { create: true, delete: true };
+  state.personnel.find(row => row.id === "bob").permissions.customers = { delete: true };
+  state.personnel.find(row => row.id === "viewer").permissions.customers = { create: true };
+  const s = await startFixture(t, state);
+  const addCustomer = async (actor, id, extra = {}) => {
+    const { customers } = await s.appState();
+    const customer = { id, name: "同名客户", wechat: `wx-${id}`, ...extra };
+    ok(await s.patch(actor, { customers: [...customers, customer] }, { customers }));
+  };
+  const removeCustomers = async (actor, ...ids) => {
+    const { customers } = await s.appState();
+    return s.patch(actor, { customers: customers.filter(row => !ids.includes(row.id)) }, { customers });
+  };
+  const binding = async (id, actor) => ok(await s.list(actor)).bindings.find(row => row.customerId === id);
+  const assertCreated = async (id, actor) => {
+    const saved = await binding(id, actor);
+    assert.equal(saved?.ownerId, actor);
+    assert.equal(saved.source, "created");
+    assert.equal(saved.isMine, true);
+    assert.equal(saved.canApply, true);
+    const row = (await s.owners()).find(item => item.customer_id === id);
+    assert.equal(row.owner_id, actor);
+    assert.equal(row.order_count, 0);
+    assert.equal(row.order_id, null);
+  };
+
+  await t.test("ordinary customer patches use the authenticated creator, ignoring forged fields and identical names", async () => {
+    const before = await s.owners();
+    await addCustomer("alice", "new-a", { createdBy: "bob", ownerId: "bob", serviceOwnerId: "admin" });
+    await addCustomer("viewer", "new-b", { createdBy: "admin", ownerId: "alice", serviceOwnerId: "alice" });
+    await assertCreated("new-a", "alice");
+    await assertCreated("new-b", "viewer");
+    assert.deepEqual((await s.owners()).filter(row => !row.customer_id.startsWith("new-")), before);
+    assert.deepEqual((await s.appState()).orders, state.orders);
+    assert.equal((await binding("new-a", "bob")).canApply, false);
+    status(await s.apply("bob", "new-a", "admin"), 403);
+    await s.restart();
+    await assertCreated("new-a", "alice");
+    await assertCreated("new-b", "viewer");
+    const beforeOrders = await s.appState();
+    for (const actor of ["bob", "admin"]) {
+      status(await s.create(actor, "new-a", "follower", "2026-11-11"), 403);
+    }
+    assert.deepEqual(await s.appState(), beforeOrders);
+    const first = ok(await s.create("alice", "new-a", "follower", "2026-11-11", { expectedServiceOwnerId: "alice" })).order;
+    assert.equal(first.contactPersonnelId, "alice");
+    assert.notEqual(first.ownerAssignment?.status, "pending");
+    assert.equal((await binding("new-a", "alice")).source, "created");
+    await assertCreated("new-b", "viewer");
+  });
+
+  await t.test("customer creation requires customers.create on both endpoints and the dedicated route binds the actual caller", async () => {
+    const customer = { id: "new-direct", name: "同名客户", wechat: "wx-direct", createdBy: "bob", ownerId: "bob" };
+    const before = await s.appState();
+    const owners = await s.owners();
+    status(await s.request("/api/customers/create", "bob", { customer }), 403);
+    status(await s.patch("bob", { customers: [...before.customers, customer] }, { customers: before.customers }), 403);
+    assert.deepEqual(await s.appState(), before);
+    assert.deepEqual(await s.owners(), owners);
+    const response = ok(await s.request("/api/customers/create", "alice", { customer }));
+    assert.equal(response.customer.id, customer.id);
+    await assertCreated(customer.id, "alice");
+    assert.deepEqual((await s.appState()).orders, before.orders);
+  });
+
+  await t.test("a creator without order permission can hand the customer over before the first sale without gaining order privileges", async () => {
+    await addCustomer("viewer", "new-viewer");
+    await assertCreated("new-viewer", "viewer");
+    const denied = await s.create("viewer", "new-viewer", "manual-equal", "2026-11-12");
+    status(denied, 400);
+    assert.match(denied.body.error, /没有订单模块的操作权限/);
+    const { request } = ok(await s.apply("viewer", "new-viewer", "bob"));
+    assert.equal(request.fromId, "viewer");
+    assert.equal(request.status, "pending");
+    status(await s.create("bob", "new-viewer", "manual-equal", "2026-11-12"), 403);
+    ok(await s.review("admin", request.id));
+    assert.equal((await s.appState()).orders.some(row => row.customerId === "new-viewer"), false);
+    const recipient = await binding("new-viewer", "bob");
+    assert.equal(recipient.source, "transfer");
+    assert.equal(recipient.ownerId, "bob");
+    const first = ok(await s.create("bob", "new-viewer", "manual-equal", "2026-11-12", { expectedServiceOwnerId: "bob" })).order;
+    assert.equal(first.contactPersonnelId, "bob");
+    assert.notEqual(first.ownerAssignment?.status, "pending");
+    assert.equal((await binding("new-viewer", "bob")).source, "transfer");
+  });
+
+  await t.test("only the creator or admin may delete an unused archive, and transfer history protects the complete transaction", async () => {
+    await addCustomer("alice", "mistake");
+    await addCustomer("alice", "handover");
+    const before = await s.appState();
+    const owners = await s.owners();
+    status(await removeCustomers("bob", "mistake"), 409);
+    const { request } = ok(await s.apply("alice", "handover", "bob"));
+    const pending = await s.requests("handover");
+    assert.deepEqual(pending.map(row => [row.id, row.status]), [[request.id, "pending"]]);
+    status(await removeCustomers("alice", "handover"), 409);
+    // A failed multi-delete must also roll back the otherwise removable owner's deletion.
+    status(await removeCustomers("alice", "mistake", "handover"), 409);
+    assert.deepEqual(await s.appState(), before);
+    assert.deepEqual(await s.owners(), owners);
+    assert.deepEqual(await s.requests("handover"), pending);
+    ok(await removeCustomers("alice", "mistake"));
+    assert.equal((await s.appState()).customers.some(row => row.id === "mistake"), false);
+    assert.equal((await s.owners()).some(row => row.customer_id === "mistake"), false);
+    ok(await s.review("admin", request.id));
+    const approved = await s.requests("handover");
+    assert.deepEqual(approved.map(row => [row.id, row.status]), [[request.id, "approved"]]);
+    for (const actor of ["alice", "bob", "admin"]) {
+      status(await removeCustomers(actor, "handover"), 409);
+    }
+    assert.deepEqual(await s.requests("handover"), approved);
+    assert.equal((await binding("handover", "bob")).ownerId, "bob");
+    assert.equal((await s.appState()).orders.some(row => row.customerId === "handover"), false);
+  });
+});
+
+function linkedOrderFixture() {
+  const state = fixtureState();
+  for (const person of state.personnel.filter(row => ["alice", "bob"].includes(row.id))) {
+    person.permissions.orders.update = true;
+  }
+  state.stock = ["during", "after", "late", "editing", "unlinked", "race-alice", "race-bob"].map(id => ({ ...state.stock[0], id, code: id }));
+  const active = {
+    ...state.orders.find(row => row.customerId === "reject"),
+    source: "私域线上", status: "pending", id: "legacy", orderNo: "SO-2026-201",
+    ownerAssignment: {
+      requestId: "legacy-assignment", status: "pending", version: 1,
+      requestedBy: "alice", requestedByPersonnelId: "alice", requestedByName: "甲",
+      fromPersonnelId: "alice", fromName: "甲", toPersonnelId: "admin", toUsername: "admin", toName: "管理员",
+      requestedAt: "2026-11-06T09:00:00+08:00",
+    },
+  };
+  state.orders.push(active, { ...active, id: "legacy-reject", orderNo: "SO-2026-204",
+    ownerAssignment: { ...active.ownerAssignment, requestId: "legacy-reject-assignment" } });
+  for (const [index, phase] of ["shipped", "cancelled"].entries()) {
+    const { ownerAssignment: _omitted, ...base } = active;
+    state.orders.push({ ...base, status: phase, id: `legacy-${phase}`, orderNo: `SO-2026-${202 + index}` });
+  }
+  return state;
+}
+
+test("customer-linked orders use the current service owner, authenticated HTTP and isolated PostgreSQL", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const s = await startFixture(t, linkedOrderFixture());
+  const read = async id => (await s.appState()).orders.find(row => row.id === id);
+  const edit = (actor, order, changes) => s.request("/api/orders/update", actor, {
+    ...order, orderId: order.id, expectedContactPersonnelId: order.contactPersonnelId,
+    expectedOwnerAssignmentRequestId: order.ownerAssignment?.requestId ?? "", ...changes,
+  });
+  const decide = (actor, orderId, requestId, decision) => s.request("/api/orders/owner-assignment/decision", actor, {
+    orderId, requestId, decision,
+  });
+  const assertOwner = (order, expected) => {
+    assert.equal(order.contactPersonnelId, expected);
+    assert.equal(order.contactPerson, expected === "alice" ? "甲" : "乙");
+    assert.notEqual(order.ownerAssignment?.status, "pending");
+  };
+
+  await t.test("prior confirmation tasks on linked orders cannot be accepted, but may be rejected or withdrawn", async () => {
+    for (const [orderId, requestId, actor, action] of [
+      ["legacy", "legacy-assignment", "alice", "cancel"],
+      ["legacy-reject", "legacy-reject-assignment", "admin", "reject"],
+    ]) {
+      const before = await read(orderId);
+      const detail = ok(await s.request(`/api/orders/owner-assignment?orderId=${orderId}`, "admin"));
+      assert.equal(detail.canAccept, false);
+      assert.equal(detail.canReject, true);
+      status(await decide("admin", orderId, requestId, "accept"), 409);
+      assert.deepEqual(await read(orderId), before);
+      const result = ok(await decide(actor, orderId, requestId, action));
+      assert.equal(result.ownerAssignment.status, action === "reject" ? "rejected" : "cancelled");
+      assertOwner(await read(orderId), "alice");
+    }
+  });
+
+  await t.test("pending and rejected transfers keep the original seller as the only permitted creator", async () => {
+    const { request } = ok(await s.apply("alice", "reject", "bob"));
+    status(await s.create("bob", "reject", "during", "2026-11-11"), 403);
+    status(await s.create("admin", "reject", "during", "2026-11-11", { contactPersonnelId: "alice" }), 403);
+    const created = ok(await s.create("alice", "reject", "during", "2026-11-11", { expectedServiceOwnerId: "alice" })).order;
+    assertOwner(created, "alice");
+    const before = await s.appState();
+    ok(await s.review("admin", request.id, "reject", "尚未交接"));
+    assert.deepEqual((await s.appState()).orders, before.orders);
+    status(await s.create("bob", "reject", "after", "2026-11-12"), 403);
+    assertOwner(await read(created.id), "alice");
+  });
+
+  await t.test("transfer changes who can create, not ownership of existing orders, including open and shipped orders", async () => {
+    const { request } = ok(await s.apply("alice", "reject", "bob"));
+    const before = await s.appState();
+    ok(await s.review("admin", request.id));
+    const after = await s.appState();
+    assert.equal((await s.owners()).find(row => row.customer_id === "reject").owner_id, "bob");
+    assert.deepEqual(after.orders, before.orders);
+    assert.deepEqual(after.stock, before.stock);
+    const earlier = after.orders.find(row => row.items.some(item => item.stockItemId === "during"));
+    assertOwner(earlier, "alice");
+    status(await edit("bob", earlier, { notes: "新客服不能编辑转交前的订单" }), 403);
+    const edited = ok(await edit("alice", earlier, { notes: "原负责人继续跟进" })).order;
+    assertOwner(edited, "alice");
+    assert.equal((await read(earlier.id)).notes, "原负责人继续跟进");
+    const current = await read(earlier.id);
+    for (const actor of ["alice", "admin"]) {
+      status(await edit(actor, current, { contactPersonnelId: "bob", contactPerson: "乙" }), 409);
+      status(await s.patch(actor, { orders: [{ ...current, contactPersonnelId: "bob", contactPerson: "乙" }] }, { orders: [current] }), 409);
+    }
+    assert.deepEqual(await read(earlier.id), current);
+    const unchanged = await s.appState();
+    for (const actor of ["alice", "admin"]) {
+      status(await s.create(actor, "reject", "after", "2026-11-12", { contactPersonnelId: "bob" }), 403);
+    }
+    for (const actor of ["alice", "bob"]) {
+      status(await s.create(actor, "reject", "after", "2026-11-12", { expectedServiceOwnerId: "alice" }), 409);
+    }
+    assert.deepEqual(await s.appState(), unchanged);
+    const created = ok(await s.create("bob", "reject", "after", "2026-11-12", { expectedServiceOwnerId: "bob" })).order;
+    assertOwner(created, "bob");
+    await s.restart();
+    assertOwner(await read(created.id), "bob");
+    assertOwner(await read(earlier.id), "alice");
+    for (const prior of before.orders.filter(row => row.id !== earlier.id)) assert.deepEqual(await read(prior.id), prior);
+  });
+
+  await t.test("an administrator may link a platform order only when its original owner matches the target customer", async () => {
+    const unlinked = ok(await s.create("alice", "", "late", "2026-11-12")).order;
+    assertOwner(unlinked, "alice");
+    const before = await s.appState();
+    status(await s.link(unlinked.id, "tie"), 409);
+    assert.deepEqual(await s.appState(), before);
+    const linked = ok(await s.link(unlinked.id, "majority")).order;
+    assert.equal(linked.customerId, "majority");
+    assertOwner(linked, "alice");
+    assertOwner(await read(linked.id), "alice");
+  });
+
+  await t.test("changing customers cannot cross service owners via ordinary edits or a generic state patch", async () => {
+    // A bound platform order passes the generic patch's pre-existing platform
+    // number validation, so this exercises the customer ownership check itself.
+    const original = ok(await s.create("alice", "majority", "editing", "2026-11-13", {
+      source: "平台下单", platformOrderNo: "QA-EDIT-BOUND",
+    })).order;
+    const current = await read(original.id);
+    const before = await s.appState();
+    for (const actor of ["alice", "admin"]) {
+      status(await edit(actor, current, { customerId: "tie" }), 409);
+      status(await s.patch(actor, { orders: [{ ...current, customerId: "tie" }] }, { orders: [current] }), 409);
+    }
+    assert.deepEqual(await s.appState(), before);
+    const edited = ok(await edit("alice", current, { customerId: "concurrent", notes: "同一客服更正档案" })).order;
+    assert.equal(edited.customerId, "concurrent");
+    assertOwner(await read(original.id), "alice");
+  });
+
+  await t.test("parallel first orders by different sellers create just one order and one binding", async () => {
+    const sellers = ["alice", "bob"];
+    const attempts = await Promise.all(sellers.map(actor => s.create(actor, "none", `race-${actor}`, "2026-11-14")));
+    assert.deepEqual(attempts.map(item => item.status).sort(), [200, 403]);
+    const winner = attempts.findIndex(item => item.status === 200);
+    const created = ok(attempts[winner]).order;
+    assertOwner(created, sellers[winner]);
+    const after = await s.appState();
+    const placed = after.orders.filter(row => row.customerId === "none" && row.status === "pending");
+    assert.deepEqual(placed.map(row => row.id), [created.id]);
+    assertOwner(placed[0], sellers[winner]);
+    const owners = (await s.owners()).filter(row => row.customer_id === "none");
+    assert.deepEqual(owners.map(row => [row.owner_id, row.order_id]), [[sellers[winner], created.id]]);
+    for (const row of after.stock.filter(item => item.id.startsWith("race-"))) {
+      assert.equal(row.sold, row.id === `race-${sellers[winner]}`);
+    }
+  });
+
+  await t.test("a platform order without a linked customer retains the original confirmation flow", async () => {
+    const order = ok(await s.create("alice", "", "unlinked", "2026-11-13", {
+      platformOrderNo: "QA-NO-CUSTOMER", contactPersonnelId: "bob", contactPerson: "乙",
+    })).order;
+    assert.equal(order.contactPersonnelId, "alice");
+    assert.equal(order.ownerAssignment.status, "pending");
+    const accepted = ok(await decide("bob", order.id, order.ownerAssignment.requestId, "accept")).order;
+    assertOwner(accepted, "bob");
   });
 });

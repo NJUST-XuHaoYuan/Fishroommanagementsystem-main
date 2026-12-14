@@ -26,6 +26,7 @@ import { mergeNewCustomerApproval, OrderAcquisitionBadge, OrderAcquisitionTag } 
 import { mergeNewCustomerLink } from "../utils/newCustomerLink";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import { OrderOwnerAssignmentBadge, OrderOwnerAssignmentPanel, useOrderOwnerCandidates } from "./OrderOwnerAssignment";
+import { customerServiceBlock, FixedOrderOwner, useOrderCustomerService } from "./OrderCustomerService";
 import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
 import { StockOrderReleaseDetails, StockOrderReleaseLoadState, stockOrderReleaseTimelineEvents, useStockOrderReleaseHistory } from "./StockOrderReleaseHistory";
 import { mergeOwnerAssignmentForSession, ownerSelectionHint, retainNewerOwnerAssignments } from "../utils/orderOwnerAssignment";
@@ -1620,6 +1621,7 @@ function CreateCustomerDialog({
       <DialogContent aria-describedby={undefined} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>新增客户</DialogTitle>
+          <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。即使未完成建单，归属也会保留。</p>
         </DialogHeader>
 
         <div className="grid gap-4 py-2">
@@ -4466,7 +4468,15 @@ function OrderDetailDialog({
   }, [businessContextKey]);
   const personnel = state.personnel ?? [];
   const defaultContactPersonnel = getDefaultContactPersonnel(personnel, state.user?.username);
-  const ownerCandidates = useOrderOwnerCandidates(order?.siteId, state.user, !isMobile && open && editMode, personnel, order?.contactPersonnelId || resolveOrderContactPersonnel(personnel, order || {})?.id);
+  const editingCustomerId = editForm && isPlatformOrderSource(editForm.source)
+    ? order?.customerId || editForm.customerId : editForm?.customerId || "";
+  const ownerLocked = Boolean(order?.customerId || editingCustomerId);
+  const changingCustomer = Boolean(editMode && editingCustomerId && editingCustomerId !== order?.customerId);
+  const originalOwner = resolveOrderContactPersonnel(personnel, order || {});
+  const originalOwnerId = order?.contactPersonnelId || originalOwner?.id;
+  const editService = useOrderCustomerService(!isMobile && open && changingCustomer ? editingCustomerId : "", businessContextKey);
+  const editOwnerBlock = customerServiceBlock(editService, "link", originalOwnerId);
+  const ownerCandidates = useOrderOwnerCandidates(order?.siteId, state.user, !isMobile && open && editMode && !ownerLocked, personnel, originalOwnerId);
   const editContactOptions = ownerCandidates.options;
   const availablePaymentMethods = configuredPaymentMethods(state.systemSettings);
   const editPaymentOptions = useMemo(() => {
@@ -4579,15 +4589,16 @@ function OrderDetailDialog({
     }
     if (order.orderFormSchemaVersion !== 4 && (!editForm.paymentMethodId || !editPaymentMethod)) return toast.error("请选择付款方式");
     if (order.orderFormSchemaVersion !== 4 && !editPaymentAccount) return toast.error("该付款方式未配置收款账户，请联系管理员处理");
-    const selectedContactPersonnel = editContactOptions.find((person) => person.id === editForm.contactPersonnelId);
-    if (editForm.ownerSelectionChanged && !selectedContactPersonnel) return toast.error("请选择订单负责人");
+    if (editOwnerBlock) return toast.error(editOwnerBlock);
+    const selectedContactPersonnel = ownerLocked ? undefined : editContactOptions.find((person) => person.id === editForm.contactPersonnelId);
+    if (!ownerLocked && editForm.ownerSelectionChanged && !selectedContactPersonnel) return toast.error("请选择订单负责人");
     if (displayAmountDue < 0) return toast.error("折扣过大，订单应收不能为负数");
     if (displayGoodsNetTotal <= displayMinimumReturnTotal)
       return toast.error(`商品折后金额必须高于最低回厂价合计 ¥${displayMinimumReturnTotal.toFixed(2)}`);
     if (!isPickupOrderSource(editForm.source) && !editForm.plannedShipDate) return toast.error("请选择预计发货日期");
     if (editForm.plannedShipDate && editForm.plannedShipDate < editForm.date)
       return toast.error("预计发货日期不能早于下单日期");
-    const ownerChanged = editForm.ownerSelectionChanged && selectedContactPersonnel?.id !== editForm.expectedContactPersonnelId;
+    const ownerChanged = !ownerLocked && editForm.ownerSelectionChanged && selectedContactPersonnel?.id !== editForm.expectedContactPersonnelId;
     const ownerHint = ownerChanged ? `负责人转交给${selectedContactPersonnel!.name}需要对方确认，确认前仍由${order.contactPerson || "当前负责人"}负责。` : "";
     if (!confirmWrite("修改", `将保存订单「${order.orderNo}」的修改。${ownerHint}`)) return;
     const session = captureNewCustomerSession();
@@ -4600,6 +4611,7 @@ function OrderDetailDialog({
         orderFormSchemaVersion: order.orderFormSchemaVersion === 4 ? 4 : 3,
         orderId: order.id,
         customerId: isPlatformOrderSource(editForm.source) ? (order.customerId || editForm.customerId) : editForm.customerId,
+        ...(changingCustomer ? { expectedServiceOwnerId: editService.owner?.ownerId ?? "" } : {}),
         date: editForm.date,
         source: editForm.source.trim(),
         expectedSource: editForm.expectedSource,
@@ -4633,8 +4645,9 @@ function OrderDetailDialog({
       });
       if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return;
       applyOrderApiResult(setState, result, { session: session!, shouldApply: () => businessContextRef.current === requestContext });
-      pendingOwner = result.order?.ownerAssignment?.status === "pending" ? result.order.ownerAssignment.toName : "";
+      pendingOwner = !ownerLocked && result.order?.ownerAssignment?.status === "pending" ? result.order.ownerAssignment.toName : "";
     } catch (error) {
+      if (changingCustomer && error instanceof OrderApiError && [403, 409].includes(error.status)) editService.retry();
       if (isNewCustomerSessionCurrent(session)) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
       return;
     } finally {
@@ -5369,6 +5382,12 @@ function OrderDetailDialog({
                 )}
                 <div className="grid gap-1.5">
                   <Label className="text-xs">订单负责人<span className="text-red-500 ml-0.5">*</span></Label>
+                  {ownerLocked ? (
+                    <FixedOrderOwner service={editService} block={editOwnerBlock} name={order.contactPerson || originalOwner?.name || "未登记"}
+                      hint={changingCustomer && editService.owner
+                        ? originalOwnerId ? "客户的客服与原订单负责人一致。" : "保存时将核对客服与原订单负责人是否一致。"
+                        : "已建订单保留原负责人，客服转交只影响新订单。"} />
+                  ) : <>
                   <Select
                     value={editForm.contactPersonnelId}
                     disabled={editSaving || order.ownerAssignment?.status === "pending"}
@@ -5396,6 +5415,7 @@ function OrderDetailDialog({
                   <p className="break-words text-xs leading-5 text-muted-foreground">{ownerSelectionHint({ creating: false, currentOwnerName: order.contactPerson || "当前负责人", selectedName: editForm.contactPerson, changed: editForm.ownerSelectionChanged && editForm.contactPersonnelId !== editForm.expectedContactPersonnelId, pendingName: order.ownerAssignment?.status === "pending" ? order.ownerAssignment.toName : undefined })}</p>
                   {ownerCandidates.loading && <p role="status" className="text-xs">正在加载可接单人员…</p>}
                   {ownerCandidates.error && <div role="alert" className="text-xs text-destructive">{ownerCandidates.error}<Button type="button" variant="ghost" className="!min-h-[44px]" onClick={ownerCandidates.retry}>重试</Button></div>}
+                  </>}
                 </div>
                 {order.orderFormSchemaVersion !== 4 && <>
                 <div className="grid gap-1.5">
@@ -5608,6 +5628,7 @@ function OrderDetailDialog({
             {order.ownerAssignment && <OrderOwnerAssignmentPanel
               orderId={order.id}
               requestId={order.ownerAssignment.requestId}
+              customerLinked={Boolean(order.customerId)}
               viewer={state.user}
               onOrderUpdated={(updated, session) => setState(current => mergeOwnerAssignmentForSession(current, updated, session))}
             />}
@@ -5779,7 +5800,7 @@ function OrderDetailDialog({
               <>
                 <Button variant="ghost" onClick={cancelEdit} disabled={editSaving}>取消编辑</Button>
                 <div className="flex-1" />
-                <Button onClick={saveEdit} disabled={editSaving}>{editSaving ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4 mr-1" />}{editSaving ? "正在保存…" : "保存修改"}</Button>
+                <Button onClick={saveEdit} disabled={editSaving || Boolean(editOwnerBlock)}>{editSaving ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4 mr-1" />}{editSaving ? "正在保存…" : "保存修改"}</Button>
               </>
             ) : (
 	              <>
@@ -6551,11 +6572,12 @@ function NewOrderDialog({
   const currentUsername = state.user?.username ?? "";
   const personnel = state.personnel ?? [];
   const defaultContactPersonnelId = state.user?.account?.personnelId || getDefaultContactPersonnel(personnel, currentUsername)?.id || "";
-  const ownerCandidates = useOrderOwnerCandidates(activeSiteId, state.user, open, personnel, defaultContactPersonnelId);
-
   const [customerId, setCustomerId] = useState("");
   const [date, setDate] = useState(today);
   const [source, setSource] = useState("");
+  const platformOrder = isPlatformOrderSource(source);
+  const service = useOrderCustomerService(open && !platformOrder ? customerId : "", activeSiteId);
+  const ownerCandidates = useOrderOwnerCandidates(activeSiteId, state.user, open && (platformOrder || !state.user?.account?.personnelId), personnel, defaultContactPersonnelId);
   const [platformOrderNo, setPlatformOrderNo] = useState("");
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [stepError, setStepError] = useState("");
@@ -6602,7 +6624,6 @@ function NewOrderDialog({
     [state.customers, customerId]
   );
   const selectedCustomerAddress = String(selectedCustomer?.address ?? "").trim();
-  const platformOrder = isPlatformOrderSource(source);
   const pickupOrder = isPickupOrderSource(source);
   const isWholesaleOrder = source === "批发";
   const shippingCarriers = configuredShippingCarriers(state.systemSettings);
@@ -6678,11 +6699,25 @@ function NewOrderDialog({
   const customerShippingFee = shippingFeeMode === "prepaid" && !pickupOrder && !shippingDeferred ? shippingFee : 0;
   const amountDue = itemsTotal + customerShippingFee + packagingFee - discount;
   const contactOptions = ownerCandidates.options;
-  const selectedContactPersonnel = contactOptions.find((person) => person.id === contactPersonnelId);
+  const actorId = state.user?.account?.personnelId || ownerCandidates.currentPersonnelId;
+  const actorName = personnel.find(person => person.id === actorId)?.name || contactOptions.find(person => person.id === actorId)?.name || currentUsername;
+  const ownerLookup = customerId && !actorId && !service.loading && !service.error && (!service.owner || service.owner.isMine)
+    ? { ...service, loading: ownerCandidates.loading, error: ownerCandidates.loading ? "" : ownerCandidates.error || "无法核对登记人，请确认当前账号已关联员工。", retry: ownerCandidates.retry }
+    : service;
+  const ownerBlock = customerServiceBlock(ownerLookup, "create", actorId);
+  const selectedContactPersonnel = platformOrder ? contactOptions.find(person => person.id === contactPersonnelId)
+    : !customerId || ownerBlock || !actorId ? undefined : {
+      id: actorId, name: service.owner?.ownerName || actorName, username: currentUsername,
+    };
   const contactPerson = selectedContactPersonnel?.name ?? "";
 
   const createCustomer = async (customer: Customer) => {
     if (!customerPermission.requirePermission("create")) return false;
+    const session = captureNewCustomerSession();
+    if (!isNewCustomerSessionCurrent(session, state.user)) {
+      toast.error("登录状态已变化，请重新登录。");
+      return false;
+    }
     const nextCustomer = { ...customer, id: customer.id || uid() };
     let createdCustomer = nextCustomer;
     try {
@@ -6690,8 +6725,10 @@ function NewOrderDialog({
         customer: nextCustomer,
         operator: state.user?.username ?? "system",
       });
+      if (!isNewCustomerSessionCurrent(session)) return false;
       createdCustomer = (result.customer ?? nextCustomer) as Customer;
       setState((current) => {
+        if (!isNewCustomerSessionCurrent(session, current.user)) return current;
         const currentSources = current.customerSources ?? [];
         const nextSources = Array.isArray(result.customerSources)
           ? result.customerSources
@@ -6709,7 +6746,7 @@ function NewOrderDialog({
         };
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "新增客户失败，请重试");
+      if (isNewCustomerSessionCurrent(session)) toast.error(error instanceof Error ? error.message : "新增客户失败，请重试");
       return false;
     }
     setCustomerId(createdCustomer.id);
@@ -6739,7 +6776,8 @@ function NewOrderDialog({
     if (platformOrder && !platformOrderNo.trim()) return `请填写${platformOrderNoLabel(source)}`;
     if (!date) return "请选择下单日期";
     if (date > today) return "下单日期不能晚于今天";
-    if (!selectedContactPersonnel) return "请选择订单负责人";
+    if (ownerBlock) return ownerBlock;
+    if (!selectedContactPersonnel) return platformOrder ? "请选择订单负责人" : "无法核对登记人，请刷新重试";
     if (selectedItems.size === 0) return "请至少添加一条商品";
     if ([...selectedItems.values()].some(item => !Number.isFinite(item.price) || item.price < 0)) return "请填写有效的商品售价";
     if (!Number.isFinite(discount) || discount < 0) return "请填写有效的折扣金额";
@@ -6792,6 +6830,7 @@ function NewOrderDialog({
         shippingSettlementVersion: 1,
         siteId: activeSiteId,
         customerId,
+        ...(customerId ? { expectedServiceOwnerId: service.owner?.ownerId ?? "" } : {}),
         date,
         source: source.trim(),
         isWholesaleOrder,
@@ -6816,6 +6855,10 @@ function NewOrderDialog({
       createdOrderId = result.order?.id ?? "";
       pendingOwner = result.order?.ownerAssignment?.status === "pending" ? result.order.ownerAssignment.toName : "";
     } catch (error) {
+      if (customerId && error instanceof OrderApiError && [403, 409].includes(error.status)) {
+        service.retry();
+        goToStep(2);
+      }
       if (isNewCustomerSessionCurrent(session)) toast.error(error instanceof Error ? error.message : "创建失败，请重试");
       return;
     } finally {
@@ -6941,6 +6984,12 @@ function NewOrderDialog({
               </div>
               <div className="grid min-w-0 gap-2">
                 <Label>订单负责人<span className="text-red-500 ml-0.5">*</span></Label>
+                {!platformOrder ? (
+                  <FixedOrderOwner service={ownerLookup} block={ownerBlock}
+                    name={service.owner?.ownerName || contactPerson}
+                    hint={!customerId ? "请先选择客户。" : service.owner ? "你是该客户的客服，订单由你负责。"
+                      : "这份旧档案尚未绑定客服，创建首单后将由你负责。"} />
+                ) : <>
                 <Select
                   value={contactPersonnelId}
                   onValueChange={setContactPersonnelId}
@@ -6960,6 +7009,7 @@ function NewOrderDialog({
                 <p className="break-words text-xs leading-5 text-muted-foreground">{ownerSelectionHint({ creating: true, currentOwnerName: `${getDefaultContactPersonnel(personnel, currentUsername)?.name || currentUsername}（登记人）`, selectedName: contactPerson, changed: Boolean(selectedContactPersonnel && selectedContactPersonnel.username !== currentUsername) })}</p>
                 {ownerCandidates.loading && <p role="status" className="text-xs">正在加载可接单人员…</p>}
                 {ownerCandidates.error && <div role="alert" className="text-xs text-destructive">{ownerCandidates.error}<Button type="button" variant="ghost" className="!min-h-[44px]" onClick={ownerCandidates.retry}>重试</Button></div>}
+                </>}
               </div>
 
                       </div>
@@ -7167,8 +7217,8 @@ function NewOrderDialog({
             {step > 1 ? <div className="min-w-0 text-sm"><span className="text-muted-foreground">{selectedItems.size} 条商品 · {step === 2 ? "商品成交金额" : shippingDeferred ? "暂不含运费" : "订单应收"} </span><strong className="text-lg tabular-nums">¥{(step === 2 ? goodsNetTotal : amountDue).toFixed(2)}</strong></div> : <span className="text-xs text-muted-foreground">{isMobile ? "创建后请到电脑端收银、发货" : "创建后可登记收付款并安排发货"}</span>}
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <Button type="button" variant="outline" disabled={creating} onClick={() => step === 1 ? onOpenChange(false) : goToStep(step === 3 ? 2 : 1)}>{step === 1 ? "取消" : "上一步"}</Button>
-              {step === 2 && <Button type="button" onClick={continueToShipping}>下一步：发货方式<ChevronRight className="size-4" /></Button>}
-              {step === 3 && <Button type="button" disabled={creating} onClick={save}>{creating ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4" />}{creating ? "正在创建…" : "完成创建"}</Button>}
+              {step === 2 && <Button type="button" disabled={Boolean(ownerBlock)} onClick={continueToShipping}>下一步：发货方式<ChevronRight className="size-4" /></Button>}
+              {step === 3 && <Button type="button" disabled={creating || Boolean(ownerBlock)} onClick={save}>{creating ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4" />}{creating ? "正在创建…" : "完成创建"}</Button>}
             </div>
           </footer>
         </DialogContent>

@@ -164,6 +164,8 @@ test("membership binding and relink approval: real HTTP and isolated PostgreSQL"
     status(await s.firstReview("pending-reject", { action: "reject" }), 403);
     const created = await s.firstReview("pending-create", { action: "create" }, "admin"); ok(created);
     assert.equal((await s.memberRow("pending-create")).customer_id, created.body.customer.id);
+    const { rows } = await s.pool.query("SELECT owner_id,source,order_id,order_count FROM customer_service_owners WHERE state_id='main' AND customer_id=$1", [created.body.customer.id]);
+    assert.deepEqual(rows, [{ owner_id: "admin", source: "created", order_id: null, order_count: 0 }]);
     ok(await s.firstReview("pending-reject", { action: "reject" }, "admin"));
     assert.equal((await s.memberRow("pending-reject")).status, "rejected");
   });

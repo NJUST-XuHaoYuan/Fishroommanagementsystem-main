@@ -182,7 +182,7 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
     }
     if (action === "create") {
       if (selectedCustomer || application.existingCustomer === true || !confirmWrite("确认新建并开通会员？",
-        `已核实申请人身份，确认暂无对应档案。将使用昵称「${application.name}」新建客户档案。`,
+        `已核实申请人身份，确认暂无对应档案。将使用昵称「${application.name}」新建客户档案，你将成为该客户的专属客服。`,
       )) return;
     }
     if (action === "reject" && !confirmWrite("确认拒绝此申请？", `申请编号 ${application.reference}`)) return;

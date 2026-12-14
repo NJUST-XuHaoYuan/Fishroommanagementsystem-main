@@ -1442,10 +1442,11 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
 
       <Dialog open={!!selectedOwnerAssignment} onOpenChange={nextOpen => { if (!nextOpen) setSelectedOwnerAssignment(null); }}>
         <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader><DialogTitle className="break-words">负责人转交 · {selectedOwnerAssignment?.orderNo || "订单"}</DialogTitle><DialogDescription>核对订单后再确认接手。接收人确认前，当前负责人保持不变。</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle className="break-words">负责人转交 · {selectedOwnerAssignment?.orderNo || "订单"}</DialogTitle><DialogDescription>请核对原负责人、接收人和转交状态。</DialogDescription></DialogHeader>
           {selectedOwnerAssignment?.orderId && <>
             <Button type="button" variant="outline" className="!min-h-[44px] w-fit" onClick={() => { openOrder(selectedOwnerAssignment); setSelectedOwnerAssignment(null); }}><ExternalLink className="size-4" />查看订单</Button>
             <OrderOwnerAssignmentPanel orderId={selectedOwnerAssignment.orderId} requestId={selectedOwnerAssignment.ownerAssignmentRequestId} viewer={state.user}
+              customerLinked={Boolean(state.orders.find(order => order.id === selectedOwnerAssignment.orderId)?.customerId)}
               onOrderUpdated={(updated, session) => setState(current => mergeOwnerAssignmentForSession(current, updated, session))}
               onChanged={() => { void loadNotifications(true); }} />
           </>}

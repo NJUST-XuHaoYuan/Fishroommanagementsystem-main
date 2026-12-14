@@ -8,11 +8,29 @@ const schema = `
   CREATE TABLE IF NOT EXISTS customer_service_owners (
     state_id text NOT NULL, customer_id text NOT NULL,
     owner_id text NOT NULL, owner_name text NOT NULL,
-    source text NOT NULL CHECK (source IN ('history','first_order','transfer')),
-    order_id text NOT NULL, order_count integer NOT NULL CHECK (order_count > 0),
+    source text NOT NULL CHECK (source IN ('history','first_order','transfer','created')),
+    order_id text, order_count integer NOT NULL,
+    CONSTRAINT customer_service_order_origin CHECK (
+      (order_count = 0 AND order_id IS NULL AND source IN ('created','transfer')) OR
+      (order_count > 0 AND order_id IS NOT NULL AND source <> 'created')),
     tied boolean NOT NULL, bound_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (state_id, customer_id)
   );
+  -- Upgrade installations that only supported order-based assignments.
+  DO $migration$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='customer_service_owners'::regclass
+      AND conname='customer_service_order_origin') THEN
+      ALTER TABLE customer_service_owners
+        DROP CONSTRAINT customer_service_owners_source_check,
+        DROP CONSTRAINT customer_service_owners_order_count_check,
+        ALTER COLUMN order_id DROP NOT NULL,
+        ADD CHECK (source IN ('history','first_order','transfer','created')),
+        ADD CONSTRAINT customer_service_order_origin CHECK (
+          (order_count = 0 AND order_id IS NULL AND source IN ('created','transfer')) OR
+          (order_count > 0 AND order_id IS NOT NULL AND source <> 'created'));
+    END IF;
+  END $migration$;
   CREATE TABLE IF NOT EXISTS customer_service_requests (
     id uuid PRIMARY KEY, state_id text NOT NULL,
     customer_id text NOT NULL, customer_name text NOT NULL,
@@ -38,11 +56,11 @@ const schema = `
 const text = value => typeof value === "string" ? value.trim() : "";
 const list = rows => Array.isArray(rows) ? rows : [];
 const nameOf = person => text(person?.name) || text(person?.username);
-const fail = (statusCode, message) => { throw Object.assign(new Error(message), { statusCode }); };
+const fail = (statusCode, message, code) => { throw Object.assign(new Error(message), { statusCode, code }); };
 
 async function insertOwners(client, stateId, selection, source) {
   if (!selection.length) return;
-  await client.query(`INSERT INTO customer_service_owners
+  return client.query(`INSERT INTO customer_service_owners
       (state_id, customer_id, owner_id, owner_name, source, order_id, order_count, tied)
     SELECT $1, "customerId", "ownerId", "ownerName", $2, "orderId", "orderCount", tied
     FROM jsonb_to_recordset($3::jsonb) AS s("customerId" text, "ownerId" text, "ownerName" text,
@@ -72,25 +90,52 @@ export async function initializeCustomerService(pool, stateId) {
   } finally { client.release(); }
 }
 
-// Called inside the locked order transaction, using only the effective server-side
-// owner and newly established customer/order links. Later sales are insert-only.
-export async function bindFirstCustomerOrders(client, stateId, state, orders) {
-  const newLinks = list(orders).filter(order => order?.customerId && order.status !== "cancelled");
-  if (!newLinks.length) return;
-  // Historical ambiguity (e.g. two employees with the same legacy name) is
-  // not a free customer. Only a newly linked first qualifying order may bind.
-  const ids = new Set(newLinks.map(order => order.customerId));
-  // A backdated new order must not preempt an existing or unresolved link.
-  // Only known inactive former owners and cancellations can be skipped.
-  for (const order of list(state.orders)) {
-    if (!ids.has(order?.customerId) || order.status === "cancelled") continue;
-    const owner = resolveNewCustomerOrderOwner(state.personnel, order);
-    if (!owner || isPersonnelAccountEnabled(owner)) ids.delete(order.customerId);
+// Use only the employee from the locked session, never fields on the customer.
+export async function bindCreatedCustomers(client, stateId, state, customers, actor) {
+  if (!customers.length) return;
+  if (!actor?.id || !isPersonnelAccountEnabled(actor) || byUniqueId(state.personnel).get(actor.id) !== actor) {
+    fail(403, "无法核对建档人，请重新登录", "CUSTOMER_CREATOR_UNAVAILABLE");
   }
-  const eligible = newLinks.filter(order => ids.has(order.customerId));
-  if (!eligible.length) return;
-  const selected = selectCustomerServiceOwners({ ...state, orders: eligible }, "first_order");
-  await insertOwners(client, stateId, selected, "first_order");
+  const selected = customers.map(customer => {
+    const customerId = requiredId(customer.id);
+    if (customerId !== customer.id) fail(400, "客户档案编号无效");
+    return { customerId, ownerId: actor.id, ownerName: nameOf(actor), orderId: null, orderCount: 0, tied: false };
+  });
+  const inserted = await insertOwners(client, stateId, selected, "created");
+  if (inserted.rowCount !== selected.length) fail(409, "客户编号已有归属，请刷新后重试", "CUSTOMER_SERVICE_CHANGED");
+}
+
+// Run under the same app_state lock as transfer approval. On a new sale the
+// authenticated creator must be the owner. When linking an existing order,
+// check its original owner even when an administrator is correcting the link.
+export async function ensureCustomerOrderOwner(client, stateId, state, order, body, creator = null) {
+  const customerId = text(order.customerId);
+  if (!customerId) return;
+  const { rows: [binding] } = await client.query(`SELECT owner_id FROM customer_service_owners
+    WHERE state_id=$1 AND customer_id=$2 FOR UPDATE`, [stateId, customerId]);
+  if (body.expectedServiceOwnerId !== undefined && body.expectedServiceOwnerId !== (binding?.owner_id ?? "")) {
+    fail(409, "客户的客服已变更，请刷新后重新选择客户", "CUSTOMER_SERVICE_CHANGED");
+  }
+  if (creator && binding && creator.id !== binding.owner_id) {
+    fail(403, "只有该客户的当前客服可以创建订单", "CUSTOMER_SERVICE_CREATOR_REQUIRED");
+  }
+  const owner = resolveNewCustomerOrderOwner(state.personnel, order);
+  if (!owner?.id || (creator && owner.id !== creator.id) || (binding && binding.owner_id !== owner.id)) {
+    fail(409, creator ? "客户订单只能由建单人本人负责" : "原订单负责人与客户的当前客服不一致，无法关联",
+      "CUSTOMER_SERVICE_ORDER_MISMATCH");
+  }
+  if (binding || order.status === "cancelled") return;
+  // A missing binding may indicate ambiguous historical data. Backdating a
+  // new sale must never turn it into a first order for such an archive.
+  const hasPrior = list(state.orders).some(previous => {
+    if (text(previous?.customerId) !== customerId || previous.status === "cancelled") return false;
+    const person = resolveNewCustomerOrderOwner(state.personnel, previous);
+    return !person || isPersonnelAccountEnabled(person);
+  });
+  const selected = hasPrior ? [] : selectCustomerServiceOwners({ ...state, orders: [order] }, "first_order");
+  if (!selected.length) fail(409, "客户历史归属或原订单负责人无法确认，请先核对档案", "CUSTOMER_SERVICE_UNRESOLVED");
+  const inserted = await insertOwners(client, stateId, selected, "first_order");
+  if (inserted.rowCount !== 1) fail(409, "客户已绑定客服，请刷新后重试", "CUSTOMER_SERVICE_CHANGED");
 }
 
 function byUniqueId(rows) {
@@ -216,6 +261,19 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
       const actor = refreshAuth(req, state);
       const customers = byUniqueId(state.customers), people = byUniqueId(state.personnel);
       if (!actor.id || people.get(actor.id) !== actor) fail(403, "当前账号身份不唯一，请联系管理员");
+      if (listing && url.searchParams.has("customerId")) {
+        // Order forms only need the selected customer's assignment. Do not
+        // include transfer reasons, candidates or unrelated customer records.
+        const customerId = requiredId(url.searchParams.get("customerId"));
+        if (!customers.get(customerId)) fail(409, "客户档案不存在或不唯一，请重新选择");
+        const { rows } = await client.query(`SELECT owner_id, owner_name FROM customer_service_owners
+          WHERE state_id=$1 AND customer_id=$2`, [stateId, customerId]);
+        const bindings = rows.map(row => ({ customerId, ownerId: row.owner_id,
+          ownerName: nameOf(people.get(row.owner_id)) || row.owner_name, isMine: row.owner_id === actor.id }));
+        await client.query("COMMIT");
+        reply(200, { ok: true, bindings });
+        return true;
+      }
       const candidates = new Map();
       for (const [id, person] of people) {
         if (!person || !isPersonnelAccountEnabled(person)) continue;

@@ -125,19 +125,38 @@ test("candidate endpoint filters disabled/non-operable/cross-site targets withou
   assert.equal((await s.request("/api/orders/owner-assignment/candidates?siteId=nanjing", { token: s.tokens["pricing-viewer"] })).response.status, 403);
 });
 
-function paidFixture() {
+function paidFixture(linked = true) {
   const data = fixture();
   const now = new Date().toISOString();
   data.state.customers = [{ id: "customer", name: "测试客户" }];
-  Object.assign(data.state.orders[0], { source: "私域线上", customerId: "customer", platformOrderNo: "", douyinOrderNo: "",
-    paymentChannel: "cash", paymentAccount: "cash-qa", shippingFeeMode: "collect", shippingAddress: "测试地址",
+  Object.assign(data.state.orders[0], {
+    ...(linked ? { source: "私域线上", customerId: "customer", platformOrderNo: "", douyinOrderNo: "",
+      paymentChannel: "cash", paymentAccount: "cash-qa", shippingAddress: "测试地址" } : {}),
+    shippingFeeMode: "collect",
     payments: [{ id: "payment", type: "balance", amount: 123.45, time: now, channel: "cash", account: "cash-qa", recordSource: "manual",
       verificationStatus: "verified", verifiedAt: now, verifiedBy: "pricing-admin", notes: "", proof: [] }] });
   return data;
 }
 
-test("pending keeps commission with current owner; acceptance transfers once and clears owner-bound approvals", async (t) => {
+test("linked orders keep the original owner, commission and approvals even when admin requests a transfer", async (t) => {
   const data = paidFixture();
+  data.state.orders[0].creditSaleApproval = { id: "credit", status: "approved" };
+  const s = await setup(t, data);
+  const total = async (token) => { const result = await s.request("/api/commissions/me", { token }); ok(result); return result.body.personalAmount; };
+  assert.equal(await total(s.tokens["pricing-editor"]), 0.25);
+  const before = await s.read();
+  for (const actor of ["pricing-editor", "pricing-admin"]) {
+    const result = await s.assign({}, s.tokens[actor]);
+    assert.equal(result.response.status, 409);
+    assert.equal(result.body.code, "ORDER_CUSTOMER_OWNER_FIXED");
+  }
+  assert.deepEqual(await s.read(), before);
+  assert.equal(await total(s.tokens["pricing-editor"]), 0.25);
+  assert.equal(await total(s.tokens.recipient), 0);
+});
+
+test("unlinked platform order keeps commission until acceptance, then clears owner-bound approvals once", async (t) => {
+  const data = paidFixture(false);
   Object.assign(data.state.orders[0], { creditSaleApproval: { id: "credit", status: "approved" },
     newCustomerApproval: { requestId: "new-customer", status: "pending", version: 1, contactPersonnelId: "pricing-editor", requestedBy: "pricing-editor" } });
   const s = await setup(t, data);

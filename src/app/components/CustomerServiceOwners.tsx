@@ -15,7 +15,7 @@ type Binding = {
   customerId: string;
   ownerId: string;
   ownerName: string;
-  source: "history" | "first_order" | "transfer";
+  source: "history" | "created" | "first_order" | "transfer";
   isMine: boolean;
   canApply: boolean;
 };
@@ -47,7 +47,7 @@ function personLabel(data: OwnerData, id: string, name: string) {
   return data.candidates.some(person => person.id !== id && person.name === name)
     ? `${name}（${id.slice(-8)}）` : name;
 }
-const sources = { history: "按历史订单分配", first_order: "按首单分配", transfer: "经管理员审批转交" };
+const sources = { history: "按历史订单分配", created: "建档时绑定给建档人", first_order: "按首单分配", transfer: "经管理员审批转交" };
 const statuses = { pending: "待审批", approved: "已通过", rejected: "已驳回" };
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Shanghai" });
 function time(value: string | null) {
@@ -69,7 +69,7 @@ async function request(url: string, signal: AbortSignal, payload?: object) {
 
 // Keep assignments outside the editable customer payload and use the full-history result from the server.
 export function useCustomerServiceOwners() {
-  const { state: { user } } = useStore();
+  const { state: { user, customers } } = useStore();
   const [data, setData] = useState<OwnerData | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -99,7 +99,7 @@ export function useCustomerServiceOwners() {
       if (current()) setLoading(false);
     });
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [user, version]);
+  }, [user, version, customers?.length]);
 
   const owners = useMemo(() => new Map(data?.bindings.map(binding => [binding.customerId, binding])), [data]);
   const pending = useMemo(() => new Set(data?.requests.filter(r => r.status === "pending").map(r => r.customerId)), [data]);
@@ -123,7 +123,7 @@ export function useCustomerServiceOwners() {
     if (error) return <span className="text-muted-foreground">加载失败</span>;
     if (!data) return <span className="text-muted-foreground">加载中…</span>;
     const owner = owners.get(customer.id);
-    if (!owner) return <span className="text-muted-foreground">未绑定</span>;
+    if (!owner) return <span className="text-muted-foreground">{loading ? "加载中…" : "未绑定"}</span>;
     return <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className="font-medium" title={sources[owner.source]}>{personLabel(data, owner.ownerId, owner.ownerName)}{owner.isMine && "（我）"}</span>
       {pending.has(customer.id)
@@ -134,7 +134,7 @@ export function useCustomerServiceOwners() {
         )}
     </div>;
   }
-  return { owners, renderOwner, toolbar, loaded: Boolean(data && !error) };
+  return { owners, renderOwner, toolbar, loaded: Boolean(data && !error && !loading) };
 }
 
 function TransfersDialog({ view, data, canReview, loading, loadError, refresh, close }: {
@@ -213,7 +213,7 @@ function TransfersDialog({ view, data, canReview, loading, loadError, refresh, c
     <DialogContent className="min-w-0 grid-cols-1 text-sm [overflow-wrap:anywhere]">
       <DialogHeader className="pr-6 text-left">
         <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>管理员通过后更换客服，已有订单的负责人保持不变。</DialogDescription>
+        <DialogDescription>审批通过后，只有新客服可以为该客户建单。已有订单仍由原负责人跟进。</DialogDescription>
       </DialogHeader>
       {loadError ? <div className="flex flex-wrap items-center gap-2">
         <span role="alert" className="text-destructive">{loadError}</span>

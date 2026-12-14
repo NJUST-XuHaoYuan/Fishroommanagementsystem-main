@@ -91,21 +91,20 @@ test("platform orders require a real linked customer; rejection returns to owner
   assert.equal(approved.body.order.newCustomerApproval.customerIdentityConfirmed, undefined);
 });
 
-test("owner changes after submission invalidate approval and forged generic state approval cannot bypass review", async (t) => {
+test("linked customers keep the submitting owner and require a real review even when admin attempts reassignment", async (t) => {
   const s = await setup(t); ok(await s.submit()); const order = await s.read();
   const forged = { ...order, newCustomerApproval: { ...order.newCustomerApproval, status: "approved", reviewedBy: "pricing-admin" } };
   const patch = await s.request("/api/state/patch", { token: s.owner, body: { patch: { orders: [forged] }, basePatch: { orders: [order] } } });
   assert.equal(patch.response.status, 409);
   const changed = await s.request("/api/orders/update", { token: s.admin, body: { ...order, orderId: order.id,
     expectedContactPersonnelId: order.contactPersonnelId, expectedOwnerAssignmentRequestId: "",
-    contactPersonnelId: "pricing-admin", contactPerson: "价格测试admin" } }); ok(changed);
-  assert.equal(changed.body.order.contactPersonnelId, order.contactPersonnelId);
-  assert.equal(changed.body.order.newCustomerApproval.status, "pending");
-  const accepted = await s.request("/api/orders/owner-assignment/decision", { token: s.admin, body: {
-    orderId: order.id, requestId: changed.body.order.ownerAssignment.requestId, decision: "accept",
-  } }); ok(accepted);
-  assert.equal(accepted.body.order.newCustomerApproval.status, "rejected");
-  const review = await s.review({ confirmCustomerIdentity: true }); assert.equal(review.body.code, "NEW_CUSTOMER_APPROVAL_CONFLICT");
+    contactPersonnelId: "pricing-admin", contactPerson: "价格测试admin" } });
+  assert.equal(changed.response.status, 409);
+  assert.equal(changed.body.code, "ORDER_CUSTOMER_OWNER_FIXED");
+  assert.deepEqual(await s.read(), order);
+  const review = await s.review(); ok(review);
+  assert.equal(review.body.order.newCustomerApproval.status, "approved");
+  assert.equal(review.body.order.contactPersonnelId, order.contactPersonnelId);
 });
 
 test("concurrent approvals are idempotent and an opposite stale decision conflicts", async (t) => {

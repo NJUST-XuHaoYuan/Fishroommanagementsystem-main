@@ -116,7 +116,7 @@ test("generic relationship dependencies are key-specific and deduplicated", () =
 });
 
 test("customer mutations read orders for deletion integrity but no inventory history", () => {
-  assert.deepEqual(planGenericStatePatchReadKeys(["customers"]), ["orders", "customers"]);
+  assert.deepEqual(planGenericStatePatchReadKeys(["customers"]), ["personnel", "orders", "customers"]);
 });
 
 test("product mutations read only product reference owners", () => {

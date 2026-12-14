@@ -447,7 +447,7 @@ function CustomerList() {
       address: editing.address.trim(),
       notes: editing.notes.trim(),
     };
-    if (!confirmWrite(editing.id ? "修改" : "新增", editing.id ? "将保存客户信息的修改。" : "将新增一个客户。")) return;
+    if (!confirmWrite(editing.id ? "修改" : "新增", editing.id ? "将保存客户信息的修改。" : "保存后，你将成为该客户的专属客服。")) return;
     const ok = await saveStateTransform((latest) => {
       // 保存时若来源不在列表，自动加入
       const list = latest.customerSources ?? [];
@@ -614,6 +614,9 @@ function CustomerList() {
         <DialogContent aria-describedby={undefined} className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{editing?.id ? "编辑客户" : "新增客户"}</DialogTitle>
+            {!editing?.id && <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。{orderPermission.canCreate
+              ? "只有你能为该客户建单。"
+              : "你的账号没有建单权限。如需下单，请先申请将客户转交给有建单权限的同事。"}</p>}
           </DialogHeader>
 
           {editing && (

@@ -13,7 +13,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
-import { bindFirstCustomerOrders, createCustomerServiceHandler, initializeCustomerService } from "./customer-service.mjs";
+import { bindCreatedCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
@@ -6799,6 +6799,9 @@ function validateOrderStatePatch(req, current = {}, next = {}, changedKeys = [])
     assertOrderBusinessMutationOwner(current, currentOrder, req.auth.account);
     assertOrderAcquisitionTagUnchanged(currentOrder, nextOrder);
     assertNewCustomerCustomerUnchanged(currentOrder, nextOrder);
+    if (String(currentOrder.customerId ?? "") !== String(nextOrder.customerId ?? "")) {
+      throw httpError(409, "更换客户请通过订单编辑或关联客户入口操作", "ORDER_CUSTOMER_LINK_REQUIRED");
+    }
     assertOrderWholesaleTagUnchanged(currentOrder, nextOrder);
     assertOrderOwnerAssignmentUnchanged(currentOrder, nextOrder);
     assertPaymentClaimsUnchanged(currentOrder, nextOrder);
@@ -9235,6 +9238,7 @@ async function handleMiniMembershipManagement(req, res, url) {
         createCustomer: (name) => normalizeCustomerInput({ name, source: "微信" }), reviewer: actor,
       });
       if (body.action === "create") {
+        await bindCreatedCustomers(client, stateId, state, [customer], req.auth.account);
         const customerSources = Array.isArray(state.customerSources) ? state.customerSources : [];
         const operationLog = createOperationLog(req, "客户管理", "添加记录", `从会员申请新增客户「${customer.name}」`);
         await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify({
@@ -13128,17 +13132,19 @@ async function handleApi(req, res, url) {
     const client = await pool.connect();
     try {
       const body = JSON.parse(await readBody(req) || "{}");
-      requireModulePermissionForAuth(req, "customers", "create");
-      const customer = normalizeCustomerInput(body.customer ?? body);
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
+      refreshLockedMutationAuth(req, state);
+      requireModulePermissionForAuth(req, "customers", "create");
+      const customer = normalizeCustomerInput(body.customer ?? body);
       const customers = Array.isArray(state.customers) ? state.customers : [];
       const customerSources = Array.isArray(state.customerSources) ? state.customerSources : [];
       if (customers.some((item) => String(item?.id ?? "") === customer.id)) {
         throw new Error("客户已存在，请刷新后重试");
       }
       const nextCustomers = [...customers, customer];
+      await bindCreatedCustomers(client, stateId, state, [customer], req.auth.account);
       const nextCustomerSources = customer.source && !customerSources.includes(customer.source)
         ? [...customerSources, customer.source]
         : customerSources;
@@ -13166,7 +13172,7 @@ async function handleApi(req, res, url) {
       });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "新增客户失败" });
+      sendJson(req, res, error.statusCode || 400, { ok: false, error: error.message || "新增客户失败" });
     } finally {
       client.release();
     }
@@ -13662,7 +13668,7 @@ async function handleApi(req, res, url) {
         return;
       }
       const order = { ...currentOrder, customerId: customer.id };
-      await bindFirstCustomerOrders(client, stateId, { ...state, customers: [customer] }, [order]);
+      await ensureCustomerOrderOwner(client, stateId, { ...state, customers: [customer] }, order, body);
       const orders = target.orders.map((item) => item.id === currentOrder.id ? order : item);
       const operationLog = createOperationLog(req, "订单管理", "关联新客客户档案", `订单「${order.orderNo || order.id}」${hasCustomer ? "新建并" : ""}关联客户「${customer.name}」`);
       if (hasCustomer) {
@@ -13877,7 +13883,9 @@ async function handleApi(req, res, url) {
       const state = rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "create");
-      const orderInput = normalizeOrderMutationInput(state, body);
+      const creator = req.auth.account;
+      const orderInput = normalizeOrderMutationInput(state, body.customerId && !body.contactPersonnelId && !body.contactPerson
+        ? { ...body, contactPersonnelId: creator.id } : body);
       requireVisibleSiteForAuth(req, state, orderInput.siteId, "不能在未授权场地创建订单");
       const orderId = resolveCreateRecordId({
         records: state.orders,
@@ -13886,7 +13894,7 @@ async function handleApi(req, res, url) {
         label: "订单",
         conflictCode: "ORDER_ID_CONFLICT",
       });
-      const ownerPlan = planOrderOwnerAssignment(state, null, {
+      const draft = {
         id: orderId,
         orderNo: nextOrderNo(state),
         createdAt: nowDatetimeInChina(),
@@ -13895,10 +13903,12 @@ async function handleApi(req, res, url) {
         ...(body.shippingSettlementVersion === 1 || orderInput.shippingSettlementTiming ? { shippingSettlementVersion: 1 } : {}),
         status: "pending",
         payments: [],
-      }, req.auth.account, body, { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
+      };
+      await ensureCustomerOrderOwner(client, stateId, state, draft, body, creator);
+      const ownerPlan = planOrderOwnerAssignment(state, null, draft, creator, body,
+        { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = initializeCreatedOrderWholesaleTag(ownerPlan.order, body, req.auth.account);
       const order = captureOrderSalesAmount(classifiedOrder, nowDatetimeInChina(), "created");
-      await bindFirstCustomerOrders(client, stateId, state, [order]);
       const nextOrders = [...(Array.isArray(state.orders) ? state.orders : []), order];
       const nextStock = setStockSoldForOrders(state, nextOrders);
       const operationLog = {
@@ -13988,7 +13998,7 @@ async function handleApi(req, res, url) {
       }, req.auth.account, body, { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = synchronizeUpdatedOrderWholesaleTag(currentOrder, ownerPlan.order, body, req.auth.account);
       if (currentOrder.customerId !== classifiedOrder.customerId) {
-        await bindFirstCustomerOrders(client, stateId, state, [classifiedOrder]);
+        await ensureCustomerOrderOwner(client, stateId, state, classifiedOrder, body);
       }
       let nextOrder = applyOrderSalesAmountRevision(currentOrder, classifiedOrder, { time: nowDatetimeInChina(), operator });
       let nextNotifications = ownerAssignmentNotifications(currentStationNotifications(state), nextOrder, { now: new Date().toISOString(), actor: req.auth.account, createId: () => uid("notice") });
@@ -15867,6 +15877,8 @@ async function handleApi(req, res, url) {
           if (batchEditEvidence) current.batchEditLocks = Array.isArray(rows[0].batch_received_ids) ? rows[0].batch_received_ids : [];
           if (Object.hasOwn(rawPatch, "orders") || Object.hasOwn(rawPatch, "shipments") || Object.hasOwn(rawPatch, "batches")) {
             refreshLockedOrderMutationAuth(req, current);
+          } else if (Object.hasOwn(rawPatch, "customers")) {
+            refreshLockedMutationAuth(req, current);
           }
 	      if (projectedKeys.includes("products") && Array.isArray(current.products)) {
 	        current.products = current.products.map(withoutLegacyProductVisibility);
@@ -15945,6 +15957,14 @@ async function handleApi(req, res, url) {
 	      validateReferenceIntegrity(current, validationState, Object.keys(rawPatch));
           if (Array.isArray(rawPatch.customers)) {
             const removedCustomers = deletedIdsByKey(current.customers, validationState.customers);
+            // An unused, mistakenly created archive can still be removed. Order,
+            // membership, point and transfer history all protect their customer.
+            if (removedCustomers.length) await client.query(
+              `DELETE FROM customer_service_owners o WHERE state_id=$1 AND customer_id=ANY($2::text[])
+                 AND source='created' AND (owner_id=$3 OR $4::boolean)
+                 AND NOT EXISTS (SELECT 1 FROM customer_service_requests r
+                   WHERE r.state_id=o.state_id AND r.customer_id=o.customer_id)`,
+              [stateId, removedCustomers, req.auth.account.id, req.auth.account.accessRole === "admin"]);
             if (removedCustomers.length && (await client.query(
               "SELECT 1 FROM customer_service_owners WHERE state_id=$1 AND customer_id=ANY($2::text[]) LIMIT 1", [stateId, removedCustomers]
             )).rowCount) {
@@ -15991,6 +16011,11 @@ async function handleApi(req, res, url) {
         stableJson(persistedCurrent[key]) !== stableJson(nextState[key])
       );
       if (persistedKeys.length > 0 || appliedOperationLogs.length > 0 || treatmentLifecycle.bioRecords.length > 0) {
+        if (persistedKeys.includes("customers")) {
+          const previous = mapRecordsById(current.customers);
+          const added = nextState.customers.filter(customer => !previous.has(customer.id));
+          await bindCreatedCustomers(client, stateId, current, added, req.auth.account);
+        }
         let dataExpression = "data";
         const updateValues = [stateId];
         if (persistedKeys.some((key) => ["orders", "shipments", "customers", "personnel"].includes(key))) {
@@ -16002,11 +16027,6 @@ async function handleApi(req, res, url) {
              FROM app_state WHERE id = $1`, [stateId]);
           const before = commissionRows[0] ?? {};
           const after = { ...before, ...Object.fromEntries(persistedKeys.map((key) => [key, nextState[key]])) };
-          if (persistedKeys.includes("orders")) {
-            const previous = mapRecordsById(before.orders);
-            const linked = after.orders.filter(order => previous.get(String(order.id))?.customerId !== order.customerId);
-            await bindFirstCustomerOrders(client, stateId, { ...after, orders: before.orders }, linked);
-          }
           const commissionState = await commissionStateForMutation(client, before, after);
           for (const key of ["orders", "notifications"]) {
             if (stableJson(commissionState[key]) !== stableJson(after[key])) {

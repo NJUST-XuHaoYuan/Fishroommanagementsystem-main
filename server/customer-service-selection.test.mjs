@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bindFirstCustomerOrders } from "./customer-service.mjs";
+import { ensureCustomerOrderOwner } from "./customer-service.mjs";
 import { selectCustomerServiceOwners as select } from "./customer-service-selection.mjs";
 
 const personnel = [
@@ -102,10 +102,15 @@ test("first_order uses the earliest non-cancelled owner, not the most frequent o
 });
 
 test("backdating cannot turn a subsequent sale into a first order for an unresolved archive", async () => {
-  const client = { query: () => assert.fail("must not attempt an assignment") };
+  const client = { query: async sql => { assert.match(sql, /^SELECT/); return { rows: [] }; } };
   for (const previous of [order(1, "unknown"), order(1, "a")]) {
-    await bindFirstCustomerOrders(client, "main", state([previous]), [
-      order(2, "b", { date: "2026-11-01" }),
-    ]);
+    await assert.rejects(ensureCustomerOrderOwner(client, "main", state([previous]),
+      order(2, "b", { date: "2026-11-01" }), {}, personnel[1]), { code: "CUSTOMER_SERVICE_UNRESOLVED" });
   }
+});
+
+test("a concurrent first-order binding cannot be overwritten or silently ignored", async () => {
+  const client = { query: async sql => /^SELECT/.test(sql) ? { rows: [] } : { rowCount: 0 } };
+  await assert.rejects(ensureCustomerOrderOwner(client, "main", state([]), order(1, "b"), {}, personnel[1]),
+    { code: "CUSTOMER_SERVICE_CHANGED" });
 });

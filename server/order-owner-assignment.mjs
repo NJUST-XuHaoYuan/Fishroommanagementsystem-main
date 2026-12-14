@@ -43,6 +43,9 @@ export function planOrderOwnerAssignment(state, currentOrder, nextOrder, account
     (text(currentOrder.contactPersonnelId) === text(nextOrder.contactPersonnelId) && text(currentOrder.contactPerson) === text(nextOrder.contactPerson))
     : sameAccount(actor, requestedOwner);
   if (sameOwner) return { order: { ...nextOrder, ...effectiveOwner }, requested: false };
+  if (text(nextOrder.customerId) || text(currentOrder?.customerId)) {
+    fail(409, "ORDER_CUSTOMER_OWNER_FIXED", "关联客户的订单保留原负责人，客服转交只对新订单生效");
+  }
   if (currentOrder && ["completed", "cancelled"].includes(currentOrder.status)) fail(409, "ORDER_OWNER_ORDER_CLOSED", "已完成或已取消的订单不能转交负责人");
   if (currentOrder && (typeof body.expectedContactPersonnelId !== "string" || body.expectedContactPersonnelId !== text(currentOrder.contactPersonnelId) ||
       typeof body.expectedOwnerAssignmentRequestId !== "string" || body.expectedOwnerAssignmentRequestId !== text(currentOrder.ownerAssignment?.requestId))) {
@@ -74,6 +77,7 @@ export function orderOwnerAssignmentDetail(state, order, account, { canUpdateOrd
   const ownerUnchanged = text(assignment?.fromPersonnelId) ? text(order.contactPersonnelId) === text(assignment.fromPersonnelId)
     : !text(order.contactPersonnelId) && text(order.contactPerson) === text(assignment?.fromName);
   const blockedReason = !pending ? "申请已处理或不存在" : ["completed", "cancelled"].includes(order.status) ? "订单已完成或已取消，不能接受转交"
+    : text(order.customerId) ? "已关联客户的订单保留原负责人，请撤回或拒绝转交"
     : !ownerUnchanged ? "订单负责人已变化，请撤回后重新申请"
     : assignmentTargetBlockedReason(state, order, target, canUpdateOrder);
   const actorEnabled = isPersonnelAccountEnabled(account);

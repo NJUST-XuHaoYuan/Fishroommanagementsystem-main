@@ -8,9 +8,9 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 
-export function OrderOwnerAssignmentBadge({ order }: { order: Pick<Order, "ownerAssignment"> }) {
+export function OrderOwnerAssignmentBadge({ order }: { order: Pick<Order, "ownerAssignment" | "customerId"> }) {
   return order.ownerAssignment?.status === "pending"
-    ? <Badge variant="outline" className="max-w-full whitespace-normal break-words border-amber-200 bg-amber-50 text-amber-900">负责人待确认：{order.ownerAssignment.toName || order.ownerAssignment.toUsername}</Badge> : null;
+    ? <Badge variant="outline" className="max-w-full whitespace-normal break-words border-amber-200 bg-amber-50 text-amber-900">{order.customerId ? "原转交申请待撤回或拒绝" : `负责人待确认：${order.ownerAssignment.toName || order.ownerAssignment.toUsername}`}</Badge> : null;
 }
 
 /** Staff directory intentionally excludes other accounts' permissions. Ask the server for minimal eligible candidates. */
@@ -54,6 +54,7 @@ type Props = {
   orderId: string;
   requestId?: string;
   viewer: User;
+  customerLinked?: boolean;
   initialDetail?: OwnerAssignmentDetail;
   onOrderUpdated: (order: OrderOwnerFields, session: NewCustomerSession) => void;
   onChanged?: () => void;
@@ -64,7 +65,7 @@ export function OrderOwnerAssignmentPanel(props: Props) {
   return <OrderOwnerAssignmentContent key={JSON.stringify([props.orderId, props.requestId, sessionKey])} {...props} />;
 }
 
-function OrderOwnerAssignmentContent({ orderId, requestId, viewer, initialDetail, onOrderUpdated, onChanged }: Props) {
+function OrderOwnerAssignmentContent({ orderId, requestId, viewer, customerLinked, initialDetail, onOrderUpdated, onChanged }: Props) {
   const [detail, setDetail] = useState<OwnerAssignmentDetail | null>(initialDetail || null);
   const [loading, setLoading] = useState(!initialDetail);
   const [busy, setBusy] = useState<OwnerAssignmentDecision | null>(null);
@@ -108,7 +109,7 @@ function OrderOwnerAssignmentContent({ orderId, requestId, viewer, initialDetail
   }, [reload]);
 
   const submit = async (decision: OwnerAssignmentDecision) => {
-    if (busyRef.current || loading || !ownerAssignmentActionReady(detail, decision, requestId)) return;
+    if (busyRef.current || loading || (customerLinked && decision === "accept") || !ownerAssignmentActionReady(detail, decision, requestId)) return;
     const session = captureNewCustomerSession();
     if (!isNewCustomerSessionCurrent(session, propsRef.current.viewer)) { setError("登录状态已变化，请重新登录后操作。"); return; }
     busyRef.current = true; setBusy(decision); setError(""); setMessage("");
@@ -139,8 +140,9 @@ function OrderOwnerAssignmentContent({ orderId, requestId, viewer, initialDetail
 
   const assignment = detail?.assignment;
   const staleRequest = Boolean(requestId && assignment?.requestId !== requestId);
-  const actionable = Boolean(!staleRequest && assignment?.status === "pending" && (detail?.canAccept || detail?.canReject || detail?.canCancel));
-  const status = assignment?.status === "pending" ? detail?.blockedReason ? "暂不可接手" : "待接收人确认" : assignment?.status === "accepted" ? "已确认接手" : assignment?.status === "rejected" ? "已拒绝接手" : "已撤回或失效";
+  const canAccept = !customerLinked && detail?.canAccept && !detail.blockedReason;
+  const actionable = Boolean(!staleRequest && assignment?.status === "pending" && (canAccept || detail?.canReject || detail?.canCancel));
+  const status = assignment?.status === "pending" ? customerLinked || detail?.blockedReason ? "暂不可接手" : "待接收人确认" : assignment?.status === "accepted" ? "已确认接手" : assignment?.status === "rejected" ? "已拒绝接手" : "已撤回或失效";
   return <section aria-label="订单负责人确认" aria-busy={loading || Boolean(busy)} className="min-w-0 space-y-3 border-b pb-4">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-semibold">负责人转交确认</h3>
@@ -152,16 +154,18 @@ function OrderOwnerAssignmentContent({ orderId, requestId, viewer, initialDetail
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm"><ArrowRightLeft className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0 break-words">{assignment.fromName} → {assignment.toName || assignment.toUsername}</span><Badge variant="outline">{status}</Badge></div>
         <p className="break-words text-xs leading-5 text-muted-foreground">申请人：{assignment.requestedByName || assignment.requestedBy} · {new Date(assignment.requestedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}</p>
         {assignment.resolvedAt && <p className="break-words text-xs leading-5 text-muted-foreground">处理人：{assignment.resolvedByName || assignment.resolvedBy || "系统"} · {new Date(assignment.resolvedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}</p>}
-        {assignment.status === "pending" && <p className="break-words text-sm leading-6">只有接收人本人确认后才转交；确认前仍由{detail.currentOwner.name || "当前负责人"}负责。</p>}
+        {assignment.status === "pending" && !detail.blockedReason && <p className="break-words text-sm leading-6">{customerLinked
+          ? "已关联客户的订单保留原负责人，旧转交申请只能撤回或拒绝。"
+          : `确认前仍由${detail.currentOwner.name || "当前负责人"}负责。`}</p>}
         {assignment.note && <p className="whitespace-pre-wrap break-words text-sm">处理备注：{assignment.note}</p>}
       </> : <p className="text-sm text-muted-foreground">暂无负责人转交申请。</p>}
       {staleRequest && <p role="status" className="text-sm leading-6">这条站内信对应的申请已过期或被替换，请查看最新站内信；此处不会处理新的申请。</p>}
       {!staleRequest && assignment?.status === "pending" && detail.blockedReason && <p role="status" className="text-sm leading-6">{detail.blockedReason}</p>}
       {actionable && <>
-        {detail.canAccept && <p className="text-sm leading-6">确认后，订单负责人及对应提成归属将变为你。{(detail.approvalResetRequired?.newCustomer || detail.approvalResetRequired?.creditSale) && "原新客审批或赊销批准将失效，需要重新申请。"}</p>}
+        {canAccept && <p className="text-sm leading-6">确认后，订单负责人及对应提成归属将变为你。{(detail.approvalResetRequired?.newCustomer || detail.approvalResetRequired?.creditSale) && "原新客审批或赊销批准将失效，需要重新申请。"}</p>}
         <label className="grid gap-2 text-sm">处理备注（选填）<Textarea value={note} maxLength={500} disabled={Boolean(busy)} onChange={event => setNote(event.target.value)} rows={2} placeholder="可填写接手、拒绝或撤回的说明" /></label>
         <div className="flex flex-wrap gap-2">
-          {detail.canAccept && <Button type="button" className="!min-h-[44px]" disabled={Boolean(busy) || !ownerAssignmentActionReady(detail, "accept", requestId)} onClick={() => void submit("accept")}>{busy === "accept" ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}{busy === "accept" ? "正在确认…" : "确认接手"}</Button>}
+          {canAccept && <Button type="button" className="!min-h-[44px]" disabled={Boolean(busy) || !ownerAssignmentActionReady(detail, "accept", requestId)} onClick={() => void submit("accept")}>{busy === "accept" ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}{busy === "accept" ? "正在确认…" : "确认接手"}</Button>}
           {detail.canReject && <Button type="button" variant="outline" className="!min-h-[44px]" disabled={Boolean(busy)} onClick={() => void submit("reject")}><X className="size-4" aria-hidden="true" />{busy === "reject" ? "正在拒绝…" : "拒绝接手"}</Button>}
           {detail.canCancel && <Button type="button" variant="outline" className="!min-h-[44px]" disabled={Boolean(busy)} onClick={() => void submit("cancel")}>{busy === "cancel" ? "正在撤回…" : "撤回转交申请"}</Button>}
         </div>

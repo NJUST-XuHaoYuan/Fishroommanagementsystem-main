@@ -5,6 +5,7 @@ let state = fixture.state && typeof fixture.state === "object" ? fixture.state :
 let revision = String(fixture.revision ?? "1");
 const persistWrites = process.env.FISHROOM_TEST_PERSIST_WRITES === "1";
 let writeLock = Promise.resolve();
+let serviceOwners = new Map();
 let failStatusHistoryWrite = fixture.failStatusHistoryWrite === true;
 let failNewCustomerEvidenceWrite = fixture.failNewCustomerEvidenceWrite === true;
 // Test-only IPC reads the committed backing store, bypassing response redaction
@@ -466,6 +467,7 @@ class TestClient {
     if (/^BEGIN\b/i.test(sql)) { this.inTransaction = true; return result(); }
     if (/^COMMIT\b/i.test(sql)) {
       if (this.workingState) { state = this.workingState; revision = String(Number(revision) + 1); }
+      if (this.workingOwners) serviceOwners = this.workingOwners;
       if (this.workingStatements) paymentStatements = this.workingStatements;
       if (this.workingStatementBatches) statementImportBatches = this.workingStatementBatches;
       this.finish(); return result();
@@ -476,8 +478,24 @@ class TestClient {
       writeLock = new Promise((resolve) => { this.releaseLock = resolve; });
       await previous;
       this.workingState = structuredClone(state);
+      this.workingOwners = new Map(serviceOwners);
       this.workingStatements = structuredClone(paymentStatements);
       this.workingStatementBatches = structuredClone(statementImportBatches);
+    }
+    if (/^INSERT INTO customer_service_initializations\b/i.test(sql)) return result([{ state_id: values[0] }]);
+    if (/^INSERT INTO customer_service_owners\b/i.test(sql)) {
+      let count = 0;
+      for (const row of JSON.parse(values[2])) {
+        if (this.workingOwners.has(row.customerId)) continue;
+        this.workingOwners.set(row.customerId, { customer_id: row.customerId, owner_id: row.ownerId,
+          owner_name: row.ownerName, source: values[1] });
+        count++;
+      }
+      return result([], count);
+    }
+    if (/^SELECT\b.*\bFROM customer_service_owners\b/is.test(sql)) {
+      const rows = [...(this.workingOwners ?? serviceOwners).values()];
+      return result(rows.filter(row => values[1] === undefined || row.customer_id === values[1]));
     }
     if (!this.workingState) return runQuery(query, values);
     const persisted = state;
@@ -505,7 +523,7 @@ class TestClient {
     }
   }
 
-  finish() { this.inTransaction = false; this.workingState = null; this.workingStatements = null; this.workingStatementBatches = null; this.releaseLock?.(); this.releaseLock = null; }
+  finish() { this.inTransaction = false; this.workingState = null; this.workingOwners = null; this.workingStatements = null; this.workingStatementBatches = null; this.releaseLock?.(); this.releaseLock = null; }
   release() { this.finish(); }
 }
 

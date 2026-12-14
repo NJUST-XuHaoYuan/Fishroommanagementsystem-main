@@ -4,6 +4,7 @@ import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import { newCustomerLinkReady, type NewCustomerChoice, type NewCustomerLinkChange } from "../utils/newCustomerLink";
 import type { NewCustomerApprovalDetail } from "../utils/notificationCenter";
+import { customerServiceBlock, FixedOrderOwner, useOrderCustomerService } from "./OrderCustomerService";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -58,7 +59,9 @@ export function NewCustomerAssociation({ detail, disabled, onBusyChange, onLinke
     return () => { clearTimeout(timer); controller.abort(); };
   }, [detail.orderId, detail.canManageCustomer, mode, query, searchRevision]);
 
-  const ready = newCustomerLinkReady({ canManage: detail.canManageCustomer, canCreate: detail.canCreateCustomer, mode, customerId, name, processing: busy || disabled || (mode === "existing" && searching) });
+  const service = useOrderCustomerService(mode === "existing" && detail.canManageCustomer ? customerId : "", detail.orderId);
+  const serviceBlock = customerServiceBlock(service, "link", detail.currentOrder.contactPersonnelId);
+  const ready = !serviceBlock && newCustomerLinkReady({ canManage: detail.canManageCustomer, canCreate: detail.canCreateCustomer, mode, customerId, name, processing: busy || disabled || (mode === "existing" && searching) });
   const link = async () => {
     if (pending.current || !ready) return;
     const session = captureNewCustomerSession();
@@ -71,12 +74,13 @@ export function NewCustomerAssociation({ detail, disabled, onBusyChange, onLinke
       const response = await fetch("/api/orders/new-customer/customer", {
         method: "POST", headers: authJsonHeaders(), signal: controller.signal,
         body: JSON.stringify({ orderId: detail.orderId, expectedCustomerId, expectedApprovalVersion,
-          ...(mode === "existing" ? { customerId } : { customer: { name: name.trim(), phone: phone.trim(), wechat: wechat.trim() } }),
+          ...(mode === "existing" ? { customerId, expectedServiceOwnerId: service.owner?.ownerId ?? "" } : { customer: { name: name.trim(), phone: phone.trim(), wechat: wechat.trim() } }),
         }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!current(session) || controller.signal.aborted) return;
       if (response.status === 409) {
+        service.retry();
         await onConflict(payload.order?.id === detail.orderId && typeof payload.order.customerId === "string" ? { order: payload.order, expectedCustomerId, expectedApprovalVersion } : null, session);
         if (current(session)) setError(payload.error || "订单或审批状态已变化，请核对最新资料后重试。");
         return;
@@ -99,9 +103,12 @@ export function NewCustomerAssociation({ detail, disabled, onBusyChange, onLinke
       <label className="grid gap-1.5 text-sm">查找客户<Input className="min-h-11" placeholder="姓名、微信号、手机号或抖音号" value={query} disabled={busy || disabled} onChange={event => { setQuery(event.target.value); setCustomerId(""); }} /></label>
       {searching ? <p role="status" className="text-xs text-muted-foreground">正在查找客户…</p> : searchError ? <div role="alert" className="space-y-2 text-sm text-destructive"><p>{searchError}</p><Button type="button" variant="outline" className="min-h-11" onClick={() => setSearchRevision(value => value + 1)}>重试查找</Button></div> : <>
         <label className="grid gap-1.5 text-sm">选择客户<select className="min-h-11 w-full min-w-0 rounded-md border bg-background px-3 py-2 text-sm" value={customerId} disabled={busy || disabled} onChange={event => setCustomerId(event.target.value)}><option value="">{choices.length ? "请选择并核对客户" : "没有找到客户，请更换关键词或新建"}</option>{choices.map(customer => <option key={customer.id} value={customer.id}>{[customer.name, customer.wechat ? `微信 ${customer.wechat}` : "", customer.phone, !customer.wechat && !customer.phone ? `档案 ${customer.id.slice(-8)}` : ""].filter(Boolean).join(" · ")}</option>)}</select></label>
+        {customerId && <FixedOrderOwner service={service} block={serviceBlock}
+          hint={service.owner ? `当前客服为「${service.owner.ownerName}」，只能关联同一负责人名下的订单。` : "关联后仍由原订单负责人跟进。"} />}
         {hasMore && <p className="text-xs text-muted-foreground">仅显示前 30 位，请输入更具体的关键词。</p>}
       </>}
     </div> : <div className="grid gap-3 sm:grid-cols-2">
+      <p className="text-xs text-muted-foreground sm:col-span-2">为这笔订单补建档案后，原订单负责人将成为该客户的专属客服。</p>
       <label className="grid gap-1.5 text-sm sm:col-span-2">客户姓名（必填）<Input className="min-h-11" maxLength={100} value={name} disabled={busy || disabled} onChange={event => setName(event.target.value)} /></label>
       <label className="grid gap-1.5 text-sm">微信号（选填）<Input className="min-h-11" maxLength={100} value={wechat} disabled={busy || disabled} onChange={event => setWechat(event.target.value)} /></label>
       <label className="grid gap-1.5 text-sm">手机号（选填）<Input className="min-h-11" type="tel" maxLength={50} value={phone} disabled={busy || disabled} onChange={event => setPhone(event.target.value)} /></label>

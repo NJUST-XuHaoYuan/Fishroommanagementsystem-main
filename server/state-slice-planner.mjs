@@ -57,7 +57,7 @@ const GENERIC_STATE_PATCH_DEPENDENCIES = Object.freeze({
     "customers",
   ],
   shipments: ["systemSettings", "sites", "personnel", "stock", "orders", "shipments"],
-  customers: ["customers", "orders"],
+  customers: ["customers", "orders", "personnel"],
   customerSources: ["customerSources"],
 });
 

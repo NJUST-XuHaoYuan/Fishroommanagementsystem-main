@@ -164,7 +164,10 @@ export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, 
     linkedCustomer, canManageCustomer: !customerBlockedReason, canCreateCustomer: !customerBlockedReason && canCreateCustomer,
     customerBlockedReason, approvalBlockedReason,
     customerEvidence,
-    currentOrder: Object.fromEntries(["id", "orderNo", "date", "createdAt", "customerId", "contactPersonnelId", "contactPerson"].map((key) => [key, order[key] ?? ""])),
+    currentOrder: {
+      ...Object.fromEntries(["id", "orderNo", "date", "createdAt", "customerId", "contactPerson"].map((key) => [key, order[key] ?? ""])),
+      contactPersonnelId: text(order.contactPersonnelId) || text(resolveNewCustomerOrderOwner(state.personnel, order)?.id),
+    },
     policyEffectiveDate: NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE,
     policyNote: "仅适用于 2026 年 10 月 1 日起创建的订单，按核销商品实收月份计提，退款在核销月份扣回；新客 5% 替代普通个人 0.2% 和团队公共池 0.3%。",
   };
