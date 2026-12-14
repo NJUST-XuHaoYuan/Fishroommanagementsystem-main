@@ -1,6 +1,57 @@
-.privacy-page { padding: 24px 20px calc(32px + env(safe-area-inset-bottom)); background: var(--surface); }
-.privacy-title { font-size: 24px; font-weight: 700; }
-.privacy-date { margin-top: 8px; color: var(--muted); font-size: 13px; }
-.privacy-heading { margin-top: 28px; margin-bottom: 8px; font-size: 16px; font-weight: 700; }
-.privacy-text { font-size: 14px; line-height: 1.85; color: var(--ink-soft); overflow-wrap: anywhere; }
-.privacy-link { display: flex; min-height: 48px; margin-top: 24px; align-items: center; text-align: left; color: var(--brand-dark); font-size: 14px; }
+.privacy-page {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 28px calc(var(--gutter) + 4px) calc(32px + env(safe-area-inset-bottom));
+  background: var(--surface);
+}
+
+.privacy-title {
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 36px;
+  letter-spacing: 1px;
+}
+
+.privacy-date {
+  margin-top: 6px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.privacy-heading {
+  margin: 24px 0 8px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 24px;
+}
+
+.privacy-text {
+  color: var(--ink-soft);
+  font-size: 15px;
+  line-height: 26px;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.privacy-page .privacy-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 52px;
+  margin: 24px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--line-soft);
+  text-align: left;
+  color: var(--brand);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  transition: background-color var(--motion);
+}
+
+.privacy-link.button-hover { background: var(--canvas); }

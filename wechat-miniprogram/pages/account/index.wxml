@@ -2,8 +2,13 @@
   <view class="page-back-row">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>分类目录</text></button>
   </view>
+  <view class="account-plate">
+    <image class="account-engraving" src="/assets/marine-engraving.jpg" mode="scaleToFill" aria-hidden="true" />
+    <view class="account-mark">
+      <image class="account-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
+    </view>
+  </view>
   <view class="account-identity">
-    <image class="account-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
     <view class="account-brand-name">海洋森林</view>
     <view wx:if="{{checking}}" class="account-status" role="status">正在确认账号状态</view>
     <view wx:elif="{{customer}}" class="account-status">微信已登录</view>

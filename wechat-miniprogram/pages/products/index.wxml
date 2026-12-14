@@ -48,28 +48,30 @@
     </view>
 
     <view wx:else>
-      <view class="category-band">
-        <view class="category-copy">
-          <view class="category-title">{{categoryInfo.label}}</view>
-          <view class="category-products">{{categoryInfo.productCount}} 款商品 · 所在地 · {{selectedSiteName}}</view>
+      <view class="product-tools">
+        <view class="category-band">
+          <view class="category-copy">
+            <view class="category-title">{{categoryInfo.label}}</view>
+            <view class="category-products">{{categoryInfo.productCount}} 款商品 · 所在地 · {{selectedSiteName}}</view>
+          </view>
+          <view class="category-total">
+            <text class="category-number">{{categoryInfo.specimenCount}}</text>
+            <text class="category-unit">{{categoryInfo.unit}}可选</text>
+          </view>
         </view>
-        <view class="category-total">
-          <text class="category-number">{{categoryInfo.specimenCount}}</text>
-          <text class="category-unit">{{categoryInfo.unit}}可选</text>
-        </view>
-      </view>
 
-      <view class="search-box">
-        <view class="search-icon" aria-hidden="true"></view>
-        <input
-          class="search-input"
-          value="{{keyword}}"
-          placeholder="搜索商品、学名、规格或产地"
-          placeholder-class="search-placeholder"
-          confirm-type="search"
-          bindinput="onSearchInput"
-        />
-        <button wx:if="{{keyword}}" class="search-clear" bindtap="onClearSearch">清除</button>
+        <view class="search-box">
+          <view class="search-icon" aria-hidden="true"></view>
+          <input
+            class="search-input"
+            value="{{keyword}}"
+            placeholder="搜索商品、学名、规格或产地"
+            placeholder-class="search-placeholder"
+            confirm-type="search"
+            bindinput="onSearchInput"
+          />
+          <button wx:if="{{keyword}}" class="search-clear" bindtap="onClearSearch">清除</button>
+        </view>
       </view>
 
       <view class="product-head">

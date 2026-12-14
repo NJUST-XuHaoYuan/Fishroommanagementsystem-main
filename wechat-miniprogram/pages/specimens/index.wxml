@@ -110,19 +110,15 @@
             <view class="specimen-number">编号 {{item.code || (item.grouped ? '未单独编号' : '未设置')}}</view>
             <view wx:if="{{item.notes}}" class="specimen-note">备注：{{item.notes}}</view>
             <view class="specimen-footer">
-              <view class="specimen-price-stack">
-                <view class="specimen-price">{{item.priceText}}<text class="price-unit"> / {{item.unit}}</text></view>
-                <view wx:if="{{item.isSpecialPrice}}" class="specimen-original-price">{{item.defaultPriceText}}</view>
-              </view>
-              <text class="record-arrow" aria-hidden="true">›</text>
+              <view class="specimen-price">{{item.priceText}}<text class="price-unit"> / {{item.unit}}</text></view>
+              <view wx:if="{{item.isSpecialPrice}}" class="specimen-original-price">{{item.defaultPriceText}}</view>
             </view>
           </view>
         </view>
 
         <view class="latest-record">
-          <view class="record-copy">
-            <text class="record-label">{{item.grouped ? '共同记录 · ' + item.quantity + ' ' + item.unit : '查看维护记录'}}</text>
-          </view>
+          <text class="record-label">{{item.grouped ? '共同记录 · ' + item.quantity + ' ' + item.unit : '查看维护记录'}}</text>
+          <text class="record-arrow" aria-hidden="true">›</text>
         </view>
       </view>
     </view>

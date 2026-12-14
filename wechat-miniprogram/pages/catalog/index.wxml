@@ -50,7 +50,10 @@
   </view>
 
   <view class="catalog-site-filter">
-    <text class="catalog-site-label">所在地</text>
+    <view class="catalog-site-label">
+      <image class="site-pin" src="/assets/site-pin.svg" aria-hidden="true" />
+      <text>所在地</text>
+    </view>
     <view class="catalog-site-options">
       <button
         wx:for="{{siteOptions}}"
@@ -120,16 +123,14 @@
       class="major-section {{major.tone}}"
     >
       <view class="major-header">
-        <view class="major-heading">
-          <view class="major-swatch" aria-hidden="true"></view>
-          <view class="major-title">{{major.label}}</view>
+        <view class="major-plate" aria-hidden="true">
+          <image class="engraving" src="/assets/marine-engraving.jpg" mode="scaleToFill" aria-hidden="true" />
         </view>
+        <view class="major-title">{{major.label}}</view>
         <view class="major-summary">
-          <text class="summary-value">{{major.categoryCount}}</text>
-          <text> 小类</text>
-          <text class="summary-divider">·</text>
-          <text class="summary-value">{{major.specimenCount}}</text>
-          <text> {{major.unit}}</text>
+          <view><text class="summary-value">{{major.categoryCount}}</text> 小类</view>
+          <view class="summary-divider" aria-hidden="true"></view>
+          <view><text class="summary-value">{{major.specimenCount}}</text> {{major.unit}}</view>
         </view>
       </view>
 

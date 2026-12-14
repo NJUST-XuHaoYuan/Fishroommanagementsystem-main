@@ -65,6 +65,24 @@ test("catalog and products retain the brand, shopping purpose and original sloga
   assert.ok(total < 100 * 1024, "brand artwork should remain lightweight as a set");
 });
 
+test("the catalog and member center share local artwork and keep the logo separate from the engraving", async () => {
+  const account = await readFile(new URL("../account/index.wxml", base), "utf8");
+  const products = await readFile(new URL("../products/index.wxml", base), "utf8");
+  for (const page of [template, account, products]) {
+    assert.match(page, /<image\b[^>]*src="\/assets\/brand-logo\.jpg"[^>]*mode="aspectFit"[^>]*aria-label="海洋森林 Marine Forest"/);
+  }
+  for (const page of [template, account]) {
+    assert.match(page, /<image\b[^>]*src="\/assets\/marine-engraving\.jpg"[^>]*aria-hidden="true"/);
+  }
+  const print = await readFile(new URL("../../assets/marine-engraving.jpg", base));
+  assert.equal(print.readUInt16BE(0), 0xffd8);
+  assert.ok(print.length < 400 * 1024, "share a compressed illustration across the two pages");
+  assert.match(template, /src="\/assets\/site-pin\.svg"/);
+  const pin = await readFile(new URL("../../assets/site-pin.svg", base), "utf8");
+  assert.match(pin, /<svg\b/);
+  assert.doesNotMatch(pin, /<image\b|href=/);
+});
+
 test("category tap preserves the existing product route and encodes category keys", async () => {
   let definition;
   const routes = [];
