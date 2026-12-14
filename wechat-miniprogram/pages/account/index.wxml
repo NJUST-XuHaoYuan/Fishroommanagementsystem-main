@@ -4,10 +4,14 @@
   </view>
   <block wx:if="{{customer || checking}}">
     <view class="account-plate">
-      <image class="account-fish account-regal" src="/assets/member-regal.jpg" mode="aspectFit" aria-hidden="true" />
-      <image class="account-fish account-firefish" src="/assets/member-firefish.jpg" mode="aspectFit" aria-hidden="true" />
-      <image class="account-fish account-tang" src="/assets/member-tang.jpg" mode="aspectFit" aria-hidden="true" />
-      <image class="account-fish account-angel" src="/assets/member-angel.jpg" mode="aspectFit" aria-hidden="true" />
+      <view class="account-edge account-edge-left" aria-hidden="true">
+        <image class="account-print" src="/assets/marine-engraving.jpg" mode="widthFix" aria-hidden="true" />
+      </view>
+      <view class="account-edge account-edge-right" aria-hidden="true">
+        <image class="account-print" src="/assets/marine-engraving.jpg" mode="widthFix" aria-hidden="true" />
+      </view>
+      <image class="account-reef account-reef-left" src="/assets/marine-engraving.jpg" mode="widthFix" aria-hidden="true" />
+      <image class="account-reef account-reef-right" src="/assets/marine-engraving.jpg" mode="widthFix" aria-hidden="true" />
       <image class="account-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
       <view class="account-identity">
         <view class="account-brand-name">海洋森林</view>

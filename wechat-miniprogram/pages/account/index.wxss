@@ -78,101 +78,76 @@
   .login-form .login-consent .login-privacy-link { font-size: 13px; }
 }
 
-/* Let the logo and the two text lines set the height of the entire print. */
+/* The header and all four cutouts scale with the same 600px page width. */
 .account-plate {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  height: min(55vw, 330px);
   overflow: hidden;
-  isolation: isolate;
   background: var(--surface);
 }
 
-.account-fish {
+/* Plain side crops for renderers without clipping support. */
+.account-edge {
   position: absolute;
-  display: block;
-  pointer-events: none;
-  mix-blend-mode: multiply;
-  filter: contrast(1.06);
-}
-
-/* The rear pair looks inward toward the mark. */
-.account-regal {
-  top: 1%;
-  left: -17.5%;
-  width: 54%;
-  height: 64%;
-}
-
-.account-firefish {
   top: 0;
-  left: 61%;
-  width: 47%;
-  height: 69%;
-  filter: contrast(1.1);
-  transform: scaleX(-1);
+  bottom: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
-/* Both foreground prints have the same proportions. Keep their contours aligned
-   with the artwork as the header grows up to its 600px width limit. */
-.account-tang,
-.account-angel {
-  --print-width: calc(min(25vw, 150px) + 81px);
-  width: var(--print-width);
-  height: calc(var(--print-width) * 0.671);
-}
+.account-edge-left { left: 0; width: 26.2%; }
+.account-edge-right { right: 0; width: 31.5%; }
+.account-print { position: absolute; top: 0; display: block; width: 300%; }
+.account-edge-left .account-print { left: 0; }
+.account-edge-right .account-print { right: 0; }
+.account-reef { display: none; }
 
-.account-tang { bottom: -1.5%; right: 69.5%; }
-.account-angel { bottom: 0; left: 68.5%; }
-
-/* Follow the dorsal fins so the foreground hides the rear fish, without a white rectangle. */
+/* The polygons follow the fins in the 820 × 1160 manual cover. The lower
+   pair keeps the coral beneath each fish, with no slivers of adjacent rows. */
 @supports (clip-path: polygon(0 0, 100% 0, 0 100%)) {
-  .account-tang,
-  .account-angel { mix-blend-mode: normal; }
-
-  .account-tang {
-    clip-path: polygon(0 34%, 21% 36%, 28% 29.5%, 34% 22.5%, 40% 18.5%, 46% 14.7%,
-      53% 11.5%, 60% 9.8%, 65% 10%, 72% 12.5%, 77% 20%, 100% 20%, 100% 100%, 0 100%);
+  .account-edge { width: 100%; }
+  .account-print { top: -2%; }
+  .account-edge-left .account-print {
+    width: 97%;
+    clip-path: polygon(0% 0%, 33.41% 0%, 33.41% 18.1%, 14.63% 17.84%, 10.85% 15.69%,
+      8.9% 15.43%, 6.34% 15.52%, 0% 16.47%);
   }
-
-  .account-angel {
-    clip-path: polygon(0 20%, 24% 20%, 31% 16%, 37% 12.5%, 44% 10%, 52% 8.8%,
-      60% 9%, 68% 10.2%, 74% 12.2%, 80% 15.7%, 89% 22%, 100% 22%, 100% 100%, 0 100%);
+  .account-edge-right .account-print {
+    width: 96%;
+    clip-path: polygon(66.46% 0%, 100% 0%, 100% 18.45%, 97.32% 18.53%, 93.05% 18.79%,
+      88.54% 19.57%, 82.68% 19.48%, 79.15% 20.52%, 66.46% 20.26%);
   }
-}
-
-@media (min-width: 460px) {
-  .account-firefish { left: 63%; }
-  .account-angel { left: 70%; }
-}
-
-/* Tint the black linework only. Older renderers can show the unmodified prints. */
-@supports (mix-blend-mode: screen) {
-  .account-plate::after {
-    content: "";
+  .account-reef {
     position: absolute;
-    inset: 0;
-    background: var(--engraving);
-    mix-blend-mode: screen;
+    bottom: 0;
+    display: block;
     pointer-events: none;
   }
+  .account-reef-left {
+    left: 0;
+    width: 89%;
+    transform: translateY(32.33%);
+    clip-path: polygon(0% 40.95%, 2.93% 40.26%, 6.22% 39.05%, 8.17% 38.28%, 10.73% 37.93%,
+      12.56% 38.02%, 14.27% 39.22%, 15.85% 39.91%, 17.93% 40.78%, 20.73% 41.9%,
+      22.93% 44.05%, 25.49% 46.03%, 32.56% 46.03%, 32.56% 69.14%, 0% 69.14%);
+  }
+  .account-reef-right {
+    right: 0;
+    width: 90.25%;
+    transform: translateY(6.64%);
+    clip-path: polygon(55.24% 74.05%, 65.37% 74.05%, 67.2% 69.31%, 68.54% 68.79%, 70.85% 68.28%,
+      73.17% 68.02%, 75.85% 68.02%, 79.76% 68.28%, 82.44% 68.45%, 84.51% 67.93%,
+      86.34% 67.5%, 88.41% 66.98%, 90.49% 66.55%, 93.54% 66.9%, 100% 69.91%,
+      100% 100%, 55.24% 100%);
+  }
 }
 
-.account-logo {
-  display: block;
-  position: relative;
-  top: -4px;
-  z-index: 1;
-  width: 29%;
-  height: 28vw;
-  max-height: 168px;
-  margin: 0 auto;
-}
-
-.account-identity {
-  position: relative;
-  z-index: 1;
-  padding: 6px var(--gutter) 28px;
-  text-align: center;
-}
+.account-logo { position: relative; display: block; width: 32%; height: 56%; flex-shrink: 0; }
+.account-identity { position: relative; padding-bottom: 12px; text-align: center; }
 
 .account-plate + .account-error { margin: 0 var(--gutter) 12px; text-align: center; }
 

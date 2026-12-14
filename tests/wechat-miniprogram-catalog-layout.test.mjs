@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -56,14 +56,18 @@ test("catalog and products retain the brand, shopping purpose and original sloga
   assert.match(slogan, /<path\b/);
   assert.doesNotMatch(slogan, /<(?:rect|image|filter)\b|background:/);
   assert.doesNotMatch(globalStyles, /\.nav-brand-slogan-image\s*\{[^}]*(?:filter|background)\s*:/);
-  let total = Buffer.byteLength(slogan);
-  for (const name of ["brand-logo.jpg", "brand-slogan-zh.jpg", "brand-slogan-en.jpg"]) {
-    const asset = await readFile(new URL(`../../assets/${name}`, base));
-    assert.equal(asset.readUInt16BE(0), 0xffd8, `${name} must be a JPEG`);
-    assert.ok(asset.length < 200 * 1024, `${name} exceeds the image budget`);
-    total += asset.length;
-  }
-  assert.ok(total < 100 * 1024, "brand artwork should remain lightweight as a set");
+  const logo = await readFile(new URL("../../assets/brand-logo.jpg", base));
+  assert.equal(logo.readUInt16BE(0), 0xffd8);
+  assert.ok(logo.length + Buffer.byteLength(slogan) < 100 * 1024, "brand artwork should remain lightweight");
+});
+
+test("all local pictures and media together fit the WeChat package budget", async () => {
+  const root = new URL("../../", base);
+  const media = /\.(?:jpe?g|png|svg|webp|gif|flac|m4a|ogg|ape|amr|wma|wav|mp3|mp4|aac|aiff|caf)$/i;
+  const paths = (await readdir(root, { recursive: true })).filter(path => media.test(path));
+  const files = await Promise.all(paths.map(async path => [path, (await readFile(new URL(path, root))).length]));
+  const bytes = files.reduce((sum, [, size]) => sum + size, 0);
+  assert.ok(bytes < 200 * 1024, "Total " + bytes + " bytes exceeds the package media limit. " + JSON.stringify(files));
 });
 
 test("the catalog and member login reuse the manual cover with a separate brand mark", async () => {
@@ -77,7 +81,7 @@ test("the catalog and member login reuse the manual cover with a separate brand 
   assert.match(account, /class="cover-logo" src="\/assets\/brand-logo\.jpg" mode="aspectFit"/);
   const print = await readFile(new URL("../../assets/marine-engraving.jpg", base));
   assert.equal(print.readUInt16BE(0), 0xffd8);
-  assert.ok(print.length < 400 * 1024, "keep the shared illustration compressed");
+  assert.ok(print.length < 170 * 1024, "reserve room for the logo and icons");
   assert.match(template, /src="\/assets\/site-pin\.svg"/);
   const pin = await readFile(new URL("../../assets/site-pin.svg", base), "utf8");
   assert.match(pin, /<svg\b/);
@@ -97,27 +101,21 @@ test("guest login stays inside the cover and reading the privacy notice is separ
   assert.match(account, /<button wx:if="\{\{customer \|\| checking\}\}" class="account-row" bindtap="onPrivacyTap"/);
 });
 
-test("the compact member heading frames the logo and status with two facing pairs", async () => {
+test("the signed-in heading frames the brand with both full-height sides of the shared cover", async () => {
   const account = await readFile(new URL("../account/index.wxml", base), "utf8");
   const header = account.match(/<block wx:if="\{\{customer \|\| checking\}\}">([\s\S]*?)<\/block>/)?.[1];
   assert.ok(header);
   assert.match(header, /class="account-logo"[\s\S]*class="account-identity"[\s\S]*class="account-status"/);
-  const fish = [...header.matchAll(/<image\b[^>]*class="account-fish account-(\w+)"[^>]*src="\/assets\/member-(\w+)\.jpg"[^>]*mode="aspectFit"[^>]*aria-hidden="true"/g)];
-  assert.deepEqual(fish.map(([, name]) => name), ["regal", "firefish", "tang", "angel"]);
+  assert.match(header, /account-edge-left[\s\S]*account-edge-right/);
+  assert.equal((header.match(/class="account-print" src="\/assets\/marine-engraving\.jpg" mode="widthFix" aria-hidden="true"/g) || []).length, 2);
+  assert.doesNotMatch(header, /assets\/member-|https?:\/\//);
   const accountStyles = await readFile(new URL("../account/index.wxss", base), "utf8");
-  assert.match(accountStyles, /\.account-firefish\s*\{[^}]*transform:\s*scaleX\(-1\)/);
-  assert.doesNotMatch(accountStyles, /\.account-(regal|tang|angel)\s*\{[^}]*scaleX\(-1\)/);
-  assert.match(accountStyles, /\.account-tang\s*\{[^}]*clip-path:\s*polygon\(/);
-  assert.match(accountStyles, /\.account-angel\s*\{[^}]*clip-path:\s*polygon\(/);
-  const sizes = {};
-  for (const [, name, file] of fish) {
-    assert.equal(file, name);
-    const asset = await readFile(new URL("../../assets/member-" + name + ".jpg", base));
-    assert.equal(asset.readUInt16BE(0), 0xffd8);
-    sizes[name] = asset.length;
-  }
-  assert.ok(sizes.regal + sizes.firefish < 350 * 1024, "keep the original pair compact");
-  assert.ok(sizes.tang + sizes.angel < 160 * 1024, "keep the two smaller prints compact");
+  assert.match(accountStyles, /\.account-edge\s*\{[^}]*top: 0;[^}]*bottom: 0;[^}]*overflow: hidden;/);
+  assert.equal((header.match(/class="account-reef account-reef-(?:left|right)" src="\/assets\/marine-engraving\.jpg" mode="widthFix" aria-hidden="true"/g) || []).length, 2);
+  assert.match(accountStyles, /\.account-edge-left \.account-print\s*\{[^}]*left: 0;/);
+  assert.match(accountStyles, /\.account-edge-right \.account-print\s*\{[^}]*right: 0;/);
+  assert.match(accountStyles, /\.account-reef\s*\{[^}]*bottom: 0;/);
+  assert.equal((accountStyles.match(/clip-path: polygon\([^)]*\);/g) || []).length, 4);
 });
 
 test("category tap preserves the existing product route and encodes category keys", async () => {
