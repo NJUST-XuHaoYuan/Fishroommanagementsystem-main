@@ -1,16 +1,6 @@
-/* Keep the white paper and two accent inks scoped to the catalog. */
 .catalog-page {
-  --ink: #1c2226;
-  --ink-soft: #424a4e;
-  --muted: #616a70;
-  --line: #dce0e2;
-  --line-soft: #e9ebec;
-  --surface-soft: #f4f5f5;
-  --brand: #18715a;
-  --brand-dark: #13614e;
-  --brand-soft: #edf6f2;
+  --surface-soft: #f4f6f9;
   background: var(--surface);
-  color: var(--ink);
 }
 
 .catalog-page .custom-nav {
@@ -43,9 +33,9 @@
 
 .catalog-service-id {
   min-width: 0;
-  color: var(--ink);
+  color: var(--ink-soft);
   font-size: 14px;
-  font-weight: 550;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -178,7 +168,7 @@
   justify-content: center;
   min-height: 88px;
   padding: 12px 132px 12px 4px;
-  border-top: 1px solid var(--ink);
+  border-top: 1px solid var(--engraving);
   border-bottom: 1px solid var(--line);
   background: var(--surface);
   color: var(--engraving);
@@ -278,7 +268,7 @@
 .minor-grid .minor-link:nth-last-child(2):nth-child(odd) { border-color: transparent; }
 
 .minor-grid .minor-link.minor-link-hover { background: var(--surface-soft); }
-.minor-arrow { width: 7px; height: 7px; flex-basis: 7px; color: #687379; }
+.minor-arrow { width: 7px; height: 7px; flex-basis: 7px; }
 .minor-copy { min-width: 0; }
 .minor-name { font-size: 16px; font-weight: 500; line-height: 23px; overflow-wrap: anywhere; }
 .minor-meta { margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 18px; }

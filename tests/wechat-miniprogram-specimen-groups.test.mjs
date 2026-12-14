@@ -184,6 +184,13 @@ test("stock cards show blue identifiers, red notes and location labels, but no i
   assert.match(detail, /备注：\{\{specimen.notes\}\}/);
 });
 
+test("specimen status colors stay independent of the navigation palette", async () => {
+  const styles = await read("app.wxss");
+  assert.match(styles, /\.specimen-tag\s*\{[^}]*background: var\(--healthy-soft\);[^}]*color: var\(--healthy\)/);
+  assert.match(styles, /\.specimen-tag\.arrival\s*\{[^}]*background: var\(--gold-soft\);[^}]*color: var\(--gold\)/);
+  assert.match(styles, /\.specimen-tag\.special[^{]*\{[^}]*background: var\(--coral-soft\);[^}]*color: var\(--price\)/);
+});
+
 test("return navigation overrides native sizing and all three levels render wrapping multi-tags", async () => {
   const products = await read("pages/products/index.wxml");
   const styles = await read("pages/products/index.wxss");

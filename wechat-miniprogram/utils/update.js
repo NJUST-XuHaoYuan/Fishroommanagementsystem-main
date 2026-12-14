@@ -21,7 +21,7 @@ function createUpdateController(wxApi) {
       showCancel: offersUpdate,
       confirmText: offersUpdate ? "立即更新" : "知道了",
       cancelText: "稍后",
-      confirmColor: "#07544e",
+      confirmColor: "#254f90",
       success(result) {
         if (offersUpdate && result.confirm && ready && !applying) {
           applying = true;

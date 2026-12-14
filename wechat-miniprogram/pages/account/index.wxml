@@ -15,7 +15,7 @@
     <view wx:else class="account-subtitle">微信登录后可申请会员、查看订单积分</view>
     <view wx:if="{{!customer && !checking}}" class="login-form">
       <checkbox-group bindchange="onConsentChange">
-        <label class="consent-label"><checkbox value="privacy" checked="{{accepted}}" color="#07544e" />阅读并同意隐私说明</label>
+        <label class="consent-label"><checkbox value="privacy" checked="{{accepted}}" color="#254f90" />阅读并同意隐私说明</label>
       </checkbox-group>
       <button class="login-privacy-link" bindtap="onPrivacyTap">查看隐私说明</button>
       <button class="account-primary" bindtap="onLoginTap" disabled="{{busy || !accepted}}" loading="{{busy}}">微信登录</button>
@@ -67,7 +67,7 @@
         placeholder-class="membership-placeholder" maxlength="120" aria-label="昵称" bindinput="onApplicationNameChange"
         bindblur="onApplicationNameChange" bindchange="onApplicationNameChange" disabled="{{applying || busy}}" />
       <checkbox-group bindchange="onApplicationConsentChange">
-        <label class="consent-label membership-consent"><checkbox value="membership-privacy" checked="{{applicationAccepted}}" color="#07544e" disabled="{{applying || busy}}" />同意会员登记隐私说明</label>
+        <label class="consent-label membership-consent"><checkbox value="membership-privacy" checked="{{applicationAccepted}}" color="#254f90" disabled="{{applying || busy}}" />同意会员登记隐私说明</label>
       </checkbox-group>
       <button class="membership-link" bindtap="onPrivacyTap" disabled="{{applying || busy}}">查看会员登记隐私说明</button>
       <view wx:if="{{applicationError}}" class="account-error" role="alert">{{applicationError}}</view>

@@ -130,7 +130,7 @@ Page({
       title: deleting ? "注销账号？" : "退出登录？",
       content: deleting ? "将删除小程序账号、解除会员关联并退出所有设备。已产生的业务订单和积分记录会保留。" : "退出后仍可浏览鱼单。",
       confirmText: deleting ? "确认注销" : "退出登录",
-      confirmColor: deleting ? "#b43232" : "#07544e",
+      confirmColor: deleting ? "#b43232" : "#254f90",
       success: async (result) => {
         if (!result.confirm || this.data.busy || this.data.checking || this.data.applying) return;
         this.setData({ busy: true, error: "" });

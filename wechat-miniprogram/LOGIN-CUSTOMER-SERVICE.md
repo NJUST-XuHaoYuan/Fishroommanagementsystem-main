@@ -3,7 +3,7 @@
 ## Scope
 
 - Catalog, search, specimen history and customer service remain available without login.
-- Home adds customer service and My Account entries. Product and stock lists contain no customer-service actions. Product consultation is on detail only, with a fully floating, safe-area-aware 64px round brand-green button at the lower right. A white Lucide headset icon sits above a visible customer-service label; the button also has an accessible name. There is no full-width background behind it.
+- When enabled, native customer service is available from Home and the detail page. Product and stock lists contain no customer-service actions. The detail page uses a floating, safe-area-aware 64px round blue button at the lower right. A white Lucide headset icon sits above a visible customer-service label. The button also has an accessible name. There is no full-width background behind it.
 - Detail inquiries carry the corresponding specimen or identical-stock group link, with a photo and descriptive title. Customers no longer need to copy selection codes; business specimen numbers remain visible.
 - Login uses `wx.login` and the server-side WeChat `code2Session` endpoint, not profile or phone-number authorization.
 - Accounts are independent of staff, personnel, orders and management privileges. No automatic customer/order association is performed.

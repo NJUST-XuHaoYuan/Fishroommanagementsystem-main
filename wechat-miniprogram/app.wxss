@@ -1,23 +1,25 @@
 page {
-  --ink: #172528;
-  --ink-soft: #394b50;
-  --muted: #5e6d73;
-  --line: #d9dfe1;
-  --line-soft: #e8eced;
-  --line-strong: #637479;
+  --ink: #1d2532;
+  --ink-soft: #414c5c;
+  --muted: #5f697a;
+  --line: #dce1e9;
+  --line-soft: #e8ebf0;
+  --line-strong: #697484;
   --canvas: #f5f6f7;
   --surface: #fff;
-  --surface-soft: #f0f3f4;
-  --brand: #066b62;
-  --brand-dark: #07554f;
-  --brand-soft: #e6f4f0;
-  --brand-border: #bbd9d3;
+  --surface-soft: #f2f5f8;
+  --engraving: #183467;
+  --brand: #254f90;
+  --brand-dark: #203e75;
+  --brand-soft: #eef3fb;
+  --brand-border: #c4d2e7;
+  --healthy: #07554f;
+  --healthy-soft: #e6f4f0;
   --coral: #93483f;
   --coral-soft: #fcf1ee;
   --gold: #805910;
   --gold-soft: #fcf5df;
   --price: #ac442d;
-  --engraving: #1c3765;
   --display: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", serif;
   --gutter: 16px;
   --radius: 12px;
@@ -90,9 +92,9 @@ page {
 
 .nav-brand-name {
   display: block;
-  color: var(--ink);
+  color: var(--engraving);
   font-size: 22px;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: 1px;
   line-height: 28px;
   white-space: nowrap;
@@ -101,9 +103,9 @@ page {
 .nav-brand-purpose {
   display: block;
   flex: 0 0 auto;
-  color: var(--brand-dark);
+  color: #36598c;
   font-size: 22px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0;
   line-height: 28px;
   white-space: nowrap;
@@ -129,7 +131,7 @@ page {
 .nav-brand-slogan-en {
   display: block;
   flex: 0 0 auto;
-  color: var(--brand-dark);
+  color: #4b5c79;
   font-family: Georgia, "Times New Roman", serif;
   font-size: 14px;
   font-style: italic;
@@ -302,7 +304,7 @@ button:focus-visible, [role="button"]:focus-visible {
 }
 
 .media-preview-toggle-hover {
-  background: rgba(7, 84, 78, 0.94);
+  background: var(--brand-dark);
 }
 
 .preview-play-icon {
@@ -457,8 +459,8 @@ button:focus-visible, [role="button"]:focus-visible {
   max-width: 100%;
   padding: 2px 6px;
   border-radius: 5px;
-  background: var(--brand-soft);
-  color: var(--brand-dark);
+  background: var(--healthy-soft);
+  color: var(--healthy);
   font-size: 11px;
   font-weight: 500;
   line-height: 17px;

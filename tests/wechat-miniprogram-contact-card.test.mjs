@@ -133,7 +133,7 @@ test("list pages only present stock and navigate to detail without preparing cus
   }
 });
 
-test("the hidden detail consultation retains its message card and readable brand-green button", async () => {
+test("the hidden detail consultation retains its message card and readable brand button", async () => {
   for (const route of ["products", "specimens"]) {
     const template = await read(`pages/${route}/index.wxml`);
     const outerCard = template.match(new RegExp(`<view\\b[^>]*class="${route === "products" ? "product" : "specimen"}-card"[^>]*>`))[0];
