@@ -151,12 +151,14 @@ export function AIAssistantPanel() {
     <>
       <Button
         type="button"
-        size="icon"
-        className="fixed bottom-4 right-4 z-40 size-12 rounded-full bg-sky-600 shadow-lg hover:bg-sky-700"
+        variant="ghost"
+        aria-label="AI 助手"
+        className="size-11 text-primary sm:h-10 sm:w-auto"
         onClick={() => setOpen(true)}
         title="AI 助手"
       >
         <Bot className="size-5" />
+        <span className="hidden sm:inline">AI 助手</span>
       </Button>
 
       <Sheet open={open} onOpenChange={setOpen}>

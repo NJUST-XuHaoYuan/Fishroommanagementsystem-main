@@ -1,12 +1,13 @@
 import { batchPurchaseTotal } from "../utils/purchaseBatchDisplay";
 import brandLogo from "../../assets/marine-forest-logo.png";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { configuredOrderPackagingFee, DEFAULT_FISH_LIST_FOOTER_TEXT, Customer, isPaymentVerified, isPersonnelResigned, Order, Personnel, Product, PurchaseBatch, Shipment, Species, StockItem, StockLossRecord, TankGroup, useStore } from "../store";
 import { Card } from "./ui/card";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Textarea } from "./ui/textarea";
-import { Fish, PackageSearch, AlertTriangle, ShoppingBag, Truck, TrendingUp, Banknote, RotateCcw, Download, Settings2, CircleAlert, BadgeDollarSign } from "lucide-react";
+import { Banknote, RotateCcw, Download, Settings2, CircleAlert, Truck } from "lucide-react";
+import "./Dashboard.css";
 import { getInventoryOutStockIds, isPhysicallyInTank, normalizeInventoryId } from "../utils/inventory";
 import { toast } from "sonner";
 import { ALL_SITE_ID, getSites, matchesSite, normalizeSiteScope, siteName, stockMatchesSite } from "../utils/sites";
@@ -31,7 +32,7 @@ function todayDateString(): string {
 }
 
 function formatMoney(value: number): string {
-  return `¥${value.toFixed(2)}`;
+  return `¥${value.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
 }
 
 function addDays(date: Date, days: number): Date {
@@ -43,6 +44,30 @@ function addDays(date: Date, days: number): Date {
 function toLocalDateString(date: Date): string {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 10);
+}
+
+// Reserve space for the end date when the final interval is shorter than the others.
+function showDateLabel(index: number, count: number, step: number): boolean {
+  return index === 0 || index === count - 1 || (index % step === 0 && count - 1 - index >= step);
+}
+
+// Keep the detail panel on the inside of the plot near either edge.
+function chartTooltipPosition(x: number) {
+  return {
+    left: `${(x + 10) / 980 * 100}%`,
+    transform: x < 240 ? "translateX(0)" : x > 720 ? "translateX(-100%)" : "translateX(-50%)",
+  };
+}
+
+function DashboardPlot({ children, onLeave }: { children: ReactNode; onLeave: () => void }) {
+  return (
+    <>
+      <p className="overview-scroll-hint mt-3 text-xs text-muted-foreground">左右滑动查看完整趋势</p>
+      <div className="overview-plot mt-3">
+        <div className="relative" onMouseLeave={onLeave}>{children}</div>
+      </div>
+    </>
+  );
 }
 
 function shortDateLabel(date: string): string {
@@ -89,10 +114,10 @@ type DailyFinancePoint = {
 type DailyFinanceMetricKey = "received" | "unshippedRefund" | "shippedDamage" | "orderAmount";
 
 const FINANCE_SERIES: Array<{ key: DailyFinanceMetricKey; label: string; color: string; hint: string }> = [
-  { key: "orderAmount", label: "订单金额", color: "#0ea5e9", hint: "下单成交额，退款另列" },
-  { key: "received", label: "实收金额", color: "#10b981", hint: "按订单登记，含待核验收款" },
-  { key: "unshippedRefund", label: "退款金额", color: "#f43f5e", hint: "发货前登记的实际退款" },
-  { key: "shippedDamage", label: "报损与补发金额", color: "#f59e0b", hint: "发货后实际退款＋补发鱼售价" },
+  { key: "orderAmount", label: "订单金额", color: "#3076c6", hint: "下单成交额，退款另列" },
+  { key: "received", label: "登记收款", color: "#088574", hint: "含待核验收款" },
+  { key: "unshippedRefund", label: "退款金额", color: "#d5415d", hint: "发货前的实际退款" },
+  { key: "shippedDamage", label: "报损与补发金额", color: "#d08719", hint: "发货后退款及补发鱼售价" },
 ];
 
 type SalesMetricWarnings = {
@@ -1398,11 +1423,6 @@ function AdminDashboard() {
   const hoveredSalespersonX = hoveredSalespersonIndex !== null
     ? chartX(hoveredSalespersonIndex, dailySalespersonData.length)
     : 64;
-  const hoveredSalespersonTransform = hoveredSalespersonIndex === 0
-    ? "translateX(0)"
-    : hoveredSalespersonIndex === dailySalespersonData.length - 1
-      ? "translateX(-100%)"
-      : "translateX(-50%)";
   const salespersonLabelStep = Math.max(1, Math.ceil(dailySalespersonData.length / 8));
   const salespersonRangeTotal = dailySalespersonData.reduce((sum, point) => sum + point.total, 0);
   const allSalespeopleRangeTotal = dailySalespersonData.reduce((sum, point) => sum + point.allTotal, 0);
@@ -1424,11 +1444,6 @@ function AdminDashboard() {
   const hoveredFinanceX = hoveredFinanceIndex !== null
     ? 64 + (hoveredFinanceIndex / Math.max(dailyFinanceData.length - 1, 1)) * 876
     : 64;
-  const hoveredFinanceTransform = hoveredFinanceIndex === 0
-    ? "translateX(0)"
-    : hoveredFinanceIndex === dailyFinanceData.length - 1
-      ? "translateX(-100%)"
-      : "translateX(-50%)";
   const maxLossCount = Math.max(1, ...dailyLossData.map((point) => point.lostCount));
   const maxLossRate = Math.max(1, ...dailyLossData.map((point) => point.lossRate));
   const maxLossValue = Math.max(1, ...dailyLossData.map((point) => point.estimatedValue));
@@ -1439,11 +1454,6 @@ function AdminDashboard() {
   const hoveredLossX = hoveredLossIndex !== null
     ? chartX(hoveredLossIndex, dailyLossData.length)
     : 64;
-  const hoveredLossTransform = hoveredLossIndex === 0
-    ? "translateX(0)"
-    : hoveredLossIndex === dailyLossData.length - 1
-      ? "translateX(-100%)"
-      : "translateX(-50%)";
   const lossLabelStep = Math.max(1, Math.ceil(dailyLossData.length / 8));
   const lossRangeTotal = dailyLossData.reduce((sum, point) => sum + point.lostCount, 0);
   const lossRangeValue = dailyLossData.reduce((sum, point) => sum + point.estimatedValue, 0);
@@ -1459,9 +1469,9 @@ function AdminDashboard() {
   const financeLabelStep = Math.max(1, Math.ceil(dailyFinanceData.length / 8));
   const stockStatusTotal = Math.max(inTankNormal + inTankSold + inTankSick, 1);
   const stockStatusSegments = [
-    { key: "normal", label: "正常", value: inTankNormal, color: "bg-emerald-500", colorHex: "#10b981", textColor: "text-emerald-700", bgColor: "bg-emerald-50" },
-    { key: "sold", label: "已售", value: inTankSold, color: "bg-amber-400", colorHex: "#f59e0b", textColor: "text-amber-700", bgColor: "bg-amber-50" },
-    { key: "sick", label: "疾病", value: inTankSick, color: "bg-red-500", colorHex: "#ef4444", textColor: "text-red-700", bgColor: "bg-red-50" },
+    { key: "normal", label: "正常未售", value: inTankNormal, colorHex: "#138978" },
+    { key: "sold", label: "已售", value: inTankSold, colorHex: "#e6a23b" },
+    { key: "sick", label: "疾病未售", value: inTankSick, colorHex: "#dc5264" },
   ];
   let pieCursor = 0;
   const pieSegments = stockStatusSegments
@@ -1997,46 +2007,27 @@ function AdminDashboard() {
     }
   };
 
-  const cards = [
-    { label: "今日实收金额", value: formatMoney(todayReceived), icon: Banknote },
-    { label: "今日退款金额", value: formatMoney(todayUnshippedRefund), icon: RotateCcw },
-    { label: "今日报损与补发金额", value: formatMoney(todayShippedDamage), icon: CircleAlert },
-    { label: "今日出库登记", value: `${todayShippedOut} 条`, icon: Truck },
-    {
-      label: "库存健康鱼总价值",
-      value: healthyFishStockMetrics ? formatMoney(healthyFishStockMetrics.value) : "暂不可用",
-      description: healthyFishStockDescription,
-      icon: BadgeDollarSign,
-      className: "sm:col-span-2",
-    },
-    { label: "在缸鱼类", value: inFishStock, icon: Fish },
-    { label: "缸组/子缸", value: `${tankGroupCount} / ${subTankCount}`, icon: PackageSearch },
-    { label: "疾病观察中", value: sick, icon: AlertTriangle },
-    { label: "进行中订单", value: activeOrders, icon: ShoppingBag },
-    { label: "待发/运输中", value: pendingShipments, icon: Truck },
-    { label: "销售总额(¥)", value: totalRevenue.toFixed(0), icon: TrendingUp },
+  const todayMetrics = [
+    { label: "今日登记收款", note: "含待核验收款", value: formatMoney(todayReceived), icon: Banknote },
+    { label: "今日退款", note: "发货前的实际退款", value: formatMoney(todayUnshippedRefund), icon: RotateCcw },
+    { label: "今日报损与补发", note: "发货后退款及补发鱼售价", value: formatMoney(todayShippedDamage), icon: CircleAlert },
+    { label: "今日出库", note: "按出库登记的鱼只数量", value: `${todayShippedOut} 条`, icon: Truck },
   ];
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="fishroom-card rounded-2xl p-5 sm:p-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <div className="inline-flex rounded-full border bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
-            当前看板：{dashboardSiteId === ALL_SITE_ID ? "全部场地" : siteName(state, dashboardSiteId)}
-          </div>
-          <h2 className="fishroom-page-title mt-3">欢迎回来，{state.user?.username}</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            海水鱼房经营概览 · 当前看板：{dashboardSiteId === ALL_SITE_ID ? "全部场地" : siteName(state, dashboardSiteId)}
-          </p>
+    <div className="admin-overview flex min-w-0 flex-col gap-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 className="fishroom-page-title">经营概览</h2>
+          <span className="text-sm tabular-nums text-muted-foreground">{today}</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="fishroom-control flex items-center gap-2 rounded-lg border px-3 py-2 text-sm text-muted-foreground">
-            <span>看板范围</span>
+        <div className="overview-tools flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            看板范围
             <select
               value={dashboardSiteId}
               onChange={(event) => setDashboardSiteId(event.target.value)}
-              className="bg-transparent font-medium text-foreground outline-none"
+              className="fishroom-control h-[2.65rem] cursor-pointer rounded-lg border px-2 font-medium text-foreground"
             >
               <option value={ALL_SITE_ID}>全部场地</option>
               {sites.map((site) => (
@@ -2044,22 +2035,21 @@ function AdminDashboard() {
               ))}
             </select>
           </label>
-          <Button type="button" variant="outline" onClick={exportAvailableFishList} disabled={exportingFishList}>
-            <Download className="size-4 mr-1.5" />
-            {exportingFishList ? "导出中..." : "导出鱼单"}
-          </Button>
           <Button
             type="button"
             variant="outline"
-            size="icon"
             title="设置鱼单表格后的文字"
             onClick={() => setFishListSettingsOpen(true)}
           >
-            <Settings2 className="size-4" />
+            <Settings2 aria-hidden="true" className="size-4" />
+            鱼单说明设置
+          </Button>
+          <Button type="button" onClick={exportAvailableFishList} disabled={exportingFishList}>
+            <Download aria-hidden="true" className="size-4" />
+            {exportingFishList ? "导出中..." : "导出鱼单"}
           </Button>
         </div>
-      </div>
-      </div>
+      </header>
       {summaryError ? (
         <div className="flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between" role="alert">
           <span>{summaryError}</span>
@@ -2086,7 +2076,7 @@ function AdminDashboard() {
               value={fishListFooterDraft}
               onChange={(event) => setFishListFooterDraft(event.target.value)}
               placeholder="请输入鱼单表格后的说明文字"
-              className="min-h-[360px] font-mono text-sm"
+              className="min-h-44 max-h-[50dvh] text-sm leading-relaxed" aria-label="鱼单说明文字"
             />
           </div>
           <DialogFooter>
@@ -2099,26 +2089,23 @@ function AdminDashboard() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <div className="order-2 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
-        {cards.map((c) => {
-          const Icon = c.icon;
-          return (
-            <Card key={c.label} className={`fishroom-card fishroom-metric-card flex items-center gap-4 p-5 ${c.className ?? ""}`}>
-              <div className="fishroom-metric-icon flex size-12 shrink-0 items-center justify-center rounded-xl">
-                <Icon aria-hidden="true" className="size-6" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-muted-foreground">{c.label}</div>
-                <div className="mt-1 text-2xl font-semibold tracking-normal tabular-nums">{c.value}</div>
-                {c.description ? (
-                  <div className="mt-1 text-xs leading-5 text-muted-foreground">{c.description}</div>
-                ) : null}
-              </div>
-            </Card>
-          );
-        })}
-      </div>
-      <Card className="fishroom-card order-3 p-5">
+      <Card className="fishroom-card p-4 sm:p-5">
+        <dl className="overview-today grid gap-y-5">
+          {todayMetrics.map(({ icon: Icon, label, value, note }) => (
+            <div key={label}>
+              <dt className="flex items-center gap-2 text-sm font-medium">
+                <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                {label}
+              </dt>
+              <dd className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums">
+                {summaryLoading ? "…" : summaryError ? "—" : value}
+              </dd>
+              <dd className="mt-1 text-xs text-muted-foreground">{note}</dd>
+            </div>
+          ))}
+        </dl>
+      </Card>
+      <Card className="fishroom-card order-3 gap-0 p-4 sm:p-5">
         <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
           <div>
             <h3 className="text-base font-semibold">关注商品 / 物种</h3>
@@ -2131,6 +2118,7 @@ function AdminDashboard() {
               {(["species", "product"] as FocusMode[]).map((mode) => (
                 <button
                   key={mode}
+                  aria-pressed={focusMode === mode}
                   type="button"
                   onClick={() => {
                     setFocusMode(mode);
@@ -2139,7 +2127,7 @@ function AdminDashboard() {
                   }}
                   className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
                     focusMode === mode
-                      ? "bg-card text-primary"
+                      ? "bg-card text-primary shadow-sm"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -2148,10 +2136,12 @@ function AdminDashboard() {
               ))}
             </div>
             <input
+              type="search"
+              aria-label={focusMode === "species" ? "搜索物种或俗名" : "搜索商品、尺寸或产地"}
               value={focusSearch}
               onChange={(event) => setFocusSearch(event.target.value)}
               placeholder={focusMode === "species" ? "搜索物种/俗名..." : "搜索商品/尺寸/产地..."}
-              className="fishroom-control h-9 w-full rounded-lg border px-3 text-sm outline-none transition-colors focus:border-primary sm:w-56"
+              className="fishroom-control h-[2.65rem] w-full rounded-lg border px-3 text-sm transition-colors focus:border-primary sm:w-56"
             />
           </div>
         </div>
@@ -2171,10 +2161,11 @@ function AdminDashboard() {
                 <button
                   key={option.id}
                   type="button"
+                  aria-pressed={focusId === option.id}
                   onClick={() => setFocusId(option.id)}
                   className={`flex w-full items-center gap-3 border-b px-3 py-3 text-left transition-colors last:border-b-0 ${
                     focusId === option.id
-                      ? "bg-secondary text-secondary-foreground"
+                      ? "bg-primary/10 text-primary"
                       : "hover:bg-muted/40"
                   }`}
                 >
@@ -2319,43 +2310,35 @@ function AdminDashboard() {
           </div>
         </div>
       </Card>
-      <div className="order-1 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(360px,0.9fr)]">
-        <Card className="fishroom-card p-5">
-          <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-            <div>
-              <h3 className="text-base font-semibold">销售情况</h3>
-              <p className="text-xs text-muted-foreground">{financeRangeLabel} · 共 {financeDates.length} 天</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              {FINANCE_SERIES.map((series) => (
-                <span key={series.key} className="flex items-center gap-1.5 text-muted-foreground">
-                  <span className="size-2.5 rounded-full" style={{ backgroundColor: series.color }} />
-                  {series.label}
-                </span>
-              ))}
-            </div>
+      <div className="overview-grid order-1 grid min-w-0 grid-cols-1 gap-4">
+        <Card className="fishroom-card min-w-0 gap-0 p-4 sm:p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-1">
+            <h3 className="text-lg font-semibold">销售情况</h3>
+            <p className="text-sm tabular-nums text-muted-foreground">{financeRangeLabel} · 共 {financeDates.length} 天</p>
           </div>
           <DashboardDateFilter value={financeRange} today={today} onChange={setFinanceRange} />
-          <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <dl className="overview-finance grid gap-x-3 gap-y-4 border-t pt-4">
             {financeRangeTotals.map((item) => (
-              <div key={item.key} className="rounded-lg border bg-slate-50/60 px-3 py-2">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
+              <div key={item.key}>
+                <dt className="flex items-center gap-1.5 text-sm font-medium">
+                  <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
                   {item.label}
-                </div>
-                <div className="mt-1 font-mono text-sm font-semibold text-slate-900">{formatMoney(item.value)}</div>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">{item.hint}</p>
+                </dt>
+                <dd className="mt-1 text-lg font-semibold tabular-nums">
+                  {summaryLoading ? "…" : summaryError ? "—" : formatMoney(item.value)}
+                </dd>
+                <dd className="mt-1 text-xs leading-5 text-muted-foreground">{item.hint}</dd>
               </div>
             ))}
-          </div>
-          <details className="mb-4 text-xs leading-5 text-muted-foreground">
-            <summary className="w-fit cursor-pointer rounded-sm font-medium text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">统计口径与日期</summary>
-            <p className="mt-2">订单金额按下单日计，含商品成交价、包装费和约定的寄付运费，扣除折扣；正常加鱼、改价同步更新成交额，取消、退货及报损不冲减成交额，实际退款另列。实收与退款按订单登记的业务日期计，补发按登记补发的日期计。</p>
-            <p className="mt-1">实收不需要等待财务核验，已驳回的付款申报不计入；已关联的凭证与资金记录只计一次。退款只统计实际退款登记，报损时调减应收不算退款。补发按补发鱼当时的售价计，不计原鱼售价。</p>
+          </dl>
+          <details className="order-last mt-3 border-t pt-3 text-sm leading-6 text-muted-foreground">
+            <summary className="w-fit cursor-pointer rounded-sm font-medium text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">统计口径与日期</summary>
+            <p className="mt-2">订单金额按下单日计，含商品成交价、包装费和约定的寄付运费，扣除折扣；正常加鱼、改价同步更新成交额，取消、退货及报损不冲减成交额，实际退款另列。登记收款与退款按订单登记的业务日期计，补发按登记补发的日期计。</p>
+            <p className="mt-1">登记收款包含待核验款项，已驳回的付款申报不计入。已关联的凭证与资金记录只计一次。退款只统计实际退款登记，报损时调减应收不算退款。补发按补发鱼当时的售价计，不计原鱼售价。</p>
           </details>
           {salesWarningRows.length > 0 && (
-            <details className="mb-4 rounded-lg border px-3 py-2 text-xs leading-5">
-              <summary className="cursor-pointer font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">本范围有历史资料或收款登记待核对，部分金额为参考值</summary>
+            <details className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+              <summary className="cursor-pointer font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">部分金额仅供参考，展开查看待核对的历史资料或收款登记</summary>
               <ul className="mt-2 space-y-2 text-muted-foreground">
                 {salesWarningRows.map((row) => {
                   const orderNos = [...new Set((salesWarnings.details?.[row.key] ?? []).map((item) => item.orderNo || item.orderId).filter(Boolean))];
@@ -2364,17 +2347,11 @@ function AdminDashboard() {
               </ul>
             </details>
           )}
-          <div
-            className="relative h-72"
-            onMouseLeave={() => setHoveredFinanceIndex(null)}
-          >
+          <DashboardPlot onLeave={() => setHoveredFinanceIndex(null)}>
             {hoveredFinancePoint && (
               <div
-                className="pointer-events-none absolute top-2 z-10 min-w-40 rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg"
-                style={{
-                  left: `${(hoveredFinanceX / 960) * 100}%`,
-                  transform: hoveredFinanceTransform,
-                }}
+                className="pointer-events-none absolute top-2 z-10 min-w-56 rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg"
+                style={chartTooltipPosition(hoveredFinanceX)}
               >
                 <div className="mb-1 font-semibold text-slate-900">{hoveredFinancePoint.date}</div>
                 {FINANCE_SERIES.map((series) => (
@@ -2388,11 +2365,11 @@ function AdminDashboard() {
                 ))}
               </div>
             )}
-            <svg viewBox="0 0 960 250" className="size-full" role="img" aria-label={`${financeRangeLabel}销售情况趋势图`}>
+            <svg viewBox="-10 0 980 255" className="block w-full" role="img" aria-label={`${financeRangeLabel}销售情况趋势图`}>
               {financeTicks.map((tick) => (
                 <g key={tick.ratio}>
                   <line x1="64" x2="940" y1={tick.y} y2={tick.y} stroke="#e5e7eb" strokeDasharray="4 4" />
-                  <text x="10" y={tick.y + 4} fontSize="12" fill="#64748b">¥{formatCompactMoney(tick.value)}</text>
+                  <text x="56" textAnchor="end" y={tick.y + 4} fontSize="12" fill="#64748b">¥{formatCompactMoney(tick.value)}</text>
                 </g>
               ))}
               {FINANCE_SERIES.map((series) => (
@@ -2447,7 +2424,7 @@ function AdminDashboard() {
                         <title>{`${point.date} ${series.label} ${formatMoney(financeMetricValue(point, series.key))}`}</title>
                       </circle>
                     ))}
-                    {(index % financeLabelStep === 0 || index === dailyFinanceData.length - 1) && (
+                    {showDateLabel(index, dailyFinanceData.length, financeLabelStep) && (
                       <text x={x} y="246" textAnchor="middle" fontSize="12" fill="#64748b">{point.label}</text>
                     )}
                   </g>
@@ -2478,70 +2455,87 @@ function AdminDashboard() {
                 );
               })}
             </svg>
-          </div>
+          </DashboardPlot>
         </Card>
 
-        <Card className="fishroom-card p-5">
-	          <div className="mb-4">
-	            <h3 className="text-base font-semibold">鱼类状态构成</h3>
-	            <p className="text-xs text-muted-foreground">仅统计鱼类，虾类等无脊椎生物不计入</p>
-	          </div>
-	          <div className="h-72">
-	            <div className="flex h-full items-center justify-center gap-6 rounded-lg border bg-slate-50/60 px-5 py-4">
-	              <svg viewBox="0 0 240 240" className="h-full max-h-60 min-w-0 flex-1" role="img" aria-label="在缸鱼数量状态饼状图">
-	                <circle cx="120" cy="120" r="92" fill="#e2e8f0" />
-	                {pieSegments.map((segment) => (
-	                  <path
-	                    key={segment.key}
-	                    d={describeDonutSegment(120, 120, 92, 54, segment.startAngle, segment.endAngle)}
-	                    fill={segment.colorHex}
-	                    stroke="#f8fafc"
-	                    strokeWidth="2"
-	                  >
-	                    <title>{`${segment.label} ${segment.value} 条，占 ${(segment.value / stockStatusTotal * 100).toFixed(1)}%`}</title>
-	                  </path>
-	                ))}
-	                <circle cx="120" cy="120" r="52" fill="#ffffff" />
-	                <text x="120" y="112" textAnchor="middle" fontSize="13" fill="#64748b">鱼类总数</text>
-	                <text x="120" y="138" textAnchor="middle" fontSize="28" fontWeight="700" fill="#0f172a">{inFishStock}</text>
-	              </svg>
-	              <div className="flex min-w-28 flex-col gap-3 text-xs">
-	                {stockStatusSegments.map((segment) => (
-	                  <div key={segment.key} className="flex items-center justify-between gap-3">
-	                    <span className="flex items-center gap-2">
-	                      <span className={`size-3 rounded-full ${segment.color}`} />
-	                      <span>{segment.label}</span>
-	                    </span>
-	                    <span className="font-semibold text-foreground">{segment.value}</span>
-	                  </div>
-	                ))}
-	              </div>
-	            </div>
-	          </div>
-          <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
-          {stockStatusSegments.map((segment) => (
-              <div key={segment.key} className={`rounded-md ${segment.bgColor} px-2 py-2 ${segment.textColor}`}>
-                {segment.label} {segment.value} 条
+        <Card className="overview-inventory fishroom-card min-w-0 gap-0 p-4 sm:p-5">
+          <h3 className="text-lg font-semibold">在缸鱼类</h3>
+          <p className="mt-1 text-xs text-muted-foreground">按当前库存统计，不含虾等无脊椎生物</p>
+          <div className="overview-stock flex items-center gap-3 py-4">
+            <svg viewBox="20 20 200 200" className="w-2/5 max-w-48" role="img" aria-label={`在缸鱼数量状态饼状图，共 ${inFishStock} 条`}>
+              <circle cx="120" cy="120" r="92" fill="#e2e8f0" />
+              {pieSegments.map((segment) => (
+                <path
+                  key={segment.key}
+                  d={describeDonutSegment(120, 120, 92, 68, segment.startAngle, segment.endAngle)}
+                  fill={segment.colorHex}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                >
+                  <title>{`${segment.label} ${segment.value} 条，占 ${(segment.value / stockStatusTotal * 100).toFixed(1)}%`}</title>
+                </path>
+              ))}
+              <circle cx="120" cy="120" r="67" fill="#ffffff" />
+              <text x="120" y="122" textAnchor="middle" fontSize="32" fontWeight="650" fill="currentColor">{inFishStock}</text>
+              <text x="120" y="149" textAnchor="middle" fontSize="17" fill="#64748b">总数（条）</text>
+            </svg>
+            <dl className="flex-1 space-y-3 text-sm tabular-nums">
+              {stockStatusSegments.map((segment) => (
+                <div key={segment.key} className="flex items-center justify-between gap-1">
+                  <dt className="flex items-center gap-1.5">
+                    <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: segment.colorHex }} />
+                    {segment.label}
+                  </dt>
+                  <dd className="font-semibold">{segment.value} 条</dd>
+                  <dd className="min-w-12 text-right text-xs text-muted-foreground">{(segment.value / stockStatusTotal * 100).toFixed(1)}%</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+          <dl className="grid gap-2 border-t py-4 text-sm tabular-nums">
+            <div className="flex items-center justify-between gap-2">
+              <dt>缸组 / 子缸</dt><dd className="font-semibold">{tankGroupCount} / {subTankCount}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt>疾病观察中 <span className="text-xs text-muted-foreground">含已售</span></dt><dd className="font-semibold">{sick} 条</dd>
+            </div>
+            <div className="mt-1">
+              <dt>库存健康鱼总价值</dt>
+              <dd className="mt-1 text-xl font-semibold">{healthyFishStockMetrics ? formatMoney(healthyFishStockMetrics.value) : "暂不可用"}</dd>
+              <dd className="mt-1 text-xs leading-5 text-muted-foreground">{healthyFishStockDescription}</dd>
+            </div>
+          </dl>
+          <div className="border-t pt-4">
+            <h3 className="mb-3 text-base font-semibold">订单概况</h3>
+            <dl className="grid gap-2 text-sm tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <dt>进行中订单</dt><dd className="font-semibold">{activeOrders} 单</dd>
               </div>
-            ))}
+              <div className="flex items-center justify-between gap-2">
+                <dt>待发或运输中的发货单</dt><dd className="font-semibold">{pendingShipments} 单</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt>累计商品销售总额</dt><dd className="font-semibold">¥{totalRevenue.toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}</dd>
+              </div>
+            </dl>
           </div>
         </Card>
-        <Card className="fishroom-card p-5 xl:col-span-2">
-          <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <Card className="fishroom-card col-span-full min-w-0 gap-0 p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-base font-semibold">每日销售人员成交额</h3>
+              <h3 className="text-lg font-semibold">每日销售人员成交额</h3>
               <p className="text-xs text-muted-foreground">
                 {financeRangeLabel} · 按下单日期和订单负责人统计，与上方“订单金额”同口径
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+              <span className="rounded-md bg-muted px-2.5 py-2 text-sm font-medium tabular-nums">
                 全体人员合计 {formatMoney(allSalespeopleRangeTotal)}
               </span>
-              <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+              <span className="rounded-md bg-muted px-2.5 py-2 text-sm font-medium tabular-nums">
                 已选人员合计 {formatMoney(salespersonRangeTotal)}
               </span>
-              <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+              <span className="rounded-md bg-muted px-2.5 py-2 text-sm font-medium tabular-nums">
                 已选订单 {salespersonRangeOrders} 单
               </span>
             </div>
@@ -2556,17 +2550,11 @@ function AdminDashboard() {
           {selectedSalespersonNames.length === 0 && <p className="mb-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
             {selectedSalespeople === null ? "所选时间范围暂无人员成交记录。" : "尚未选择人员，请通过“选择人员”添加，或恢复前 5 名。"}
           </p>}
-          <div
-            className="relative h-80"
-            onMouseLeave={() => setHoveredSalespersonIndex(null)}
-          >
+          <DashboardPlot onLeave={() => setHoveredSalespersonIndex(null)}>
             {hoveredSalespersonPoint && (
               <div
-                className="pointer-events-none absolute top-2 left-0 z-10 w-full rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg sm:left-[var(--salesperson-tooltip-left)] sm:w-auto sm:min-w-64 sm:[transform:var(--salesperson-tooltip-transform)]"
-                style={{
-                  "--salesperson-tooltip-left": `${(hoveredSalespersonX / 960) * 100}%`,
-                  "--salesperson-tooltip-transform": hoveredSalespersonTransform,
-                } as CSSProperties}
+                className="pointer-events-none absolute top-2 z-10 min-w-56 rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg"
+                style={chartTooltipPosition(hoveredSalespersonX)}
               >
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-semibold text-slate-900">
                   <span>{hoveredSalespersonPoint.date}</span>
@@ -2600,13 +2588,13 @@ function AdminDashboard() {
                 </div>
               </div>
             )}
-            <svg viewBox="0 0 960 250" className="size-full" role="img" aria-label={`${financeRangeLabel}销售人员成交额折线图`}>
+            <svg viewBox="-10 0 980 255" className="block w-full" role="img" aria-label={`${financeRangeLabel}销售人员成交额折线图`}>
               {[1, 0.75, 0.5, 0.25, 0].map((ratio) => {
                 const y = 18 + (1 - ratio) * 198;
                 return (
                   <g key={ratio}>
                     <line x1="64" x2="940" y1={y} y2={y} stroke="#e5e7eb" strokeDasharray="4 4" />
-                    <text x="10" y={y + 4} fontSize="12" fill="#64748b">¥{formatCompactMoney(maxSalespersonValue * ratio)}</text>
+                    <text x="56" textAnchor="end" y={y + 4} fontSize="12" fill="#64748b">¥{formatCompactMoney(maxSalespersonValue * ratio)}</text>
                   </g>
                 );
               })}
@@ -2655,7 +2643,7 @@ function AdminDashboard() {
                 const x = chartX(index, dailySalespersonData.length);
                 return (
                   <g key={point.date}>
-                    {(index % salespersonLabelStep === 0 || index === dailySalespersonData.length - 1) && (
+                    {showDateLabel(index, dailySalespersonData.length, salespersonLabelStep) && (
                       <text x={x} y="246" textAnchor="middle" fontSize="12" fill="#64748b">{point.label}</text>
                     )}
                   </g>
@@ -2685,30 +2673,30 @@ function AdminDashboard() {
                 );
               })}
             </svg>
-          </div>
+          </DashboardPlot>
           <div className="mt-2 text-xs text-muted-foreground">
-            全体人员合计与上方订单金额一致；折线与明细仅显示已选人员。退款另列，历史成交保留负责人归属。
+            点击日期查看已选人员的成交明细。全体人员合计与上方订单金额一致，退款另列，历史成交保留原负责人归属。
           </div>
         </Card>
-        <Card className="fishroom-card p-5 xl:col-span-2">
-          <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <Card className="fishroom-card col-span-full min-w-0 gap-0 p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-base font-semibold">每日损耗趋势</h3>
+              <h3 className="text-lg font-semibold">每日损耗趋势</h3>
               <p className="text-xs text-muted-foreground">
                 {financeRangeLabel} · 死鱼数量、库存占比和预计销售价值
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs">
-              <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+              <span className="rounded-md bg-muted px-2.5 py-2 text-sm font-medium tabular-nums">
                 合计 {lossRangeTotal} 条
               </span>
-              <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+              <span className="rounded-md bg-muted px-2.5 py-2 text-sm font-medium tabular-nums">
                 预计价值 {formatMoney(lossRangeValue)}
               </span>
-              <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-600">
+              <span className="rounded-md bg-muted px-2.5 py-2 text-sm font-medium tabular-nums">
                 平均占比 {lossRangeAvgRate.toFixed(2)}%
               </span>
-              <span className="rounded-full bg-indigo-50 px-2 py-1 text-indigo-700">
+              <span className="rounded-md bg-muted px-2.5 py-2 text-sm font-medium tabular-nums">
                 到货 {lossRangeBatchCount} 批
               </span>
             </div>
@@ -2728,17 +2716,11 @@ function AdminDashboard() {
             </span>
             <span className="text-muted-foreground">三条线独立缩放，悬停查看真实数值，点击日期查看明细</span>
           </div>
-          <div
-            className="relative h-72"
-            onMouseLeave={() => setHoveredLossIndex(null)}
-          >
+          <DashboardPlot onLeave={() => setHoveredLossIndex(null)}>
             {hoveredLossPoint && (
               <div
                 className="pointer-events-none absolute top-2 z-10 min-w-56 rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg"
-                style={{
-                  left: `${(hoveredLossX / 960) * 100}%`,
-                  transform: hoveredLossTransform,
-                }}
+                style={chartTooltipPosition(hoveredLossX)}
               >
                 <div className="mb-1 font-semibold text-slate-900">{hoveredLossPoint.date}</div>
                 <div className="flex items-center justify-between gap-5 text-red-700">
@@ -2773,7 +2755,7 @@ function AdminDashboard() {
                 )}
               </div>
             )}
-            <svg viewBox="0 0 960 250" className="size-full" role="img" aria-label={`${financeRangeLabel}损耗指标折线图`}>
+            <svg viewBox="-10 0 980 255" className="block w-full" role="img" aria-label={`${financeRangeLabel}损耗指标折线图`}>
               {[18, 67.5, 117, 166.5, 216].map((y) => (
                 <line key={y} x1="64" x2="940" y1={y} y2={y} stroke="#e5e7eb" strokeDasharray="4 4" />
               ))}
@@ -2855,7 +2837,7 @@ function AdminDashboard() {
                     <circle cx={x} cy={chartY(point.estimatedValue, maxLossValue)} r="3.5" fill="#0ea5e9">
                       <title>{`${point.date} 预计价值 ${formatMoney(point.estimatedValue)}`}</title>
                     </circle>
-                    {(index % lossLabelStep === 0 || index === dailyLossData.length - 1) && (
+                    {showDateLabel(index, dailyLossData.length, lossLabelStep) && (
                       <text x={x} y="246" textAnchor="middle" fontSize="12" fill="#64748b">{point.label}</text>
                     )}
                   </g>
@@ -2885,11 +2867,11 @@ function AdminDashboard() {
                 );
               })}
             </svg>
-          </div>
+          </DashboardPlot>
         </Card>
       </div>
-      <Card className="fishroom-card order-4 p-6">
-        <h3 className="mb-3">使用提示</h3>
+      <Card className="fishroom-card order-4 gap-0 p-4 sm:p-5">
+        <h3 className="mb-3 text-base font-semibold">使用提示</h3>
         <ul className="text-sm text-muted-foreground flex flex-col gap-2 list-disc pl-5">
           <li>在「品名管理」中先维护物种和商品（带图片），再开始入库。</li>
           <li>「缸组管理」用大框表示缸组，小框表示子缸；可拖入新增子缸。</li>

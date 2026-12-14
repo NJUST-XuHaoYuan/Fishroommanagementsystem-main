@@ -649,24 +649,26 @@ export function ProductsView() {
       <div className="flex items-start justify-between">
         <div>
           <h2>商品管理</h2>
-          <p className="text-sm text-muted-foreground">基于物种维护具体商品规格、图片与售价</p>
+          <p className="text-sm text-muted-foreground">管理商品规格、产地、图片和定价</p>
         </div>
         {(permission.canCreate || permission.canUpdate || permission.canDelete) && <Button variant="outline" size="sm" onClick={() => setManageOpen(true)}>
           <Settings2 className="size-3.5 mr-1.5" />管理产地
         </Button>}
       </div>
 
-      <div className="inline-flex w-fit rounded-md border bg-muted/40 p-1">
+      <div className="inline-flex w-fit rounded-lg bg-secondary p-1">
         <button
           type="button"
-          className={`rounded px-3 py-1.5 text-sm font-medium ${productStatus === "active" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+          className={`min-h-9 rounded-md px-4 text-sm font-medium ${productStatus === "active" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+          aria-pressed={productStatus === "active"}
           onClick={() => setProductStatus("active")}
         >
           使用中 {activeProductCount}
         </button>
         <button
           type="button"
-          className={`rounded px-3 py-1.5 text-sm font-medium ${productStatus === "archived" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+          className={`min-h-9 rounded-md px-4 text-sm font-medium ${productStatus === "archived" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+          aria-pressed={productStatus === "archived"}
           onClick={() => setProductStatus("archived")}
         >
           已停用 {archivedProductCount}
@@ -687,7 +689,7 @@ export function ProductsView() {
                 <button
                   type="button"
                   className="size-12 overflow-hidden rounded-md bg-muted ring-offset-background transition hover:ring-2 hover:ring-sky-400 hover:ring-offset-2"
-                  title="点击查看大图"
+                  title={`查看${r.name}大图`}
                   onClick={() => setPreviewImage({ src: r.imageUrl, title: r.name })}
                 >
                   <ImageWithFallback src={r.imageUrl} alt={r.name} className="size-full object-cover" />
@@ -707,7 +709,8 @@ export function ProductsView() {
               return (
                 <button
                   type="button"
-                  className="font-medium text-sky-700 hover:text-sky-900 hover:underline"
+                  className="font-medium text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary"
+                  title={`查看物种资料 · ${species.name}`}
                   onClick={() => setSpeciesCard(species)}
                 >
                   {species.name}
@@ -717,20 +720,20 @@ export function ProductsView() {
           },
           { key: "size", title: "规格" },
           { key: "origin", title: "产地" },
-          { key: "defaultPrice", title: "销售默认价(¥)", render: (r) => Number(r.defaultPrice || 0).toFixed(2) },
-          { key: "minReturnPrice", title: "最低回厂价(¥)", render: (r) => Number(r.minReturnPrice ?? 0).toFixed(2) },
+          { key: "defaultPrice", title: "默认售价（元）", render: (r) => Number(r.defaultPrice || 0).toFixed(2) },
+          { key: "minReturnPrice", title: "最低回厂价（元）", render: (r) => Number(r.minReturnPrice ?? 0).toFixed(2) },
           {
             key: "notes",
             title: "备注",
             render: (r) => (
-              <span className="block max-w-[220px] truncate text-muted-foreground">
+              <span title={r.notes} className="block text-muted-foreground md:max-w-[180px] md:truncate">
                 {r.notes?.trim() || "—"}
               </span>
             ),
           },
         ]}
         actions={(row) => (
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             {permission.canUpdate && <Button size="sm" variant="outline" onClick={() => {
               const { speciesSearch, ...product } = row;
               setEditing({ ...withoutLegacyPublicVisible(product), minReturnPrice: Number(product.minReturnPrice ?? 0), commissionRate: 0, notes: product.notes ?? "" });
@@ -788,7 +791,7 @@ export function ProductsView() {
                 </div>
               </div>
               <div className="grid gap-2">
-                <Label>销售默认价(¥)<span className="text-red-500 ml-0.5">*</span></Label>
+                <Label>默认售价（元）<span className="text-red-500 ml-0.5">*</span></Label>
                 <Input
                   amount
                   type="number"

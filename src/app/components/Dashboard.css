@@ -1,0 +1,109 @@
+.admin-overview {
+  container: overview / inline-size;
+}
+
+.overview-tools button { min-height: 2.65rem; }
+
+.overview-today,
+.overview-finance {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.overview-date-range {
+  grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto auto;
+}
+
+.overview-today > div {
+  min-width: 0;
+  padding-inline: clamp(1rem, 2.5cqi, 2.5rem);
+  overflow-wrap: anywhere;
+}
+
+.overview-today > div + div {
+  border-inline-start: 1px solid var(--border);
+}
+
+.overview-today > div:first-child {
+  padding-inline-start: 0;
+}
+
+.overview-today > div:first-child dd:first-of-type {
+  color: var(--primary);
+}
+
+.overview-today > div:last-child {
+  padding-inline-end: 0;
+}
+
+.overview-finance dd {
+  overflow-wrap: anywhere;
+}
+
+.overview-plot {
+  container: plot / inline-size;
+}
+
+.overview-scroll-hint { display: none; }
+
+.overview-plot > div {
+  min-width: 45rem;
+}
+
+.overview-plot svg text {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+@container plot (width < 54rem) {
+  .overview-plot svg text { font-size: 16px; }
+}
+
+@container plot (width > 76rem) {
+  .overview-plot svg text { font-size: 12px; }
+}
+
+@container overview (width >= 74rem) {
+  .overview-grid {
+    grid-template-columns: minmax(0, 1fr) clamp(24rem, 30%, 30rem);
+  }
+}
+
+@container overview (width < 74rem) and (width >= 48rem) {
+  .overview-grid > .overview-inventory {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    column-gap: 2rem;
+  }
+  .overview-stock { grid-column: 1; grid-row: 3; }
+  .overview-stock + dl { grid-column: 1; grid-row: 4; }
+  .overview-grid > .overview-inventory > div:last-child {
+    grid-column: 2;
+    grid-row: 1 / 5;
+    border: 0;
+    padding-top: 0;
+  }
+}
+
+@container overview (width < 49rem) {
+  .overview-scroll-hint { display: block; }
+  .overview-plot {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+}
+
+@container overview (width < 52rem) {
+  .overview-today { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-today > div:nth-child(odd) { border: 0; padding-inline: 0 .6rem; }
+  .overview-today > div:nth-child(even) { padding-inline: 1rem 0; }
+}
+
+@container overview (width < 39rem) {
+  .overview-today dd:first-of-type { font-size: clamp(1rem, 5cqi, 1.45rem); }
+  .overview-tools { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .overview-tools label { grid-column: 1/-1; }
+  .overview-tools select { flex: 1; }
+  .overview-date-range, .overview-finance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-finance dd:first-of-type { font-size: clamp(1rem, 4.6cqi, 1.3rem); }
+}

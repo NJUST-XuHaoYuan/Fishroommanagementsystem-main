@@ -1,0 +1,14 @@
+/* Keep batch actions visible when the financial columns need horizontal scrolling. */
+.purchase-batches .fishroom-table-shell > table :is(th, td) {
+  padding-inline: .65rem;
+}
+.purchase-batches .fishroom-table-shell > table tr > :last-child:not([colspan]) {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: inherit;
+  box-shadow: -1px 0 var(--border);
+}
+.purchase-batches .fishroom-table-shell > table thead > tr {
+  background: inherit;
+}

@@ -169,22 +169,23 @@ export function WaterQualitySettingsView() {
   }
 
   return (
-    <fieldset disabled={saving} className="m-0 flex h-full min-h-0 min-w-0 flex-col overflow-y-auto border-0 p-3 sm:p-6">
+    <fieldset disabled={saving} className="m-0 flex h-full min-h-0 min-w-0 flex-col border-0 p-0">
       <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-background sm:sticky sm:top-0 sm:z-10 sm:py-2">
           <div>
             <div className="flex items-center gap-2">
-              <FlaskConical className="size-5 text-cyan-700" />
-              <h1 className="text-xl font-semibold">水质参数管理</h1>
+              <FlaskConical className="size-5 text-primary" />
+              <h1 className="fishroom-page-title">水质参数管理</h1>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">先维护参数定义，再为每个缸组选择日常关注项</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {section === "parameters" && (
               <Button variant="outline" onClick={addParameter} disabled={saving}>
                 <Plus className="size-4" />新增参数
               </Button>
             )}
+            {changed && !saving && <span role="status" className="order-last text-xs font-medium text-amber-800 sm:order-first">有修改未保存</span>}
             <Button onClick={() => void save()} disabled={!changed || saving}>
               <Save className="size-4" />{saving ? "保存中..." : "保存配置"}
             </Button>
@@ -221,7 +222,7 @@ export function WaterQualitySettingsView() {
         </div>
 
         {section === "parameters" && (
-          <section className="overflow-hidden rounded-md border bg-card">
+          <section className="overflow-hidden rounded-xl border bg-card">
             <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
               <div>
                 <h2 className="text-base font-semibold">参数项目</h2>
@@ -282,7 +283,7 @@ export function WaterQualitySettingsView() {
         )}
 
         {section === "groups" && (
-          <section className="grid min-h-[34rem] flex-1 overflow-hidden rounded-md border bg-card lg:grid-cols-[18rem_minmax(0,1fr)]">
+          <section className="grid min-h-[34rem] flex-1 overflow-hidden rounded-xl border bg-card lg:grid-cols-[18rem_minmax(0,1fr)]">
             <aside className="hidden min-h-0 flex-col border-r bg-muted/15 lg:flex">
               <div className="border-b p-3">
                 <div className="relative">
@@ -298,14 +299,14 @@ export function WaterQualitySettingsView() {
                     <button
                       key={group.id}
                       type="button"
-                      className={`mb-1 flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left ${selected ? "bg-slate-900 text-white" : "hover:bg-muted"}`}
+                      className={`mb-1 flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left ${selected ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
                       onClick={() => setSelectedGroupId(group.id)}
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{group.name}</span>
                         <span className={`block truncate text-xs ${selected ? "text-white/65" : "text-muted-foreground"}`}>{group.location || "未填写位置"}</span>
                       </span>
-                      <span className={`shrink-0 text-xs ${selected ? "text-white/70" : "text-muted-foreground"}`}>{ids.length} 项</span>
+                      <span className={`shrink-0 text-xs ${selected ? "text-white/90" : "text-muted-foreground"}`}>{ids.length} 项</span>
                     </button>
                   );
                 })}

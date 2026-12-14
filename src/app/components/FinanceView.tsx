@@ -825,7 +825,7 @@ function OrderFinanceDialog({
         </DialogHeader>
         {order && (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
-            <div className="grid shrink-0 grid-cols-2 border-b bg-muted/20 lg:grid-cols-4">
+            <div className="grid shrink-0 grid-cols-2 border-b bg-muted/40 lg:grid-cols-4">
               {[
                 ["订单应收", money(order.receivable)],
                 ["已收", money(order.received)],
@@ -834,7 +834,7 @@ function OrderFinanceDialog({
               ].map(([label, value]) => (
                 <div key={label} className="border-b px-4 py-3 even:border-l lg:border-b-0 lg:border-l lg:first:border-l-0">
                   <div className="text-xs text-muted-foreground">{label}</div>
-                  <div className="mt-0.5 text-base font-semibold tabular-nums sm:text-lg">{value}</div>
+                  <div className="mt-0.5 break-all text-base font-semibold tabular-nums sm:text-lg">{value}</div>
                 </div>
               ))}
             </div>
@@ -846,7 +846,7 @@ function OrderFinanceDialog({
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-semibold sm:text-base">订单商品</h3>
-                      <p className="mt-0.5 text-xs text-muted-foreground">共 {order.items.length} 条，售价与最低回厂价均为下单时记录。</p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">售价与最低回厂价均按下单时记录显示。</p>
                     </div>
                     <Badge variant="outline">{order.items.length} 条</Badge>
                   </div>
@@ -1012,19 +1012,19 @@ function OrderFinanceDialog({
                 <section className="px-4 py-4 sm:px-5">
                   <div className="mb-3">
                     <h3 className="text-sm font-semibold">已登记资金流水</h3>
-                    <p className="mt-1 text-xs leading-5 text-muted-foreground">付款凭证核验通过后自动入账，在这里查看和更正。</p>
+                    <p className="mt-1 text-xs leading-5 text-muted-foreground">核验通过后自动入账。可在此查看和更正流水。</p>
                   </div>
                   {pendingProofCount > 0 && <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-950">
                     <p className="font-medium">{pendingProofCount} 笔付款凭证待核验</p>
-                    <p className="text-xs">已上传凭证的收款，直接核验即可，无需再次补录。</p>
-                    <Button variant="outline" className="mt-2 min-h-11 bg-background" onClick={focusPaymentProofs}><FileCheck2 className="size-4" />去核验付款凭证</Button>
+                    <p className="text-xs">已有凭证，请直接核验，勿重复补录。</p>
+                    <Button className="mt-2 min-h-11" onClick={focusPaymentProofs}><FileCheck2 className="size-4" />去核验付款凭证</Button>
                   </div>}
                   {missingProofCount > 0 && <div role="status" className="mb-3 rounded-md border border-amber-300 bg-amber-50/50 p-3 text-sm">
                     <p className="font-medium">{missingProofCount} 笔已登记收款缺少付款图片</p>
-                    <p className="mt-1 text-xs leading-5">请由订单负责人或管理员到订单收银台补传，关联原流水后核验，不要再次补录同一笔金额。补齐并核验后才能完成订单。</p>
+                    <p className="mt-1 text-xs leading-5">请订单负责人或管理员在收银台为原流水补传图片，勿重复登记。补齐并核验后才能完成订单。</p>
                     {proofDetail?.canSubmit && onOpenOrder && <Button type="button" size="sm" variant="outline" className="mt-2 min-h-11" disabled={savingPayment || paymentProofUploading} onClick={() => { onOpenChange(false); onOpenOrder(order.id, order.siteId); }}>打开订单补传</Button>}
                   </div>}
-                  {!paymentFormOpen && permission.canCreate && <Button variant="ghost" className="mb-3 min-h-11 text-sm text-muted-foreground" onClick={startAddPayment}><Plus className="size-4" />手工补录其他收支</Button>}
+                  {!paymentFormOpen && permission.canCreate && <Button variant="outline" className="mb-3 min-h-11 text-sm" onClick={startAddPayment}><Plus className="size-4" />手工补录其他收支</Button>}
 
                   {paymentFormOpen && (
                     <div className="mb-4 grid gap-3 rounded-md border bg-background p-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
@@ -1936,14 +1936,14 @@ export function CommissionSummaryContent({ data }: { data: CommissionSummary }) 
           有 {data.reviewRequiredOrderCount} 笔订单存在需核对项（如核销时间、金额或负责人），请先核对再确认提成。
         </p>
       )}
-      <dl className="flex flex-wrap gap-x-10 gap-y-4 border-b px-4 py-4 sm:px-5">
+      <dl className="grid grid-cols-2 gap-4 border-b px-4 py-4 tabular-nums sm:px-5 lg:grid-cols-4 lg:gap-0 lg:divide-x lg:[&>div]:px-5 lg:[&>div:first-child]:pl-0">
         <div><dt className="text-sm text-muted-foreground">个人提成合计</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{money(data.personalTotal)}</dd></div>
         <div><dt className="text-sm text-muted-foreground">普通订单个人提成</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{money(data.regularPersonalTotal)}</dd></div>
         <div><dt className="text-sm text-muted-foreground">新客首单个人提成</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{money(data.newCustomerTotal)}</dd></div>
         <div><dt className="text-sm text-muted-foreground">公共团队池</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{money(data.teamPoolTotal)}</dd><p className="mt-1 text-xs text-muted-foreground">单独记账，不计入任何个人提成</p></div>
       </dl>
       {data.rows.length === 0 ? (
-        <p className="px-4 py-6 text-sm text-muted-foreground sm:px-5">该月暂无符合新制度的核销提成记录。</p>
+        <p className="px-4 py-3 text-sm text-muted-foreground sm:px-5">该月暂无符合新制度的核销提成记录。</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[520px] text-sm">
@@ -2002,14 +2002,14 @@ function CommissionSummarySection({ refreshKey }: { refreshKey: unknown }) {
   }, [month, refreshKey, refreshVersion]);
 
   return (
-    <section className="order-1 rounded-lg border bg-card" aria-label="月度提成汇总" aria-busy={loading}>
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-4 sm:px-5">
+    <section className="order-2 rounded-xl border bg-card" aria-label="月度提成汇总" aria-busy={loading}>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
         <div>
-          <h3 className="font-semibold">月度提成汇总</h3>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">全场地汇总，不受顶部场地选择影响。按北京时间的核销月份统计，退款在核销月份扣回。</p>
+          <h3 className="flex items-center gap-2 font-semibold">月度提成汇总<span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">全部场地</span></h3>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">统计与退款扣回均按核销月份（北京时间），不受顶部场地选择影响。</p>
         </div>
         <div className="flex flex-wrap items-end gap-2">
-          <label className="grid gap-1 text-xs text-muted-foreground">提成月份
+          <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">提成月份
             <Input className="h-10 w-40" type="month" min="2026-10" max={currentCommissionMonth()} value={month} onChange={(event) => setMonth(event.target.value)} />
           </label>
           <Button variant="outline" className="min-h-10" disabled={loading} onClick={() => setRefreshVersion((value) => value + 1)}><RefreshCw className="size-4" aria-hidden="true" />刷新</Button>
@@ -2020,7 +2020,7 @@ function CommissionSummarySection({ refreshKey }: { refreshKey: unknown }) {
       ) : error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-5 sm:px-5" role="alert"><p className="text-sm text-destructive">{error}</p><Button variant="outline" className="min-h-10" onClick={() => setRefreshVersion((value) => value + 1)}>重试</Button></div>
       ) : data ? <CommissionSummaryContent data={data} /> : null}
-      <p className="border-t px-4 py-3 text-xs leading-5 text-muted-foreground sm:px-5">仅 2026 年 10 月 1 日起新建的订单参与。普通订单：个人 0.2% + 公共团队池 0.3%；经批准的新客首单：个人 5%，不叠加普通提成或团队池。</p>
+      <p className="border-t px-4 py-3 text-xs leading-5 text-muted-foreground sm:px-5">仅 2026 年 10 月 1 日起新建的订单参与。普通订单计个人 0.2%、公共团队池 0.3%。经批准的新客首单仅计个人 5%。</p>
     </section>
   );
 }
@@ -2309,7 +2309,6 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
           {permission.canCreate && (
             <Button
               variant="outline"
-              size="sm"
               onClick={() => {
                 if (activeSiteId === "all") return toast.error("请先选择具体场地再导入收款账单");
                 if (statementPaymentMethods.length === 0) return toast.error("请先在付款方式管理中配置微信、支付宝或银行卡收款账户");
@@ -2322,13 +2321,13 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
           {permission.canCreate && (
             <Button
               variant={csvPanelOpen ? "secondary" : "outline"}
-              size="sm"
+              aria-expanded={csvPanelOpen}
               onClick={() => setCsvPanelOpen((open) => !open)}
             >
               <Upload className="size-4" /> 导入抖店结算
             </Button>
           )}
-          <Button variant="outline" size="icon" onClick={() => void loadOverview(true)} disabled={refreshing} title="刷新财务数据">
+          <Button variant="outline" size="icon" onClick={() => void loadOverview(true)} disabled={refreshing} aria-label="刷新财务数据" title="刷新财务数据">
             <RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
           </Button>
         </div>
@@ -2341,26 +2340,28 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
         </div>
       )}
 
-      {permission.isAdmin && <CommissionSummarySection key={state.user?.username} refreshKey={data} />}
-
       {permission.canUpdate && <PaymentProofQueue key={`proof-queue:${state.user?.username}:${activeSiteId}`} siteId={activeSiteId} refreshKey={data} onOpenOrder={(orderId) => { setLedgerMode("orders"); setSelectedOrderId(orderId); }} />}
 
+      {permission.isAdmin && <CommissionSummarySection key={state.user?.username} refreshKey={data} />}
+
       <section className="order-2 flex flex-col gap-3">
-          <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-            <div className="flex flex-wrap items-center gap-1 rounded-md border bg-muted/20 p-1">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div role="group" aria-label="选择台账" className="flex flex-wrap items-center gap-1 rounded-lg border bg-card p-1">
               <Button
                 size="sm"
                 variant={ledgerMode === "orders" ? "default" : "ghost"}
+                aria-pressed={ledgerMode === "orders"}
                 onClick={() => setLedgerMode("orders")}
-                className="h-8"
+                className="h-9"
               >
                 <ReceiptText className="size-4" /> 按订单
               </Button>
               <Button
                 size="sm"
                 variant={ledgerMode === "statements" ? "default" : "ghost"}
+                aria-pressed={ledgerMode === "statements"}
                 onClick={() => setLedgerMode("statements")}
-                className="h-8"
+                className="h-9"
               >
                 <FileSpreadsheet className="size-4" /> 收款账单
                 {(data?.summary.unmatchedStatementCount ?? 0) > 0 && (
@@ -2370,24 +2371,27 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
               <Button
                 size="sm"
                 variant={ledgerMode === "transactions" ? "default" : "ghost"}
+                aria-pressed={ledgerMode === "transactions"}
                 onClick={() => setLedgerMode("transactions")}
-                className="h-8"
+                className="h-9"
               >
                 <History className="size-4" /> 资金流水
               </Button>
               <Button
                 size="sm"
                 variant={ledgerMode === "transfers" ? "default" : "ghost"}
+                aria-pressed={ledgerMode === "transfers"}
                 onClick={() => setLedgerMode("transfers")}
-                className="h-8"
+                className="h-9"
               >
                 <Landmark className="size-4" /> 到账批次
               </Button>
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <label className="relative min-w-0 sm:w-72">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
+              <label className="relative w-full min-w-0 sm:w-72">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  aria-label="搜索当前台账"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder={ledgerMode === "transfers"
@@ -2400,7 +2404,7 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
               </label>
               {ledgerMode === "orders" && (
                 <Select value={financeFilter} onValueChange={setFinanceFilter}>
-                  <SelectTrigger className="w-full sm:w-36"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="财务状态筛选" className="w-full sm:w-36"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">全部财务状态</SelectItem>
                     <SelectItem value="未核销">未核销</SelectItem>
@@ -2428,7 +2432,7 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
             ) : (
               <>
                 <div className="hidden overflow-x-auto rounded-lg border bg-card md:block">
-                  <table className="w-full min-w-[1180px] table-fixed text-sm [&_td]:px-2.5 [&_th]:px-2.5">
+                  <table className="w-full min-w-[1180px] text-sm [&_td]:px-2.5 [&_th]:whitespace-nowrap [&_th]:px-2.5">
                     <colgroup>
                       <col style={{ width: permission.isAdmin ? "10%" : "18%" }} />
                       <col style={{ width: "16%" }} />
@@ -2443,7 +2447,7 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
                       <col style={{ width: "7%" }} />
                       <col style={{ width: "5%" }} />
                     </colgroup>
-                    <thead className="bg-muted/50 text-[15px] text-foreground">
+                    <thead className="bg-muted/60 text-xs text-muted-foreground">
                       <tr>
                         <th className="px-3 py-3 text-left font-semibold">订单</th>
                         <th className="px-3 py-3 text-left font-semibold">客户 / 来源</th>
@@ -2463,11 +2467,11 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
                       {filteredOrders.map((order) => (
                         <tr key={order.id} className="hover:bg-muted/20">
                           <td className="whitespace-nowrap px-3 py-2.5">
-                            <div className="font-medium">{order.orderNo}</div>
+                            <div className="font-semibold tabular-nums">{order.orderNo}</div>
                             <div className="mt-0.5 text-xs text-muted-foreground">{order.date}</div>
                           </td>
                           <td className="px-3 py-2.5">
-                            <div className="truncate font-medium" title={order.customerName}>{order.customerName}</div>
+                            <div className="max-w-44 truncate font-medium" title={order.customerName}>{order.customerName}</div>
                             <Badge
                               variant="outline"
                               className={`mt-1 h-6 px-2 py-0 text-[12px] font-medium ${orderSourceBadgeClass(order.source)}`}
@@ -2477,8 +2481,8 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5">{order.contactPerson || "—"}</td>
                           <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{money(order.receivable)}</td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-emerald-700">{money(order.received)}</td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-rose-700">{money(order.refunded)}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{money(order.received)}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{money(order.refunded)}</td>
                           <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{money(order.platformFees)}</td>
                           <td className={`whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums ${order.balance > 0.01 ? "text-amber-700" : order.balance < -0.01 ? "text-rose-700" : ""}`}>
                             {money(order.balance)}
@@ -2488,15 +2492,15 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
                             <div className="text-xs text-muted-foreground">{order.commissionPolicyLabel || "提成口径暂不可用"}</div>
                             {order.commissionReviewRequired && <div className="mt-1 text-xs text-amber-700" title={order.commissionReviewMessage}>平台退款归属待核对</div>}
                           </td>}
-                          <td className="px-3 py-2.5 text-muted-foreground">{order.logisticsStatus}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">{order.logisticsStatus}</td>
                           <td className="px-3 py-2.5">
                             <Badge variant="outline" className={financeStatusClass(order.financeStatus)}>
                               {order.financeStatus}
                             </Badge>
                           </td>
                           <td className="px-3 py-2.5 text-right">
-                            <Button size="sm" variant="outline" onClick={() => setSelectedOrderId(order.id)}>
-                              处理
+                            <Button size="sm" variant="outline" className="text-primary" aria-label={`查看订单 ${order.orderNo} 的财务明细`} onClick={() => setSelectedOrderId(order.id)}>
+                              明细
                             </Button>
                           </td>
                         </tr>

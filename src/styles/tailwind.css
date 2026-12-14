@@ -62,7 +62,7 @@ body {
   .fishroom-content input,
   .fishroom-content textarea,
   .fishroom-content select,
-  .fishroom-content button {
+  .fishroom-content button:not([data-slot="switch"]):not([data-slot="checkbox"]) {
     min-height: 2.5rem;
   }
 

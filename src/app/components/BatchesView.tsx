@@ -37,6 +37,7 @@ import { BatchValuationListSummary, BatchValuationScopeWarning, BatchValuationVa
 import type { BatchStockValuation } from "../utils/batchStockValuation";
 import { sortBatchesNewestFirst } from "../utils/batchSorting";
 import { MoreHorizontal } from "lucide-react";
+import "./purchase-batches.css";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 type BatchDetailRequest = { batchId: string; siteId: string };
@@ -311,7 +312,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const selectedBatch = detailVisible ? state.batches.find(batch => batch.id === requestedDetail?.batchId) : undefined;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="purchase-batches flex min-w-0 flex-col gap-4">
       {detailVisible && requestedDetail ? <BatchDetailsView key={`${requestedDetail.siteId}:${requestedDetail.batchId}`}
         batchId={requestedDetail.batchId} siteId={requestedDetail.siteId} onBack={() => openFishDetails(null)}
         batchIdentity={selectedBatch}
@@ -321,12 +322,19 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           onEdit={permission.canUpdate ? () => beginEdit(selectedBatch) : undefined}
           onPublicArrival={permission.canUpdate && canEditBatch(selectedBatch) ? () => setPublicDateEditing(selectedBatch) : undefined}
           onProcurement={permission.canUpdate ? () => beginEdit(selectedBatch, true) : undefined} />
-          {(canReceive || selectedBatch.intakeMode === "direct") && <div className="mt-4 flex flex-wrap items-center gap-3">{canReceive && <Button onClick={() => openReceiving(selectedBatch.id)}>活鱼入库</Button>}{lossPermission.canCreate && <Button variant="outline" onClick={() => openReceiving(selectedBatch.id, "arrival_dead")}>到货报损</Button>}{selectedBatch.intakeMode === "direct" && <Button variant="outline" onClick={() => setPackingBatchId(selectedBatch.id)}>鱼只分箱</Button>}<span className="text-sm text-muted-foreground">先登记到货，再按具体鱼只分箱，最后核算成本。</span></div>}</>}
+          {(canReceive || selectedBatch.intakeMode === "direct") && (
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-4">
+              {canReceive && <Button onClick={() => openReceiving(selectedBatch.id)}>活鱼入库</Button>}
+              {lossPermission.canCreate && <Button variant="outline" onClick={() => openReceiving(selectedBatch.id, "arrival_dead")}>到货报损</Button>}
+              {selectedBatch.intakeMode === "direct" && <Button variant="outline" onClick={() => setPackingBatchId(selectedBatch.id)}>鱼只分箱</Button>}
+              <span className="text-sm text-muted-foreground sm:ml-2">先登记到货，再按鱼只分箱，最后核算成本。</span>
+            </div>
+          )}</>}
       /> : <>
-      <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2>采购批次管理</h2>
         <p className="text-sm text-muted-foreground">
-          销售净额不含运费和包装费；平台账单匹配后，平台收入计入已核销回款（不扣平台费用）
+          销售净额不含运费和包装费。账单匹配后，平台收入计入已核销回款（不扣平台费用）。
         </p>
       </div>
       {revenueError && (
@@ -341,25 +349,25 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
       )}
       {!revenueError && Number(revenueDiagnostics?.unassignedItemCount ?? 0) > 0 && (
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
-          有 {revenueDiagnostics?.unassignedItemCount} 条历史订单商品缺少采购批次映射，销售净额 {money(Number(revenueDiagnostics?.unassignedSalesNet ?? 0))} 未计入下方批次。
+          {revenueDiagnostics?.unassignedItemCount} 条历史订单商品未关联采购批次，对应销售净额 <strong className="tabular-nums">{money(Number(revenueDiagnostics?.unassignedSalesNet ?? 0))}</strong> 未计入下表。
         </div>
       )}
       <DataTable
         data={sortedBatches}
         searchKeys={["batchNo", "supplier", "arrivalDate"]}
-        searchPlaceholder="搜索批次号、供应商..."
+        searchPlaceholder="搜索批次号、供应商或实际到货日期"
         onAdd={permission.canCreate ? () => beginEdit(empty(), true) : undefined}
         addLabel="新增批次"
         tableMinWidth="1120px"
         columns={[
-          { key: "batchNo", title: "批次号", width: "8rem", render: (r) => <span className="whitespace-nowrap">{r.batchNo}</span> },
+          { key: "batchNo", title: "批次号", width: "8rem", render: (r) => <span className="whitespace-nowrap font-semibold tabular-nums">{r.batchNo}</span> },
           {
             key: "supplier",
             title: <span className="whitespace-nowrap">供应商 / 备注</span>,
             width: "11rem",
             render: (r) => (
-              <div className="min-w-36 max-w-48">
-                <div className="whitespace-nowrap">{r.supplier}</div>
+              <div className="min-w-24 max-w-40">
+                <div className="break-words [overflow-wrap:anywhere]">{r.supplier || "未填写供应商"}</div>
                 {r.notes && <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{r.notes}</div>}
               </div>
             ),
@@ -456,13 +464,13 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           );
         }}
         actions={(row) => (
-          <div className="inline-flex min-w-30 flex-nowrap justify-end gap-2 whitespace-nowrap" onDoubleClick={(event) => event.stopPropagation()}>
-            {canReceive && <Button size="sm" className="shrink-0" onClick={() => openReceiving(row.id)}>活鱼入库</Button>}
+          <div className="inline-flex min-w-30 flex-nowrap justify-end gap-1.5 whitespace-nowrap max-md:flex-wrap" onDoubleClick={(event) => event.stopPropagation()}>
+            {canReceive && <Button size="sm" variant="outline" className="shrink-0 border-primary/30 bg-accent text-primary" onClick={() => openReceiving(row.id)}>活鱼入库</Button>}
             {row.intakeMode === "direct" && <Button size="sm" variant="outline" className="shrink-0" onClick={() => setPackingBatchId(row.id)}>鱼只分箱</Button>}
             <Button size="sm" variant="outline" className="shrink-0" onClick={() => openFishDetails({ batchId: row.id, siteId: activeSiteId })}>查看详情</Button>
             {(permission.canUpdate || (canReceive && lossPermission.canCreate) || (permission.canDelete && canEditBatch(row))) && <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="ghost" className="size-8 shrink-0 p-0" aria-label={`更多批次操作 ${row.batchNo}`}><MoreHorizontal aria-hidden="true" className="size-4" /></Button>
+                <Button size="sm" variant="ghost" className="size-9 shrink-0 p-0" title="更多批次操作" aria-label={`更多批次操作 ${row.batchNo}`}><MoreHorizontal aria-hidden="true" className="size-4" /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {canReceive && lossPermission.canCreate && <DropdownMenuItem className="min-h-10" onSelect={() => openReceiving(row.id, "arrival_dead")}>登记到货报损</DropdownMenuItem>}
@@ -504,7 +512,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                   <Input value={editing.batchNo} disabled className="bg-muted" />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="legacy-batch-arrival" className="text-red-600">*实际到货日期</Label>
+                  <Label htmlFor="legacy-batch-arrival">实际到货日期<span className="text-red-600"> *</span></Label>
                   <Input
                     id="legacy-batch-arrival" type="date"
                     value={editing.arrivalDate}
@@ -531,7 +539,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                 <BatchPublicArrivalDateField id="legacy-batch-public-arrival" arrivalDate={editing.arrivalDate} value={editing.publicArrivalDate} onChange={publicArrivalDate => setEditing({ ...editing, publicArrivalDate })} />
               </div>
               <div className="grid gap-2">
-                <Label className="text-red-600">*供应商</Label>
+                <Label>供应商<span className="text-red-600"> *</span></Label>
                 <Input value={editing.supplier} onChange={(e) => setEditing({ ...editing, supplier: e.target.value })} placeholder="必填" />
               </div>
               <div className="grid grid-cols-2 gap-3">

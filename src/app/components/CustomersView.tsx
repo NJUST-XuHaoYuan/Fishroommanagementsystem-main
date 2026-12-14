@@ -34,14 +34,14 @@ import { confirmWrite } from "../utils/writeConfirm";
 
 // ── 来源徽标颜色池（按 index 循环取色）────────────────────────
 const SOURCE_COLORS = [
-  "bg-slate-700 text-white",
-  "bg-green-600 text-white",
-  "bg-amber-500 text-white",
-  "bg-sky-500 text-white",
-  "bg-violet-500 text-white",
-  "bg-rose-500 text-white",
-  "bg-teal-500 text-white",
-  "bg-orange-500 text-white",
+  "bg-slate-50 text-slate-800",
+  "bg-green-50 text-green-800",
+  "bg-amber-50 text-amber-800",
+  "bg-sky-50 text-sky-800",
+  "bg-violet-50 text-violet-800",
+  "bg-rose-50 text-rose-800",
+  "bg-teal-50 text-teal-800",
+  "bg-orange-50 text-orange-800",
 ];
 
 const CUSTOMER_TYPE_OPTIONS: { value: Exclude<CustomerType, "">; label: string }[] = [
@@ -488,12 +488,12 @@ function CustomerList() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2>客户管理</h2>
-          <p className="text-sm text-muted-foreground">维护客户资料与客服归属</p>
+          <p className="text-sm text-muted-foreground">查看客户资料、专属客服和联系方式</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid w-full grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           {service.toolbar}
           {canManageMemberships && (
-            <div key={state.user?.username} className="flex flex-wrap items-center gap-2">
+            <div key={state.user?.username} className="contents">
               <MiniMembershipReview customers={customers} />
             </div>
           )}
@@ -516,7 +516,7 @@ function CustomerList() {
           return ownerText.toLowerCase().includes(term) || searchKeys.some(key => String(row[key] ?? "").toLowerCase().includes(term))
             ? 0 : Infinity;
         }}
-        searchPlaceholder="搜索客户、客服、手机号、微信号、地址、备注…"
+        searchPlaceholder="搜索客户、客服、电话或微信等"
         onAdd={permission.canCreate ? () => { setEditing(empty()); setOpen(true); } : undefined}
         addLabel="新增客户"
         columns={[
@@ -527,7 +527,7 @@ function CustomerList() {
           },
           {
             key: "serviceOwner",
-            title: "客户负责人（客服）",
+            title: "专属客服",
             render: service.renderOwner,
           },
           {
@@ -544,7 +544,7 @@ function CustomerList() {
             key: "contact",
             title: "联系方式",
             render: (r) => (
-              <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+              <div className="flex flex-col gap-1 text-sm text-secondary-foreground">
                 {r.phone && (
                   <span className="flex items-center gap-1">
                     <Phone className="size-3 shrink-0" /> {r.phone}
@@ -571,7 +571,7 @@ function CustomerList() {
               r.address ? (
                 <span className="flex items-center gap-1 text-sm">
                   <MapPin className="size-3 shrink-0 text-muted-foreground" />
-                  <span className="truncate max-w-[160px]">{r.address}</span>
+                  <span title={r.address} className="break-words md:max-w-[160px] md:truncate">{r.address}</span>
                 </span>
               ) : (
                 <span className="text-muted-foreground text-xs">—</span>
@@ -582,7 +582,7 @@ function CustomerList() {
             title: "备注",
             render: (r) =>
               r.notes ? (
-                <span className="text-sm text-muted-foreground truncate max-w-[140px] block">{r.notes}</span>
+                <span title={r.notes} className="block break-words text-sm text-muted-foreground md:max-w-[140px] md:truncate">{r.notes}</span>
               ) : (
                 <span className="text-muted-foreground text-xs">—</span>
               ),
@@ -590,7 +590,7 @@ function CustomerList() {
           {
             key: "addedDate",
             title: "添加时间",
-            render: (r) => <span className="text-sm text-muted-foreground">{r.addedDate}</span>,
+            render: (r) => <span className="whitespace-nowrap text-xs text-muted-foreground">{r.addedDate}</span>,
           },
         ]}
         actions={(row) => (
@@ -601,7 +601,7 @@ function CustomerList() {
               </Button>
             )}
             {permission.canDelete && (
-              <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setDeleting(row)}>
+              <Button size="sm" variant="ghost" className="text-destructive hover:bg-red-50 hover:text-destructive" onClick={() => setDeleting(row)}>
                 删除
               </Button>
             )}
@@ -611,7 +611,7 @@ function CustomerList() {
 
       {/* 新增/编辑弹窗 */}
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent aria-describedby={undefined} className="max-w-lg">
+        <DialogContent aria-describedby={undefined} className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editing?.id ? "编辑客户" : "新增客户"}</DialogTitle>
             {!editing?.id && <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。{orderPermission.canCreate
@@ -725,7 +725,7 @@ function CustomerList() {
                   onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
                   placeholder="其他说明…"
                   rows={3}
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring"
+                  className="w-full rounded-md border border-input bg-card px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring"
                 />
               </div>
             </div>

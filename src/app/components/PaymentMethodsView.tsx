@@ -90,21 +90,22 @@ export function PaymentMethodsView() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="flex h-full min-h-0 flex-col p-0">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-background sm:sticky sm:top-0 sm:z-10 sm:py-2">
           <div>
             <div className="flex items-center gap-2">
-              <WalletCards className="size-5 text-sky-700" />
-              <h1 className="text-xl font-semibold">付款方式管理</h1>
+              <WalletCards className="size-5 text-primary" />
+              <h1 className="fishroom-page-title">付款方式管理</h1>
             </div>
-            <p className="mt-1 text-sm text-muted-foreground">可新增多个付款方式，同一资金渠道可配置不同收款账户</p>
+            <p className="mt-1 text-sm text-muted-foreground">同一渠道可配置多个收款账户，每个账户对应一条付款方式</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={addMethod} disabled={saving}>
               <Plus className="size-4" />
               新增付款方式
             </Button>
+            {changed && !saving && <span role="status" className="order-last text-xs font-medium text-amber-800 sm:order-first">有修改未保存</span>}
             <Button onClick={() => void save()} disabled={!changed || saving}>
               <Save className="size-4" />
               {saving ? "保存中..." : "保存配置"}
@@ -112,14 +113,14 @@ export function PaymentMethodsView() {
           </div>
         </div>
 
-        <div className="hidden overflow-hidden rounded-md border bg-card sm:block">
+        <div className="hidden overflow-hidden rounded-xl border bg-card sm:block">
           <table className="w-full table-fixed text-sm">
             <thead className="bg-muted/50 text-left text-foreground">
               <tr>
                 <th className="w-[22%] px-4 py-3 font-semibold">付款方式名称</th>
                 <th className="w-[18%] px-4 py-3 font-semibold">资金渠道</th>
                 <th className="px-4 py-3 font-semibold">收款账户</th>
-                <th className="w-28 px-4 py-3 text-center font-semibold">状态</th>
+                <th className="w-32 px-3 py-3 text-center font-semibold">启用状态</th>
                 <th className="w-20 px-4 py-3 text-center font-semibold">操作</th>
               </tr>
             </thead>
@@ -128,6 +129,7 @@ export function PaymentMethodsView() {
                 <tr key={method.id}>
                   <td className="px-4 py-3">
                     <Input
+                      aria-label="付款方式名称"
                       value={method.name}
                       onChange={(event) => updateMethod(method.id, { name: event.target.value })}
                       placeholder="例如：微信南京店"
@@ -138,7 +140,7 @@ export function PaymentMethodsView() {
                       value={method.channel}
                       onValueChange={(channel) => updateMethod(method.id, { channel: channel as PaymentMethodSetting["channel"] })}
                     >
-                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectTrigger aria-label="资金渠道"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {PAYMENT_CHANNEL_OPTIONS.map((option) => (
                           <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
@@ -148,17 +150,21 @@ export function PaymentMethodsView() {
                   </td>
                   <td className="px-4 py-3">
                     <Input
+                      aria-label="收款账户"
                       value={method.account}
                       onChange={(event) => updateMethod(method.id, { account: event.target.value })}
                       placeholder="账户名称或银行卡尾号"
                     />
                   </td>
-                  <td className="px-4 py-3 text-center">
-                    <Switch
-                      checked={method.enabled}
-                      onCheckedChange={(enabled) => updateMethod(method.id, { enabled })}
-                      aria-label={`${method.name || paymentChannelLabel(method.channel)}付款方式`}
-                    />
+                  <td className="px-2 py-3 text-center">
+                    <div className="flex items-center justify-center gap-2">
+                      <Switch
+                        checked={method.enabled}
+                        onCheckedChange={(enabled) => updateMethod(method.id, { enabled })}
+                        aria-label={`${method.name || paymentChannelLabel(method.channel)}付款方式`}
+                      />
+                      <span className={method.enabled ? "text-xs font-medium text-primary" : "text-xs text-muted-foreground"}>{method.enabled ? "启用" : "停用"}</span>
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-center">
                     <Button
@@ -169,7 +175,7 @@ export function PaymentMethodsView() {
                       disabled={draft.length <= 1 || saving}
                       title="删除付款方式"
                     >
-                      <Trash2 className="size-4" />
+                      <Trash2 className="size-4 text-destructive" />
                     </Button>
                   </td>
                 </tr>
@@ -178,46 +184,55 @@ export function PaymentMethodsView() {
           </table>
         </div>
 
-        <div className="divide-y overflow-hidden rounded-md border bg-card sm:hidden">
+        <div className="divide-y overflow-hidden rounded-xl border bg-card sm:hidden">
           {draft.map((method) => (
             <div key={method.id} className="grid gap-3 p-4">
               <div className="flex items-center justify-between gap-3">
                 <Input
+                  aria-label="付款方式名称"
                   value={method.name}
                   onChange={(event) => updateMethod(method.id, { name: event.target.value })}
                   placeholder="付款方式名称"
                   className="min-w-0 flex-1"
                 />
+                <span className="text-xs text-muted-foreground">{method.enabled ? "已启用" : "已停用"}</span>
                 <Switch
                   checked={method.enabled}
                   onCheckedChange={(enabled) => updateMethod(method.id, { enabled })}
                   aria-label={`${method.name || paymentChannelLabel(method.channel)}付款方式`}
                 />
               </div>
-              <Select
-                value={method.channel}
-                onValueChange={(channel) => updateMethod(method.id, { channel: channel as PaymentMethodSetting["channel"] })}
-              >
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {PAYMENT_CHANNEL_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Input
-                value={method.account}
-                onChange={(event) => updateMethod(method.id, { account: event.target.value })}
-                placeholder="收款账户"
-              />
+              <div className="grid gap-1.5">
+                <span className="text-xs text-muted-foreground">资金渠道</span>
+                <Select
+                  value={method.channel}
+                  onValueChange={(channel) => updateMethod(method.id, { channel: channel as PaymentMethodSetting["channel"] })}
+                >
+                  <SelectTrigger aria-label="资金渠道"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {PAYMENT_CHANNEL_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <label className="grid gap-1.5 text-xs text-muted-foreground">
+                收款账户
+                <Input
+                  className="text-foreground"
+                  value={method.account}
+                  onChange={(event) => updateMethod(method.id, { account: event.target.value })}
+                  placeholder="账户名称或银行卡尾号"
+                />
+              </label>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => removeMethod(method.id)}
                 disabled={draft.length <= 1 || saving}
               >
-                <Trash2 className="size-4" />
-                删除
+                <Trash2 className="size-4 text-destructive" />
+                删除付款方式
               </Button>
             </div>
           ))}

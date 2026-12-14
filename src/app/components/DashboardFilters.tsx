@@ -26,32 +26,32 @@ export function DashboardDateFilter({ value, today, onChange }: {
   };
   const changed = draft.startDate !== value.startDate || draft.endDate !== value.endDate;
   return (
-    <div className="mb-4 rounded-lg border bg-muted/30 p-3">
-      <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); apply(draft); }}>
+    <div className="mb-4">
+      <form className="overview-date-range grid items-end gap-2" onSubmit={(event) => { event.preventDefault(); apply(draft); }}>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           开始日期
           <input type="date" required aria-label="销售开始日期" aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
             value={draft.startDate} onChange={(event) => { setDraft({ ...draft, startDate: event.target.value }); setError(""); }}
-            className="h-9 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
+            className="fishroom-control h-[2.65rem] w-full min-w-0 rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           结束日期
           <input type="date" required aria-label="销售结束日期" aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
             value={draft.endDate} onChange={(event) => { setDraft({ ...draft, endDate: event.target.value }); setError(""); }}
-            className="h-9 min-w-0 rounded-md border bg-background px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
+            className="fishroom-control h-[2.65rem] w-full min-w-0 rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
         </label>
-        <Button type="submit" size="sm" className="h-9" disabled={!changed}>应用日期</Button>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:ml-auto">
+        <Button type="submit" variant={changed ? "default" : "outline"} className="h-[2.65rem]" disabled={!changed}>应用日期</Button>
+        <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
           快捷范围
-          <select aria-label="销售快捷范围" value="" className="h-9 rounded-md border bg-background px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          <select aria-label="销售快捷范围" value="" className="fishroom-control h-[2.65rem] min-w-0 cursor-pointer rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             onChange={(event) => { if (event.target.value) apply(resolveDashboardDateRange({ financeDays: Number(event.target.value) }, today)); }}>
-            <option value="" disabled>选择近几天</option>
+            <option value="" disabled>选择天数</option>
             {[14, 30, 90, 180, 365, 730].map((days) => <option key={days} value={days}>近 {days} 天</option>)}
           </select>
         </label>
       </form>
       {error ? <p id={errorId} role="alert" className="mt-2 text-xs text-destructive">{error}</p>
-        : <p className="mt-2 text-xs text-muted-foreground">含开始和结束当天，最多 {MAX_DASHBOARD_DAYS} 天；同步下方人员成交额与损耗趋势。</p>}
+        : <p className="mt-2 text-xs text-muted-foreground">{changed && <strong className="mr-2 text-primary">点击「应用日期」更新</strong>}日期含首尾，最多 {MAX_DASHBOARD_DAYS} 天，同步筛选销售、人员成交额和损耗趋势。</p>}
     </div>
   );
 }

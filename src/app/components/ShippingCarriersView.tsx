@@ -89,21 +89,22 @@ export function ShippingCarriersView() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="flex h-full min-h-0 flex-col p-0">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-background sm:sticky sm:top-0 sm:z-10 sm:py-2">
           <div>
             <div className="flex items-center gap-2">
-              <Truck className="size-5 text-sky-700" />
-              <h1 className="text-xl font-semibold">订单与物流设置</h1>
+              <Truck className="size-5 text-primary" />
+              <h1 className="fishroom-page-title">订单与物流设置</h1>
             </div>
-            <p className="mt-1 text-sm text-muted-foreground">统一订单包装费，并维护发货时可选择的快递公司</p>
+            <p className="mt-1 text-sm text-muted-foreground">设置订单包装费和发货时可选的快递公司</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={addCarrier} disabled={saving}>
               <Plus className="size-4" />
-              新增
+              新增快递公司
             </Button>
+            {changed && !saving && <span role="status" className="order-last text-xs font-medium text-amber-800 sm:order-first">有修改未保存</span>}
             <Button onClick={() => void save()} disabled={!changed || saving}>
               <Save className="size-4" />
               {saving ? "保存中..." : "保存配置"}
@@ -143,12 +144,12 @@ export function ShippingCarriersView() {
           </div>
         </div>
 
-        <div className="hidden overflow-hidden rounded-md border bg-card sm:block">
+        <div className="hidden overflow-hidden rounded-xl border bg-card sm:block">
           <table className="w-full table-fixed text-sm">
             <thead className="bg-muted/50 text-left text-foreground">
               <tr>
                 <th className="px-4 py-3 font-semibold">快递公司</th>
-                <th className="w-28 px-4 py-3 text-center font-semibold">状态</th>
+                <th className="w-32 px-3 py-3 text-center font-semibold">启用状态</th>
                 <th className="w-20 px-4 py-3 text-center font-semibold">操作</th>
               </tr>
             </thead>
@@ -162,12 +163,15 @@ export function ShippingCarriersView() {
                       placeholder="快递公司名称"
                     />
                   </td>
-                  <td className="px-4 py-3 text-center">
-                    <Switch
-                      checked={carrier.enabled}
-                      onCheckedChange={(enabled) => updateCarrier(carrier.id, { enabled })}
-                      aria-label={`${carrier.name || "未命名快递公司"}启用状态`}
-                    />
+                  <td className="px-2 py-3 text-center">
+                    <div className="flex items-center justify-center gap-2">
+                      <Switch
+                        checked={carrier.enabled}
+                        onCheckedChange={(enabled) => updateCarrier(carrier.id, { enabled })}
+                        aria-label={`${carrier.name || "未命名快递公司"}启用状态`}
+                      />
+                      <span className={carrier.enabled ? "text-xs font-medium text-primary" : "text-xs text-muted-foreground"}>{carrier.enabled ? "启用" : "停用"}</span>
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-center">
                     <Button
@@ -178,7 +182,7 @@ export function ShippingCarriersView() {
                       title="删除"
                       aria-label={`删除${carrier.name || "未命名快递公司"}`}
                     >
-                      <Trash2 className="size-4 text-red-600" />
+                      <Trash2 className="size-4 text-destructive" />
                     </Button>
                   </td>
                 </tr>
@@ -204,11 +208,11 @@ export function ShippingCarriersView() {
                   title="删除"
                   aria-label={`删除${carrier.name || "未命名快递公司"}`}
                 >
-                  <Trash2 className="size-4 text-red-600" />
+                  <Trash2 className="size-4 text-destructive" />
                 </Button>
               </div>
               <div className="mt-3 flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">启用</span>
+                <span className="text-muted-foreground">{carrier.enabled ? "已启用" : "已停用"}</span>
                 <Switch
                   checked={carrier.enabled}
                   onCheckedChange={(enabled) => updateCarrier(carrier.id, { enabled })}

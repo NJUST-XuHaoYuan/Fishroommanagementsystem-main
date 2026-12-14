@@ -1,13 +1,12 @@
 import { useState } from "react";
 import brandLogo from "../../assets/marine-forest-logo.jpg";
 import { useStore } from "../store";
-import { Card } from "./ui/card";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Button } from "./ui/button";
 import { toast } from "sonner";
 import { saveAuthSession } from "../utils/authSession";
-import { ArrowRight, LockKeyhole, Waves } from "lucide-react";
+import { ArrowRight, Loader2 } from "lucide-react";
 
 export function Login() {
   const { setState } = useStore();
@@ -50,85 +49,49 @@ export function Login() {
   };
 
   return (
-    <div className="fishroom-login flex min-h-screen items-center justify-center p-4 sm:p-6">
-      <div className="grid w-full max-w-5xl gap-4 lg:grid-cols-[minmax(0,1fr)_26rem]">
-        <section className="fishroom-login-aside hidden min-h-[34rem] rounded-2xl p-8 lg:flex lg:flex-col lg:justify-between">
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="fishroom-login-logo-mark grid size-[5.45rem] place-items-center overflow-hidden">
-                <img src={brandLogo} alt="Marine Forest" className="size-full object-contain" />
-              </div>
-              <div className="fishroom-login-brand-copy">
-                <div className="fishroom-login-brand-title">进销存管理系统</div>
-                <div className="fishroom-login-brand-subtitle">面向库存、维护和销售的运营台</div>
-              </div>
-            </div>
-            <div className="mt-12 max-w-xl">
-              <h1 className="text-[2rem] font-semibold leading-tight text-balance">
-                从在每一个缸个体到每一条维护记录，每一步都回到真实情况。
-              </h1>
-              <p className="mt-4 max-w-[34rem] text-sm leading-7 opacity-80">
-                请仔细核对每一条操作
-              </p>
-            </div>
-          </div>
-          <div className="grid gap-3 text-sm">
-            <div className="flex items-center gap-2">
-              <Waves className="size-4" />
-              <span>数据集中维护，减少重复录入和遗漏</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <LockKeyhole className="size-4" />
-              <span>后台数据按账号权限进入，不暴露客户和成本信息</span>
-            </div>
-          </div>
-        </section>
-
-        <Card className="fishroom-login-panel rounded-2xl p-6 sm:p-8">
-          <div className="mb-7 flex items-center gap-3 lg:hidden">
-            <div className="fishroom-login-logo-mark grid size-[4.75rem] place-items-center overflow-hidden">
+    <main className="fishroom-login grid place-items-center px-4 py-6 sm:px-8">
+      <div className="fishroom-login-panel grid w-full max-w-[31rem] overflow-hidden rounded-2xl bg-card md:max-w-[70rem] md:grid-cols-[1.14fr_1fr]">
+        <div
+          aria-hidden="true"
+          className="h-[clamp(10rem,25svh,15rem)] bg-cover bg-center md:h-auto"
+          style={{ backgroundImage: "url('/assets/hero-carousel/hero-05.jpg')" }}
+        />
+        <section aria-labelledby="login-title" className="px-6 py-8 sm:p-12 lg:p-16">
+          <div className="flex items-center gap-4">
+            <div className="fishroom-login-logo-mark size-16 shrink-0 sm:size-20">
               <img src={brandLogo} alt="Marine Forest" className="size-full object-contain" />
             </div>
-            <div className="fishroom-login-brand-copy">
-              <h1 className="fishroom-login-brand-title">进销存管理系统</h1>
-              <p className="fishroom-login-brand-subtitle text-muted-foreground">登录以继续</p>
+            <div>
+              <h1 id="login-title" className="text-xl font-bold leading-snug sm:text-2xl">海水鱼房管理系统</h1>
+              <p className="mt-1 text-sm text-muted-foreground">员工登录</p>
             </div>
           </div>
 
-          <div className="hidden lg:block">
-            <div className="inline-flex rounded-full border bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
-              员工入口
-            </div>
-            <h2 className="fishroom-page-title mt-4">登录后台</h2>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">使用人员与权限中维护的账号进入系统。</p>
-          </div>
-
-          <div className="mt-7 flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
+          <div className="mt-9 grid gap-5" aria-busy={loggingIn}>
+            <div className="grid gap-2">
               <Label htmlFor="u">用户名</Label>
-              <Input id="u" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
+              <Input id="u" className="h-13 px-4" placeholder="请输入用户名" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
             </div>
-            <div className="flex flex-col gap-2">
+            <div className="grid gap-2">
               <Label htmlFor="p">密码</Label>
               <Input
                 id="p"
                 type="password"
+                className="h-13 px-4"
+                placeholder="请输入密码"
                 value={p}
                 onChange={(e) => setP(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && submit()}
                 autoComplete="current-password"
               />
             </div>
-            <Button onClick={submit} className="h-11 w-full" disabled={loggingIn}>
-              {loggingIn ? "登录中…" : "登录后台"}
-              {!loggingIn && <ArrowRight className="size-4" />}
+            <Button onClick={submit} className="mt-2 h-13 w-full text-base" disabled={loggingIn}>
+              {loggingIn ? <>正在登录… <Loader2 className="size-4 animate-spin" /></> : <>登录后台 <ArrowRight className="size-4" /></>}
             </Button>
-            <div className="rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              后台账号只用于内部库存、维护和销售操作。
-            </div>
+            <p className="text-center text-sm text-muted-foreground">忘记密码或没有账号？请联系管理员</p>
           </div>
-        </Card>
+        </section>
       </div>
-    </div>
+    </main>
   );
 }
