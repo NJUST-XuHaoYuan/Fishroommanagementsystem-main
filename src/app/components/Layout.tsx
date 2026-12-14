@@ -1,5 +1,5 @@
 import { ComponentType, ReactNode, useEffect, useState } from "react";
-import brandLogo from "../../assets/marine-forest-logo.png";
+import brandLogo from "../../assets/marine-forest-logo.jpg";
 import { useStore } from "../store";
 import { authJsonHeaders, clearAuthSession } from "../utils/authSession";
 import { Button } from "./ui/button";

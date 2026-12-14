@@ -1,4 +1,4 @@
-import brandLogo from "../../assets/marine-forest-logo.png";
+import brandLogo from "../../assets/marine-forest-logo.jpg";
 
 type LogoLoaderProps = {
   label?: string;

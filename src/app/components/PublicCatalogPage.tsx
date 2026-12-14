@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
-import brandLogo from "../../assets/marine-forest-logo.png";
+import brandLogo from "../../assets/marine-forest-logo.jpg";
 import { ArrowRight, Camera, Check, ClipboardCheck, ClipboardList, Clock, Copy, Hash, Loader2, MapPin, PackageCheck, RefreshCw, X } from "lucide-react";
 import { Product, Species, StockItem, BioRecord } from "../store";
 import { ImageWithFallback } from "./figma/ImageWithFallback";

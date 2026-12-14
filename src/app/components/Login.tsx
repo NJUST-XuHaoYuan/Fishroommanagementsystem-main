@@ -1,5 +1,5 @@
 import { useState } from "react";
-import brandLogo from "../../assets/marine-forest-logo.png";
+import brandLogo from "../../assets/marine-forest-logo.jpg";
 import { useStore } from "../store";
 import { Card } from "./ui/card";
 import { Input } from "./ui/input";
