@@ -1,4 +1,5 @@
 import { batchPurchaseTotal } from "../utils/purchaseBatchDisplay";
+import brandLogo from "../../assets/marine-forest-logo.png";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { configuredOrderPackagingFee, DEFAULT_FISH_LIST_FOOTER_TEXT, Customer, isPaymentVerified, isPersonnelResigned, Order, Personnel, Product, PurchaseBatch, Shipment, Species, StockItem, StockLossRecord, TankGroup, useStore } from "../store";
 import { Card } from "./ui/card";
@@ -688,7 +689,7 @@ function coverTemplateDateAndPage(ctx: CanvasRenderingContext2D, dateLabel: stri
   ctx.fillText(String(pageNumber), FISH_LIST_PDF_WIDTH / 2, 784);
 }
 
-function createFishListPageCanvas(template: HTMLImageElement, dateLabel: string, pageNumber: number): CanvasRenderingContext2D {
+function createFishListPageCanvas(template: HTMLImageElement, logo: HTMLImageElement, dateLabel: string, pageNumber: number): CanvasRenderingContext2D {
   const canvas = document.createElement("canvas");
   canvas.width = template.naturalWidth || 1190;
   canvas.height = template.naturalHeight || 1684;
@@ -696,6 +697,14 @@ function createFishListPageCanvas(template: HTMLImageElement, dateLabel: string,
   if (!ctx) throw new Error("浏览器不支持 Canvas 导出");
   ctx.drawImage(template, 0, 0, canvas.width, canvas.height);
   ctx.setTransform(canvas.width / FISH_LIST_PDF_WIDTH, 0, 0, canvas.height / FISH_LIST_PDF_HEIGHT, 0, 0);
+  // The template includes the old mark. Cover it on every page, clipping only the logo's white margins.
+  ctx.save();
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(42, 24, 160, 130, 10);
+  else ctx.rect(42, 24, 160, 130);
+  ctx.clip();
+  ctx.drawImage(logo, 42, 9, 160, 160);
+  ctx.restore();
   coverTemplateDateAndPage(ctx, dateLabel, pageNumber);
   return ctx;
 }
@@ -1930,14 +1939,17 @@ function AdminDashboard() {
 
     const fishListDateLabel = formatFishListDate(today);
     try {
-      const template = await loadFishListImage(FISH_LIST_TEMPLATE_URL);
+      const [template, logo] = await Promise.all([
+        loadFishListImage(FISH_LIST_TEMPLATE_URL),
+        loadFishListImage(brandLogo),
+      ]);
       const wordImages = pageRows.map((rows, index) => {
-        const ctx = createFishListPageCanvas(template, fishListDateLabel, index + 1);
+        const ctx = createFishListPageCanvas(template, logo, fishListDateLabel, index + 1);
         drawFishListTable(ctx, rows);
         const canvas = ctx.canvas;
         return { bytes: canvasToJpegBytes(canvas), width: canvas.width, height: canvas.height };
       });
-      const rulesCtx = createFishListPageCanvas(template, fishListDateLabel, pageRows.length + 1);
+      const rulesCtx = createFishListPageCanvas(template, logo, fishListDateLabel, pageRows.length + 1);
       drawFishListRules(rulesCtx, fishListFooterText);
       wordImages.push({
         bytes: canvasToJpegBytes(rulesCtx.canvas),

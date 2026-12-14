@@ -1,4 +1,5 @@
 import { useState } from "react";
+import brandLogo from "../../assets/marine-forest-logo.png";
 import { useStore } from "../store";
 import { Card } from "./ui/card";
 import { Input } from "./ui/input";
@@ -55,7 +56,7 @@ export function Login() {
           <div>
             <div className="flex items-center gap-3">
               <div className="fishroom-login-logo-mark grid size-[5.45rem] place-items-center overflow-hidden">
-                <img src="/assets/brand-logo.jpg" alt="Marine Forest" className="fishroom-login-logo-image" />
+                <img src={brandLogo} alt="Marine Forest" className="size-full object-contain" />
               </div>
               <div className="fishroom-login-brand-copy">
                 <div className="fishroom-login-brand-title">进销存管理系统</div>
@@ -86,7 +87,7 @@ export function Login() {
         <Card className="fishroom-login-panel rounded-2xl p-6 sm:p-8">
           <div className="mb-7 flex items-center gap-3 lg:hidden">
             <div className="fishroom-login-logo-mark grid size-[4.75rem] place-items-center overflow-hidden">
-              <img src="/assets/brand-logo.jpg" alt="Marine Forest" className="fishroom-login-logo-image" />
+              <img src={brandLogo} alt="Marine Forest" className="size-full object-contain" />
             </div>
             <div className="fishroom-login-brand-copy">
               <h1 className="fishroom-login-brand-title">进销存管理系统</h1>

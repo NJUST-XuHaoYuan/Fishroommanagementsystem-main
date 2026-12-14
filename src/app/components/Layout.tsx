@@ -1,4 +1,5 @@
 import { ComponentType, ReactNode, useEffect, useState } from "react";
+import brandLogo from "../../assets/marine-forest-logo.png";
 import { useStore } from "../store";
 import { authJsonHeaders, clearAuthSession } from "../utils/authSession";
 import { Button } from "./ui/button";
@@ -150,7 +151,7 @@ function Brand() {
   return (
     <div className="fishroom-brand flex items-center gap-3 px-3.5">
       <div className="fishroom-brand-mark size-10 overflow-hidden shrink-0">
-        <img src="/assets/brand-logo.jpg" alt="Marine Forest" className="size-full object-contain p-1" />
+        <img src={brandLogo} alt="Marine Forest" className="size-full object-contain" />
       </div>
       <div className="min-w-0">
         <div className="truncate text-[14px] font-semibold text-foreground">海水鱼房</div>

@@ -501,13 +501,6 @@
     background: oklch(0.998 0.001 260);
   }
 
-  .fishroom-login-logo-image {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    transform: scale(1.14);
-  }
-
   .fishroom-login-brand-copy {
     display: flex;
     flex-direction: column;
@@ -619,9 +612,7 @@
     width: 18rem;
     height: 14rem;
     border-radius: 2.5rem;
-    background:
-      radial-gradient(circle at 46% 42%, oklch(1 0 0) 0%, oklch(0.98 0.006 230) 68%, oklch(0.95 0.012 240) 100%),
-      oklch(0.985 0.006 240);
+    background: white;
     border: 1px solid oklch(0.88 0.01 250);
     box-shadow: 0 24px 70px oklch(0.54 0.03 250 / 0.18);
     overflow: hidden;
@@ -645,8 +636,6 @@
   }
 
   .logo-loader__asset {
-    position: relative;
-    z-index: 1;
     display: block;
     width: 13.25rem;
     height: auto;
