@@ -66,22 +66,38 @@ test("catalog and products retain the brand, shopping purpose and original sloga
   assert.ok(total < 100 * 1024, "brand artwork should remain lightweight as a set");
 });
 
-test("the catalog and member center share local artwork and keep the logo separate from the engraving", async () => {
+test("the catalog and member login reuse the manual cover with a separate brand mark", async () => {
   const account = await readFile(new URL("../account/index.wxml", base), "utf8");
   const products = await readFile(new URL("../products/index.wxml", base), "utf8");
   for (const page of [template, account, products]) {
     assert.match(page, /<image\b[^>]*src="\/assets\/brand-logo\.jpg"[^>]*mode="aspectFit"[^>]*aria-label="海洋森林 Marine Forest"/);
   }
-  for (const page of [template, account]) {
-    assert.match(page, /<image\b[^>]*src="\/assets\/marine-engraving\.jpg"[^>]*aria-hidden="true"/);
-  }
+  assert.match(template, /<image\b[^>]*src="\/assets\/marine-engraving\.jpg"[^>]*aria-hidden="true"/);
+  assert.match(account, /class="cover-art" src="\/assets\/marine-engraving\.jpg" mode="aspectFit" aria-hidden="true"/);
+  assert.match(account, /class="cover-logo" src="\/assets\/brand-logo\.jpg" mode="aspectFit"/);
   const print = await readFile(new URL("../../assets/marine-engraving.jpg", base));
   assert.equal(print.readUInt16BE(0), 0xffd8);
-  assert.ok(print.length < 400 * 1024, "share a compressed illustration across the two pages");
+  assert.ok(print.length < 400 * 1024, "keep the shared illustration compressed");
   assert.match(template, /src="\/assets\/site-pin\.svg"/);
   const pin = await readFile(new URL("../../assets/site-pin.svg", base), "utf8");
   assert.match(pin, /<svg\b/);
   assert.doesNotMatch(pin, /<image\b|href=/);
+});
+
+test("the compact member heading uses two facing fish from the local album", async () => {
+  const account = await readFile(new URL("../account/index.wxml", base), "utf8");
+  const pair = [...account.matchAll(/<image\b[^>]*class="account-fish account-(\w+)"[^>]*src="\/assets\/member-(\w+)\.jpg"[^>]*mode="aspectFit"[^>]*aria-hidden="true"/g)];
+  assert.deepEqual(pair.map(([, fish, file]) => [fish, file]), [["regal", "regal"], ["firefish", "firefish"]]);
+  const accountStyles = await readFile(new URL("../account/index.wxss", base), "utf8");
+  assert.match(accountStyles, /\.account-firefish\s*\{[^}]*transform:\s*scaleX\(-1\)/);
+  assert.doesNotMatch(accountStyles, /\.account-regal\s*\{[^}]*scaleX\(-1\)/);
+  let total = 0;
+  for (const [, , name] of pair) {
+    const asset = await readFile(new URL("../../assets/member-" + name + ".jpg", base));
+    assert.equal(asset.readUInt16BE(0), 0xffd8);
+    total += asset.length;
+  }
+  assert.ok(total < 350 * 1024, "keep the two membership illustrations compact");
 });
 
 test("category tap preserves the existing product route and encodes category keys", async () => {
