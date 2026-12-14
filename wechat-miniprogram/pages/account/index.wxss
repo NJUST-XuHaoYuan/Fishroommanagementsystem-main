@@ -384,6 +384,43 @@
   line-height: 24px;
 }
 
+.member-balance { margin-top: 0; }
+.profile-section { margin-top: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line-soft); }
+.profile-heading { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
+.profile-heading .points-heading { margin-top: 0; }
+.profile-heading .membership-link { min-width: 56px; padding-left: 16px; justify-content: flex-end; }
+.profile-heading .membership-link.button-hover { color: var(--engraving); }
+.profile-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 8px 0;
+  font-size: 15px;
+  line-height: 23px;
+}
+.profile-label { flex: 0 0 4em; color: var(--muted); }
+.profile-value { flex: 1; min-width: 0; color: var(--ink); overflow-wrap: anywhere; word-break: break-word; text-wrap: pretty; }
+.profile-empty { color: var(--muted); }
+.profile-edit { padding: 5px 0; }
+.profile-edit .profile-label { padding-top: 11px; }
+.profile-input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  box-sizing: border-box;
+  height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 23px;
+}
+.profile-address { min-height: 70px; padding: 10px 12px; }
+.profile-input:focus, .profile-input:focus-within { border-color: var(--brand); background: var(--surface); }
+.profile-note { margin: 8px 0; color: var(--ink-soft); font-size: 14px; line-height: 22px; }
+
 .points-entry {
   align-items: baseline;
   min-height: 64px;
@@ -432,7 +469,6 @@
 .account-row.service-account { justify-content: space-between; padding: 14px 0; }
 .service-info { min-width: 0; }
 .service-id { color: var(--brand-dark); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
-.account-row.danger-row { color: var(--coral); }
 
 @media (max-width: 359px) {
   .membership-reference { gap: 8px; padding: 12px; }

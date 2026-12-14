@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import pg from "pg";
+import { PRICING_TEST_PASSWORD, stockPricingFixture } from "./test-support/stock-pricing-fixture.mjs";
+
+// FISHROOM_TEST_REAL_POSTGRES=1 node --test server/mini-profile-route.postgres.integration.test.mjs
+// The real API and its schema migrations run against a disposable database only.
+const run = promisify(execFile);
+const appId = "wx0000000000000001";
+const path = "/api/mini/profile";
+const original = { name: "小鱼", wechat: "test_fish", phone: "13800000000", address: "南京市测试路1号" };
+const status = (result, expected) => assert.equal(result.status, expected, JSON.stringify(result.body));
+function ok(result) {
+  status(result, 200);
+  return result.body;
+}
+
+async function startFixture(t) {
+  const tag = `fishroom-profile-qa-${randomUUID()}`, password = randomUUID();
+  const uploads = await mkdtemp(join(tmpdir(), "fishroom-profile-qa-"));
+  let created = false, pool, child, output = "";
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit"), timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+      child.kill("SIGTERM");
+      await exited;
+      clearTimeout(timer);
+    }
+    await pool?.end();
+    if (created) await run("docker", ["rm", "-f", tag]);
+    await rm(uploads, { recursive: true, force: true });
+  });
+  await run("docker", ["run", "-d", "--rm", "--name", tag, "--tmpfs", "/var/lib/postgresql/data",
+    "-e", `POSTGRES_PASSWORD=${password}`, "-e", "POSTGRES_USER=qa", "-e", "POSTGRES_DB=profile_qa",
+    "-p", "127.0.0.1::5432", "postgres:16-alpine"]);
+  created = true;
+  const published = (await run("docker", ["port", tag, "5432/tcp"])).stdout.trim();
+  assert.match(published, /^127\.0\.0\.1:\d+$/);
+  const url = new URL(`postgresql://qa:${password}@${published}/profile_qa`);
+  pool = new pg.Pool({ connectionString: url.href, connectionTimeoutMillis: 2000 });
+  for (let n = 0; ; n++) {
+    try { await pool.query("SELECT 1"); break; }
+    catch (error) { if (n >= 60) throw error; await sleep(100); }
+  }
+
+  const fixture = structuredClone(stockPricingFixture.state);
+  fixture.customers = ["main", "peer", "race", "target", "logout", "delete", "foreign"].map(id => ({
+    id, ...original, notes: `PRIVATE_NOTE_${id}`, douyin: "PRIVATE_OTHER", source: "私域线上", addedDate: "2026-01-01",
+  }));
+  fixture.customers.push({ id: "legacy", name: "历史用户", phone: "座机 025-12345678", notes: "PRIVATE_LEGACY" });
+  fixture.orders = [{ id: "history", orderNo: "HISTORY", customerId: "main", customerName: original.name,
+    status: "completed", siteId: "nanjing", date: "2026-01-01", items: [], payments: [],
+    contactPersonnelId: "pricing-editor", newCustomerApproval: {
+      status: "approved", version: 2, requestId: "request1", reviewedAt: "2026-01-01T12:00:00+08:00",
+      contactPersonnelId: "pricing-editor", reviewedBy: "pricing-admin", customerId: "main",
+      customerSnapshot: { id: "main", phone: original.phone, wechat: original.wechat, douyin: "PRIVATE_OTHER" },
+    },
+  }];
+  fixture.shipments = []; fixture.logs = []; fixture.operationLogs = [];
+  await pool.query("CREATE TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, revision bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now())");
+  await pool.query("INSERT INTO app_state(id,data) VALUES ('main',$1::jsonb)", [JSON.stringify(fixture)]);
+
+  const socket = createServer();
+  await new Promise(resolve => socket.listen(0, "127.0.0.1", resolve));
+  const port = socket.address().port;
+  await new Promise(resolve => socket.close(resolve));
+  url.searchParams.set("application_name", tag);
+  child = spawn(process.execPath, [fileURLToPath(new URL("./local-server.mjs", import.meta.url))], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "test",
+      HOST: "127.0.0.1", PORT: String(port), DATABASE_URL: url.href, AUTH_SESSION_SECRET: randomUUID(),
+      WECHAT_MINIPROGRAM_APP_ID: appId, UPLOAD_DIR: uploads, FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", chunk => { output += chunk; });
+  child.stderr.on("data", chunk => { output += chunk; });
+  for (let n = 0; n < 100 && !output.includes("Local Fishroom API/static server:"); n++) {
+    assert.equal(child.exitCode, null, output);
+    await sleep(50);
+  }
+  assert.match(output, /Local Fishroom API\/static server:/);
+
+  async function request(endpoint, token, body, type = "application/json") {
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (body !== undefined) headers["Content-Type"] = type;
+    const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+      method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
+    });
+    const result = { status: response.status, body: await response.json() };
+    if (endpoint === path) {
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+      assert.doesNotMatch(JSON.stringify(result.body), /PRIVATE_|mfs_/);
+      if (!response.ok) assert.equal(Object.hasOwn(result.body, "profile"), false);
+    }
+    return result;
+  }
+  const { token: admin } = ok(await request("/api/auth/login", null, {
+    username: fixture.personnel[0].username, password: PRICING_TEST_PASSWORD,
+  }));
+  assert.ok(admin);
+  async function session(id, expired = false) {
+    const token = `mfs_${randomBytes(32).toString("base64url")}`;
+    await pool.query("INSERT INTO mini_customer_sessions(token_hash, customer_id, expires_at) VALUES ($1,$2,$3)",
+      [createHash("sha256").update(token).digest("hex"), id, new Date(Date.now() + (expired ? -60000 : 3600000))]);
+    return token;
+  }
+  async function member(customerId, { application = appId, state = "main", role = "active", expired = false, id = randomUUID() } = {}) {
+    await pool.query("INSERT INTO mini_customers(id,app_id,identity_hash,consent_version) VALUES($1,$2,$3,'qa')", [id, application, randomUUID()]);
+    if (role) await pool.query(`INSERT INTO mini_memberships
+      (mini_customer_id,state_id,reference,name,consent_version,status,customer_id,reviewed_at,reviewed_by)
+      VALUES ($1,$2,$3,'申请昵称','qa',$4,$5,now(),'fixture')`,
+    [id, state, randomBytes(8).toString("hex").toUpperCase(), role, customerId]);
+    return session(id, expired);
+  }
+  const data = async () => (await pool.query("SELECT data FROM app_state WHERE id='main'")).rows[0].data;
+  const read = async token => ok(await request(path, token)).profile;
+  const write = (token, revision, changes) => request(path, token, { revision, changes });
+  const management = async () => ok(await request("/api/state/slice?keys=customers", admin));
+
+  // Wait until every real HTTP request is blocked on this transaction, then
+  // commit a competing change. No sleep-based assumptions about lock ordering.
+  async function blocked(operations, change) {
+    const client = await pool.connect();
+    let pending = [];
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT id FROM app_state WHERE id='main' FOR UPDATE");
+      pending = operations.map(start => start());
+      for (let n = 0; ; n++) {
+        const { rows } = await pool.query("SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'", [tag]);
+        if (rows.length === pending.length) break;
+        assert.ok(n < 100, "expected PostgreSQL lock contention");
+        await sleep(25);
+      }
+      await change?.(client);
+      await client.query("COMMIT");
+      return await Promise.all(pending);
+    } finally {
+      await client.query("ROLLBACK").catch(() => {});
+      client.release();
+      await Promise.allSettled(pending);
+    }
+  }
+  return { pool, admin, request, member, session, data, read, write, management, blocked };
+}
+
+test("mini customer profiles: local HTTP, management and isolated PostgreSQL", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const { pool, admin, request, member, session, data, read, write, management, blocked } = await startFixture(t);
+  const main = await member("main"), peer = await member("peer");
+  const edit = (customers, fields) => customers.map(row => row.id === "main" ? { ...row, ...fields } : row);
+  const patch = (customers, base) => request("/api/state/patch", admin, {
+    patch: { customers }, ...(base ? { basePatch: { customers: base } } : {}),
+  });
+
+  await t.test("only authenticated active members of this app and state can read and write", async () => {
+    const before = await data();
+    const { revision } = await read(main);
+    for (const [token, code] of [
+      [null, 401], [admin, 401], [await member(null, { role: null, expired: true }), 401],
+      [await member("foreign", { application: "wx0000000000000002" }), 401],
+      [await member("main", { state: "elsewhere" }), 403],
+      ...await Promise.all([null, "pending", "rejected"].map(async role => [await member(null, { role }), 403])),
+      [await member("missing-customer"), 409],
+    ]) {
+      status(await request(path, token), code);
+      status(await write(token, revision, { name: "越权" }), code);
+    }
+    // Both accounts have the same public fields. Revisions must still be bound to the member.
+    assert.notEqual((await read(peer)).revision, revision);
+    status(await write(peer, revision, { name: "串档" }), 409);
+    assert.deepEqual(await data(), before);
+  });
+
+  await t.test("strict payload shape, field allowlist, valid lengths and no customer selector", async () => {
+    const before = await data();
+    const { revision } = await read(main), changes = { name: "测试" };
+    for (const body of [
+      { changes }, { revision }, { revision: 7, changes }, { revision, changes, customerId: "peer" }, { revision, changes, status: "active" },
+      ...[{}, [], null, { ...changes, customerId: "peer" }, { ...changes, notes: "覆盖" }, { points: 99 },
+        { name: null }, { phone: 12345678 }, { address: ["地址"] }, { name: "  " }, { address: "a\u0000b" },
+        { wechat: "bad id" }, { phone: "12" }, { phone: "abcdef" }, { name: "鱼".repeat(61) },
+        { wechat: "a".repeat(65) }, { phone: "1".repeat(33) }, { address: "路".repeat(301) },
+      ].map(changes => ({ revision, changes })),
+    ]) status(await request(path, main, body), 400);
+    status(await request(path + "?customerId=peer", main), 400);
+    status(await request(path + "?customerId=peer", main, { revision, changes }), 400);
+    status(await request(path, main, { revision, changes }, "text/plain"), 415);
+    assert.deepEqual(await data(), before);
+  });
+
+  await t.test("full and partial edits persist in the management API, preserving orders, notes and points", async () => {
+    await pool.query(`INSERT INTO mini_customer_point_gifts(state_id,mutation_id,customer_id,points,reason,granted_by,granted_by_id)
+      VALUES('main',$1,'main',27,'客户回馈','fixture','fixture')`, [randomUUID()]);
+    const membership = async () => ok(await request("/api/mini/membership", main)).membership;
+    const history = await membership(), before = await data(), pc = await management();
+    assert.equal(history.points, 27);
+    const first = ok(await request(path, main)), { revision } = first.profile;
+    assert.match(revision, /^[0-9a-f]{64}$/);
+    assert.deepEqual(first, { ok: true, profile: { ...original, revision } });
+    const fields = { name: "新用户", wechat: "fish_abc-2", phone: "+86 139-0000-0001", address: "江阴市测试路2号" };
+    const saved = ok(await write(main, revision, { ...fields, name: "  新用户  " })).profile;
+    assert.notEqual(saved.revision, revision);
+    assert.deepEqual(saved, { ...fields, revision: saved.revision });
+    assert.deepEqual(await read(main), saved);
+    const after = await management();
+    assert.notEqual(after.version, pc.version);
+    assert.deepEqual(after.data.customers, edit(pc.data.customers, fields));
+    assert.deepEqual(ok(await write(main, saved.revision, fields)).profile, saved);
+    assert.equal((await management()).version, after.version, "unchanged fields must not bump app_state revision");
+    const current = await data();
+    assert.deepEqual(current.customers, edit(before.customers, fields));
+    assert.deepEqual(current.orders, before.orders);
+    assert.equal(current.operationLogs.length, before.operationLogs.length + 1);
+    for (const value of Object.values(fields)) assert.ok(!JSON.stringify(current.operationLogs[0]).includes(value));
+    assert.deepEqual(await membership(), history);
+    const partial = ok(await write(main, saved.revision, { phone: "" })).profile;
+    assert.deepEqual(await read(main), { ...saved, phone: "", revision: partial.revision });
+    assert.deepEqual((await data()).customers, edit(before.customers, { ...fields, phone: "" }));
+  });
+
+  await t.test("missing contacts read as empty and an old phone format survives an unrelated edit", async () => {
+    const token = await member("legacy");
+    const profile = await read(token);
+    assert.deepEqual(profile, { name: "历史用户", phone: "座机 025-12345678", wechat: "", address: "", revision: profile.revision });
+    ok(await write(token, profile.revision, { address: "补录收货地址" }));
+    assert.deepEqual((await data()).customers.find(row => row.id === "legacy"), {
+      id: "legacy", name: "历史用户", phone: "座机 025-12345678", notes: "PRIVATE_LEGACY", address: "补录收货地址",
+    });
+  });
+
+  await t.test("Unicode limits are inclusive and all contact fields can be cleared", async () => {
+    const fields = { name: "🐟".repeat(60), wechat: "x".repeat(64), phone: "1".repeat(32), address: "路".repeat(300) };
+    const saved = ok(await write(peer, (await read(peer)).revision, fields)).profile;
+    assert.deepEqual(await read(peer), { ...fields, revision: saved.revision });
+    const cleared = ok(await write(peer, saved.revision, { phone: "", address: "", wechat: "" })).profile;
+    assert.deepEqual(await read(peer), { ...fields, phone: "", address: "", wechat: "", revision: cleared.revision });
+  });
+
+  await t.test("concurrent management writes cannot overwrite newer profile edits in either direction", async () => {
+    const { customers } = (await management()).data;
+    const initial = await read(main);
+    ok(await patch(edit(customers, { address: "客服更新的地址" }), customers));
+    assert.equal((await read(main)).address, "客服更新的地址");
+    status(await write(main, initial.revision, { address: "过期的小程序编辑" }), 409);
+    const base = (await management()).data.customers;
+    const current = await read(main);
+    ok(await patch(edit(base, { notes: "PRIVATE_OFFICE_UPDATE" }), base));
+    const beforeCustomerEdit = (await management()).data.customers;
+    ok(await write(main, current.revision, { address: "会员更新的地址" }));
+    assert.equal((await data()).customers.find(row => row.id === "main").notes, "PRIVATE_OFFICE_UPDATE");
+    for (const old of [beforeCustomerEdit, undefined]) {
+      const conflict = await patch(edit(beforeCustomerEdit, { address: "过期的客服编辑" }), old);
+      status(conflict, 409);
+      assert.equal(conflict.body.code, "CUSTOMER_PROFILE_CONFLICT");
+    }
+    ok(await patch(edit(beforeCustomerEdit, { notes: "PRIVATE_NEW_NOTE" }), beforeCustomerEdit));
+    assert.equal((await data()).customers.find(row => row.id === "main").notes, "PRIVATE_NEW_NOTE");
+    assert.equal((await read(main)).address, "会员更新的地址");
+  });
+
+  await t.test("one of two simultaneous saves wins, with no lost update", async () => {
+    const { revision } = await read(main);
+    const results = await blocked(["甲地址", "乙地址"].map(address => () => write(main, revision, { address })));
+    assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+    const winner = results.find(result => result.status === 200);
+    assert.deepEqual(await read(main), winner.body.profile);
+    assert.equal(winner.body.profile.address, results[0].status === 200 ? "甲地址" : "乙地址");
+  });
+
+  await t.test("a rebind to an identical profile during a blocked save invalidates the old edit", async () => {
+    const token = await member("race"), originalProfile = await read(token), before = await data();
+    const [result] = await blocked([() => write(token, originalProfile.revision, { name: "旧表单" })],
+      client => client.query("UPDATE mini_memberships SET customer_id='target', reviewed_at=clock_timestamp() WHERE customer_id='race'"));
+    status(result, 409);
+    assert.notEqual((await read(token)).revision, originalProfile.revision);
+    await pool.query("UPDATE mini_memberships SET customer_id='race', reviewed_at=clock_timestamp() WHERE customer_id='target'");
+    status(await write(token, originalProfile.revision, { name: "换回后旧表单" }), 409);
+    assert.deepEqual(await data(), before);
+  });
+
+  await t.test("logout and deletion invalidate pending and future saves but preserve the business archive", async () => {
+    const before = await data();
+    for (const [id, endpoint] of [["logout", "/api/mini/logout"], ["delete", "/api/mini/account/delete"]]) {
+      const miniId = randomUUID(), token = await member(id, { id: miniId }), otherDevice = await session(miniId);
+      const { revision } = await read(token);
+      const save = () => write(token, revision, { address: "旧登录提交" });
+      const pending = await blocked([save, () => request(path, token)], async () => ok(await request(endpoint, token, {})));
+      for (const result of pending) status(result, 401);
+      status(await request(path, token), 401);
+      status(await save(), 401);
+      status(await request(path, otherDevice), id === "logout" ? 200 : 401);
+      const links = await pool.query("SELECT customer_id FROM mini_memberships WHERE customer_id=$1", [id]);
+      assert.equal(links.rowCount, id === "logout" ? 1 : 0);
+    }
+    assert.deepEqual(await data(), before);
+  });
+
+  await t.test("duplicate management records fail closed on both read and write", async () => {
+    const { revision } = await read(main);
+    await pool.query("UPDATE app_state SET data=jsonb_set(data,'{customers}',(data->'customers') || (data->'customers'->0)) WHERE id='main'");
+    const before = await data();
+    status(await request(path, main), 409);
+    status(await write(main, revision, { name: "歧义" }), 409);
+    assert.deepEqual(await data(), before);
+  });
+});

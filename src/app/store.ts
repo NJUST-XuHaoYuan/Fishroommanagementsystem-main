@@ -1408,7 +1408,8 @@ export type StoreContextType = {
   savePersonnelPermissions: (id: string, permissions: PermissionSet) => Promise<boolean>;
   changePersonnelPassword: (change: { targetId?: string; oldPassword?: string; newPassword: string }) => Promise<boolean>;
   saveStateTransform: (
-    transform: (latest: Omit<Store, "user">) => Omit<Store, "user">
+    transform: (latest: Omit<Store, "user">) => Omit<Store, "user">,
+    onCustomerProfileConflict?: (refreshed: boolean) => void,
   ) => Promise<boolean>;
 };
 

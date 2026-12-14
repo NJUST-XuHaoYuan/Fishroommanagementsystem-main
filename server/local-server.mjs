@@ -15,6 +15,7 @@ import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
 import { bindCreatedCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
+import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
@@ -700,12 +701,14 @@ const pool = new Pool(
 );
 let schemaReady;
 const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
+const miniIdentitySecret = process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret;
 const miniMemberships = createMiniMemberships({ pool, stateId, appId: miniProgramAppId, calculateOrderPoints });
 const miniProgramAuth = createMiniProgramAuth({
   pool,
   appId: miniProgramAppId,
   appSecret: process.env.WECHAT_MINIPROGRAM_APP_SECRET || "",
-  identitySecret: process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret,
+  identitySecret: miniIdentitySecret,
+  profile: createMiniProfile({ pool, stateId, appId: miniProgramAppId, identitySecret: miniIdentitySecret, persist: persistMiniProfile }),
   readBody,
   membership: miniMemberships,
   readMembershipBody,
@@ -2780,6 +2783,61 @@ function normalizeCustomerInput(input = {}) {
     address: String(source.address ?? "").trim(),
     notes: String(source.notes ?? "").trim(),
   };
+}
+
+// Check the actual merged patch. A stale copy of an untouched field is safe
+// because applyObjectDiff already kept the current value in that case.
+function assertCustomerProfileBaseline(current, base, merged) {
+  const currentById = mapRecordsById(current);
+  const baseById = mapRecordsById(base);
+  for (const next of merged) {
+    const previous = currentById.get(getObjectId(next));
+    if (!previous) continue;
+    const original = baseById.get(getObjectId(next));
+    if (PROFILE_FIELDS.some(key => (previous[key] ?? "") !== (next[key] ?? "") &&
+        (!original || (original[key] ?? "") !== (previous[key] ?? "")))) {
+      throw httpError(409, "客户资料已变化，请刷新后重新编辑", "CUSTOMER_PROFILE_CONFLICT");
+    }
+  }
+}
+
+async function persistMiniProfile(client, customerId, index, changes) {
+  const extra = {};
+  // Phone and WeChat are part of the management system's approved
+  // new-customer snapshot. Use its existing reconciliation rules, without
+  // editing the approval, historical orders or membership/points records.
+  if (Object.hasOwn(changes, "phone") || Object.hasOwn(changes, "wechat")) {
+    const { rows: [state] } = await client.query(`
+      SELECT data->'customers' AS customers, data->'orders' AS orders, data->'shipments' AS shipments, data->'personnel' AS personnel,
+             data->'notifications' AS notifications, data->'commissionLedgerV1' AS "commissionLedgerV1"
+      FROM app_state WHERE id = $1 AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(data->'orders') o
+        WHERE o->>'customerId' = $2 AND o#>>'{newCustomerApproval,status}' = 'approved'
+      )`, [stateId, customerId]);
+    if (state) {
+      const customers = state.customers.slice();
+      customers[index] = { ...customers[index], ...changes };
+      const result = await commissionStateForMutation(client, state, { ...state, customers });
+      extra.commissionLedgerV1 = result.commissionLedgerV1;
+    }
+  }
+  const log = { id: uid("log"), time: new Date().toISOString(), operator: "小程序会员",
+    module: "客户管理", action: "修改记录", detail: "会员通过小程序修改了个人资料" };
+  // Merge only the submitted fields into this one locked JSON record. The
+  // app_state trigger advances the same revision consumed by staff clients.
+  const saved = await client.query(`
+    UPDATE app_state SET data = jsonb_set(
+      jsonb_set(data, ARRAY['customers', $2::text], (data->'customers'->$2::int) || $3::jsonb, false),
+      '{operationLogs}', (
+        SELECT jsonb_agg(value ORDER BY ordinality) FROM (
+          SELECT value, ordinality FROM jsonb_array_elements($4::jsonb || COALESCE(data->'operationLogs', '[]'::jsonb))
+          WITH ORDINALITY LIMIT ${MAX_OPERATION_LOGS}
+        ) AS entries
+      ), true
+    ) || $5::jsonb, updated_at = clock_timestamp()
+    WHERE id = $1 AND data->'customers'->$2::int->>'id' = $6`,
+  [stateId, index, JSON.stringify(changes), JSON.stringify([log]), JSON.stringify(extra), customerId]);
+  if (saved.rowCount !== 1) throw new MembershipError(409, "客户资料已变化，请刷新后重新编辑");
 }
 
 function newCustomerDetailForAccount(state, order, account, membership) {
@@ -15977,6 +16035,7 @@ async function handleApi(req, res, url) {
 	      validateOrderStatePatch(req, current, validationState, Object.keys(rawPatch));
 	      validateReferenceIntegrity(current, validationState, Object.keys(rawPatch));
           if (Array.isArray(rawPatch.customers)) {
+            assertCustomerProfileBaseline(current.customers, basePatch.customers, validationState.customers);
             const removedCustomers = deletedIdsByKey(current.customers, validationState.customers);
             // An unused, mistakenly created archive can still be removed. Order,
             // membership, point and transfer history all protect their customer.
@@ -16102,7 +16161,8 @@ async function handleApi(req, res, url) {
     } catch (error) {
       await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
-        ...(error?.code ? { code: error.code } : {}), error: `Failed to patch PostgreSQL state: ${error.message}`,
+        ...(error?.code ? { code: error.code } : {}),
+        error: error?.code === "CUSTOMER_PROFILE_CONFLICT" ? error.message : `Failed to patch PostgreSQL state: ${error.message}`,
       });
     } finally {
       client?.release();

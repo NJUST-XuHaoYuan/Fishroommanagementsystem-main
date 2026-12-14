@@ -48,6 +48,7 @@ import { authJsonHeaders, clearAuthSession, getAuthSessionExpiresAt, getValidAut
 import { DEFAULT_SITE_ID, DEFAULT_SITES, canUserAccessSite, getSites, matchesSite, normalizeSiteId, normalizeVisibleSiteIds, visibleSitesForUser } from "./utils/sites";
 import { changedObjectKeys, hasStateVersionChanged, isCurrentStateRequest, latestStateVersion, mapArrayCopyOnWrite } from "./utils/stateMutation";
 import { maintenanceSaveFailure } from "./utils/maintenanceMutation";
+import { CustomerProfileConflict } from "./utils/customerProfileEdit";
 import { copyPublicCatalogPolicy, normalizePublicCatalogPolicy } from "./utils/publicCatalogPolicy";
 
 const API = "/api";
@@ -936,6 +937,9 @@ function AdminApp() {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || result.ok === false) {
+      if (response.status === 409 && result.code === "CUSTOMER_PROFILE_CONFLICT") {
+        throw new CustomerProfileConflict();
+      }
       throw new Error(result.error || `HTTP ${response.status}`);
     }
     return result;
@@ -1041,7 +1045,8 @@ function AdminApp() {
   };
 
   const saveStateTransform = async (
-    transform: (latest: PersistedStore) => PersistedStore
+    transform: (latest: PersistedStore) => PersistedStore,
+    onCustomerProfileConflict?: (refreshed: boolean) => void,
   ): Promise<boolean> => {
     clearTimeout(saveTimer.current);
     if (saveAbort.current) {
@@ -1089,10 +1094,20 @@ function AdminApp() {
         lastSavedState.current = withoutUser(next);
         return next;
       });
+      // The server merges disjoint customer edits and does not echo the merged rows.
+      if (patch.customers && isMutationSessionCurrent(mutationSession)) {
+        await loadStateKeys(["customers", "customerSources"], { force: true });
+      }
       settleMutation(mutationSession, "saved", 2000);
       return true;
     } catch (error) {
-      console.error("Failed to save transformed state:", error);
+      if (error instanceof CustomerProfileConflict && onCustomerProfileConflict) {
+        const refreshed = isMutationSessionCurrent(mutationSession) &&
+          await loadStateKeys(["customers", "customerSources"], { force: true });
+        onCustomerProfileConflict(refreshed && isMutationSessionCurrent(mutationSession));
+      } else {
+        console.error("Failed to save transformed state:", error);
+      }
       settleMutation(mutationSession, "error", 3000);
       return false;
     }

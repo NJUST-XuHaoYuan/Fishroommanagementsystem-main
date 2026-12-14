@@ -40,7 +40,7 @@ function request(path, method = "GET", data, authenticated = false) {
       if (status >= 200 && status < 300 && body.ok === true) return resolve(body);
       if (status === 401) clearSession();
       const unavailable = status === 404 || (path === "config" && status === 401);
-      const unavailableMessage = path === "membership" ? "会员服务暂不可用，请稍后重试" : "账号服务尚未上线，仍可浏览鱼单和咨询客服";
+      const unavailableMessage = path === "membership" || path === "profile" ? "会员服务暂不可用，请稍后重试" : "账号服务尚未上线，仍可浏览鱼单和咨询客服";
       reject(Object.assign(new Error(unavailable ? unavailableMessage : body.error || "账号服务暂时不可用"), { status }));
     },
     fail() { reject(new Error("网络连接失败，请稍后重试")); }
@@ -84,6 +84,23 @@ async function currentMembership() {
   return result.membership;
 }
 
+function readProfile({ profile }) {
+  if (!profile || typeof profile.revision !== "string" || !profile.revision ||
+    !["name", "wechat", "phone", "address"].every(key => typeof profile[key] === "string")) {
+    throw new Error("暂时无法读取个人资料，请重试");
+  }
+  const { name, wechat, phone, address, revision } = profile;
+  return { name, wechat, phone, address, revision };
+}
+
+async function currentProfile() {
+  return readProfile(await request("profile", "GET", undefined, true));
+}
+
+async function updateProfile(revision, changes) {
+  return readProfile(await request("profile", "POST", { revision, changes }, true));
+}
+
 async function applyForMembership(name, privacyAccepted) {
   if (!privacyAccepted) throw new Error("请先阅读并同意会员登记隐私说明");
   const result = await request("membership", "POST", { name, privacyVersion: MEMBERSHIP_PRIVACY_VERSION }, true);
@@ -100,4 +117,4 @@ async function endSession(deleteAccount = false) {
   }
 }
 
-module.exports = { PRIVACY_VERSION, login, currentCustomer, currentMembership, applyForMembership, endSession };
+module.exports = { PRIVACY_VERSION, login, currentCustomer, currentMembership, applyForMembership, currentProfile, updateProfile, endSession };

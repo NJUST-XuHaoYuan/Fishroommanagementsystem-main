@@ -2,6 +2,14 @@ const auth = require("../../utils/customer-auth");
 const { showCustomerTools, serviceWechatId } = require("../../utils/config");
 const { returnToParent } = require("../../utils/navigation");
 
+const profileFields = [
+  { key: "name", label: "用户名", limit: 60, hint: "填写用户名" },
+  { key: "wechat", label: "微信号", limit: 64, hint: "填写微信号（选填）" },
+  { key: "phone", label: "联系电话", limit: 32, hint: "填写联系电话（选填）" },
+  { key: "address", label: "地址", limit: 300, hint: "填写详细地址（选填）" }
+];
+const emptyProfile = { profile: null, profileDraft: null, profileError: "", profileNotice: "", savingProfile: false };
+
 function pointsEntryTitle({ kind, orderNo }) {
   if (kind === "gift") return "赠送积分";
   if (orderNo) return `订单 ${orderNo}`;
@@ -21,19 +29,24 @@ function displayMembership(membership) {
 
 Page({
   data: {
+    profileFields, ...emptyProfile,
     showCustomerTools, serviceWechatId, customer: null, membership: null,
     checking: true, busy: false, applying: false, accepted: false, error: "",
     membershipError: "", applicationName: "", applicationAccepted: false, applicationError: "", copyingReference: false
   },
   onShow() { this.refreshAccount(); },
-  onBackTap() { returnToParent("pages/catalog/index"); },
+  onBackTap() {
+    if (this.data.savingProfile) return;
+    this.confirmDiscard(() => returnToParent("pages/catalog/index"));
+  },
   async refreshAccount() {
-    if (this.refreshingAccount || this.data.busy || this.data.applying) return;
+    if (this.refreshingAccount || this.data.busy || this.data.applying || this.data.savingProfile || this.refreshingConflict) return;
     this.refreshingAccount = true;
     this.setData({ checking: true, error: "", membershipError: "" });
     try {
       const customer = await auth.currentCustomer();
       if (customer) {
+        if (this.data.customer && this.data.customer.id !== customer.id) this.clearAccount();
         this.setData({ customer });
         await this.refreshMembership();
       } else if (this.data.customer) {
@@ -48,17 +61,89 @@ Page({
   },
   async refreshMembership() {
     try {
-      this.setData({ membership: displayMembership(await auth.currentMembership()), membershipError: "" });
+      const membership = displayMembership(await auth.currentMembership());
+      const previous = this.data.profile;
+      const draft = this.data.profileDraft;
+      this.setData({ membership, membershipError: "", ...emptyProfile });
+      if (membership?.status === "active") {
+        try {
+          const profile = await auth.currentProfile();
+          // 微信切回前台时先复核绑定，档案未变化才恢复未提交的输入。
+          const restore = draft && previous?.revision === profile.revision;
+          this.setData({
+            profile, profileDraft: restore ? draft : null,
+            profileNotice: draft && !restore ? "资料已更新，请核对后重新修改。" : ""
+          });
+        } catch (error) {
+          if (error.status === 401) throw error;
+          this.setData({ profileError: error.message || "暂时无法读取个人资料" });
+        }
+      }
     } catch (error) {
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
-      else this.setData({ membership: null, membershipError: error.message });
+      else this.setData({ ...emptyProfile, membership: null, membershipError: error.message });
     }
   },
   clearAccount(error = "") {
     this.setData({
-      customer: null, membership: null, accepted: false, error, membershipError: "",
+      ...emptyProfile, customer: null, membership: null, accepted: false, error, membershipError: "",
       applicationName: "", applicationAccepted: false, applicationError: ""
     });
+  },
+  onEditProfile() {
+    const { customer, membership, profile, profileDraft, busy, checking, savingProfile } = this.data;
+    if (!customer || membership?.status !== "active" || !profile || profileDraft || busy || checking || savingProfile) return;
+    const { name, wechat, phone, address } = profile;
+    this.setData({ profileDraft: { name, wechat, phone, address }, profileError: "", profileNotice: "" });
+  },
+  onProfileInput(event) {
+    const key = event.currentTarget.dataset.key;
+    if (!this.data.profileDraft || this.data.savingProfile || !profileFields.some(field => field.key === key)) return;
+    this.setData({ ["profileDraft." + key]: event.detail.value, profileError: "" });
+  },
+  confirmDiscard(proceed) {
+    const { profile, profileDraft } = this.data;
+    if (!profileDraft || !profileFields.some(({ key }) => profileDraft[key] !== profile[key])) return proceed();
+    wx.showModal({
+      title: "放弃修改？", content: "本次修改还没有保存。", cancelText: "继续编辑", confirmText: "放弃修改",
+      confirmColor: "#93483f", success: result => { if (result.confirm) proceed(); }
+    });
+  },
+  onCancelProfile() {
+    if (this.data.savingProfile) return;
+    this.confirmDiscard(() => this.setData({ profileDraft: null, profileError: "" }));
+  },
+  async onProfileSubmit(event) {
+    const { customer, membership, profile, profileDraft, savingProfile, busy, checking } = this.data;
+    if (!customer || membership?.status !== "active" || !profile || !profileDraft || savingProfile || busy || checking) return;
+    const values = event.detail.value;
+    const changes = {};
+    for (const { key, label, limit } of profileFields) {
+      const raw = typeof values[key] === "string" ? values[key] : profileDraft[key];
+      if (raw === profile[key]) continue;
+      const value = (key === "address" ? raw.replace(/[\r\n]+/g, " ") : raw).trim();
+      if (key === "name" && !value) return this.setData({ profileError: "请填写用户名" });
+      if (Array.from(value).length > limit) return this.setData({ profileError: label + "不能超过 " + limit + " 个字符" });
+      if (value !== profile[key]) changes[key] = value;
+    }
+    if (!Object.keys(changes).length) return this.setData({ profileError: "资料没有变化" });
+    this.setData({ savingProfile: true, profileError: "" });
+    try {
+      const saved = await auth.updateProfile(profile.revision, changes);
+      this.setData({ ...emptyProfile, profile: saved });
+      wx.showToast({ title: "资料已更新", icon: "success", duration: 1800 });
+    } catch (error) {
+      if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
+      else if (error.status === 403 || error.status === 409) {
+        this.refreshingConflict = true;
+        this.setData({ ...emptyProfile, checking: true });
+        await this.refreshMembership();
+        this.refreshingConflict = false;
+        this.setData({ checking: false, profileNotice: "档案或会员关联已变更，本次未保存。请核对最新资料。" });
+      } else this.setData({ profileError: error.message || "未能保存，请重试" });
+    } finally {
+      this.setData({ savingProfile: false });
+    }
   },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
@@ -111,6 +196,7 @@ Page({
     this.setData({ applying: true, applicationError: "" });
     try {
       const result = await auth.applyForMembership(name, applicationAccepted);
+      if (result?.status === "active") return await this.refreshMembership();
       this.setData({ membership: displayMembership(result), applicationName: "", applicationAccepted: false });
     } catch (error) {
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
@@ -122,24 +208,4 @@ Page({
       this.setData({ applying: false });
     }
   },
-  onLogoutTap() { this.confirmEndSession(false); },
-  onDeleteTap() { this.confirmEndSession(true); },
-  confirmEndSession(deleting) {
-    if (this.data.busy || this.data.checking || this.data.applying) return;
-    wx.showModal({
-      title: deleting ? "注销账号？" : "退出登录？",
-      content: deleting ? "将删除小程序账号、解除会员关联并退出所有设备。已产生的业务订单和积分记录会保留。" : "退出后仍可浏览鱼单。",
-      confirmText: deleting ? "确认注销" : "退出登录",
-      confirmColor: deleting ? "#b43232" : "#254f90",
-      success: async (result) => {
-        if (!result.confirm || this.data.busy || this.data.checking || this.data.applying) return;
-        this.setData({ busy: true, error: "" });
-        try {
-          await auth.endSession(deleting);
-          this.clearAccount();
-        } catch (error) { this.setData({ error: error.message }); }
-        finally { this.setData({ busy: false }); }
-      }
-    });
-  }
 });

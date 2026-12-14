@@ -3,6 +3,7 @@ import { useStore, Customer, CustomerType, uid } from "../store";
 import { DataTable } from "./common";
 import { useCustomerServiceOwners } from "./CustomerServiceOwners";
 import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
+import { customerDraft, mergeCustomerEdit } from "../utils/customerProfileEdit";
 import { MiniCustomerPointsManagement } from "./MiniCustomerPointsManagement";
 import { MiniMembershipReview } from "./MiniMembershipReview";
 import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
@@ -400,6 +401,9 @@ function CustomerList() {
   const canManageMemberships = canManageMiniMemberships(state.user?.role, orderPermission.canCreate);
 
   const [editing, setEditing] = useState<Customer | null>(null);
+  const original = useRef<Customer | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState<"refreshed" | "offline" | null>(null);
   const [deleting, setDeleting] = useState<Customer | null>(null);
   const [open, setOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
@@ -415,7 +419,7 @@ function CustomerList() {
         ...customer,
         customerTypeText: customerTypeLabel(customer.customerType),
       }))
-      .sort((a, b) => b.addedDate.localeCompare(a.addedDate)),
+      .sort((a, b) => (b.addedDate ?? "").localeCompare(a.addedDate ?? "")),
     [state.customers]
   );
 
@@ -425,45 +429,51 @@ function CustomerList() {
     source: "", address: "", notes: "",
   });
 
+  const openEditor = (customer: Customer) => {
+    original.current = customer.id ? { ...customer } : null;
+    setEditing(customerDraft(customer));
+    setConflict(null);
+    setOpen(true);
+  };
+
+  const refreshedCustomers = conflict === "refreshed"
+    ? customers.filter(customer => customer.id === editing?.id) : [];
+
   // 新来源随客户保存一起写入后端，避免下拉选择时提前落库。
   const addSourceToStore = (src: string) => {
     void src;
   };
 
   const save = async () => {
-    if (!editing) return;
+    if (!editing || saving || conflict) return;
     if (!permission.requirePermission(editing.id ? "update" : "create")) return;
     if (!editing.name.trim()) return toast.error("客户名称不可为空");
     if (editing.addedDate && editing.addedDate > today) return toast.error("客户添加时间不能晚于今天");
-    const normalizedEditing: Customer = {
-      id: editing.id,
-      name: editing.name.trim(),
-      customerType: editing.customerType ?? "",
-      addedDate: editing.addedDate,
-      phone: editing.phone.trim(),
-      wechat: editing.wechat.trim(),
-      douyin: editing.douyin.trim(),
-      source: editing.source.trim(),
-      address: editing.address.trim(),
-      notes: editing.notes.trim(),
-    };
     if (!confirmWrite(editing.id ? "修改" : "新增", editing.id ? "将保存客户信息的修改。" : "保存后，你将成为该客户的专属客服。关联小程序会员后才能为该客户建单。")) return;
+    setSaving(true);
+    let conflicted = false;
     const ok = await saveStateTransform((latest) => {
-      // 保存时若来源不在列表，自动加入
-      const list = latest.customerSources ?? [];
-      const newSources = normalizedEditing.source && !list.includes(normalizedEditing.source)
-        ? [...list, normalizedEditing.source]
-        : list;
       const customers = latest.customers ?? [];
-      const exists = customers.find((c) => c.id === normalizedEditing.id);
+      const saved = editing.id
+        ? mergeCustomerEdit(customers, original.current, editing)
+        : { ...customerDraft(editing), id: uid() };
+      const list = latest.customerSources ?? [];
+      const newSources = saved.source && saved.source !== original.current?.source && !list.includes(saved.source)
+        ? [...list, saved.source]
+        : list;
       return {
         ...latest,
         customerSources: newSources,
-        customers: exists
-          ? customers.map((c) => (c.id === normalizedEditing.id ? normalizedEditing : c))
-          : [...customers, { ...normalizedEditing, id: uid() }],
+        customers: editing.id
+          ? customers.map((c) => (c.id === editing.id ? saved : c))
+          : [...customers, saved],
       };
+    }, (refreshed) => {
+      conflicted = true;
+      setConflict(refreshed ? "refreshed" : "offline");
     });
+    setSaving(false);
+    if (conflicted) return;
     if (!ok) return toast.error("保存失败，请重试");
     setOpen(false);
     toast.success("已保存");
@@ -517,7 +527,7 @@ function CustomerList() {
             ? 0 : Infinity;
         }}
         searchPlaceholder="搜索客户、客服、电话或微信等"
-        onAdd={permission.canCreate ? () => { setEditing(empty()); setOpen(true); } : undefined}
+        onAdd={permission.canCreate ? () => openEditor(empty()) : undefined}
         addLabel="新增客户"
         columns={[
           {
@@ -596,7 +606,7 @@ function CustomerList() {
         actions={(row) => (
           <div className="flex justify-end gap-2">
             {permission.canUpdate && (
-              <Button size="sm" variant="outline" onClick={() => { setEditing({ ...row, customerType: row.customerType ?? "" }); setOpen(true); }}>
+              <Button size="sm" variant="outline" onClick={() => openEditor(row)}>
                 编辑
               </Button>
             )}
@@ -610,7 +620,7 @@ function CustomerList() {
       />
 
       {/* 新增/编辑弹窗 */}
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(value) => { if (!saving) setOpen(value); }}>
         <DialogContent aria-describedby={undefined} className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editing?.id ? "编辑客户" : "新增客户"}</DialogTitle>
@@ -620,7 +630,7 @@ function CustomerList() {
           </DialogHeader>
 
           {editing && (
-            <div className="grid gap-4 py-2">
+            <fieldset disabled={saving || Boolean(conflict)} className="grid min-w-0 gap-4 py-2">
               {/* 名称 + 类型 + 来源 */}
               <div className="grid gap-3 md:grid-cols-3">
                 <div className="grid gap-2">
@@ -728,12 +738,22 @@ function CustomerList() {
                   className="w-full rounded-md border border-input bg-card px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring"
                 />
               </div>
-            </div>
+            </fieldset>
           )}
 
+          {conflict && (
+            <p role="alert" className="text-sm text-destructive">
+              客户资料已变化，本次修改未保存。
+              {conflict === "offline" ? "获取最新资料失败，请刷新页面后重新编辑。"
+                : refreshedCustomers.length === 1 ? "请先保留需要的内容，载入最新资料后重新编辑。"
+                : "无法确定原客户档案，请关闭窗口并核对客户。"}
+            </p>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>取消</Button>
-            <Button onClick={save}>保存</Button>
+            <Button variant="outline" disabled={saving} onClick={() => setOpen(false)}>取消</Button>
+            {conflict
+              ? refreshedCustomers.length === 1 && <Button onClick={() => openEditor(refreshedCustomers[0])}>载入最新资料</Button>
+              : <Button disabled={saving} onClick={save}>{saving ? "保存中…" : "保存"}</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>

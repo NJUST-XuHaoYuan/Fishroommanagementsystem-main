@@ -48,10 +48,40 @@
     </block>
     <view wx:elif="{{busy && !membership}}" class="membership-copy" role="status">正在查询会员状态</view>
     <block wx:elif="{{membership && membership.status === 'active'}}">
-      <view class="membership-heading" role="heading">{{membership.name}}</view>
-      <view class="points-summary">
+      <view class="points-summary member-balance">
         <text>当前积分</text>
         <text class="points-total">{{membership.points}} 分</text>
+      </view>
+      <view class="profile-section">
+        <view class="profile-heading">
+          <view class="points-heading" role="heading">{{profileDraft ? '修改个人资料' : '个人资料'}}</view>
+          <button wx:if="{{profileDraft}}" class="membership-link" size="mini" bindtap="onCancelProfile" disabled="{{savingProfile}}">取消</button>
+          <button wx:elif="{{profile}}" class="membership-link" size="mini" bindtap="onEditProfile" disabled="{{busy}}">修改资料</button>
+          <button wx:elif="{{profileError}}" class="membership-link" size="mini" bindtap="refreshAccount">重新加载</button>
+        </view>
+        <view wx:if="{{profileNotice}}" class="profile-note" role="status">{{profileNotice}}</view>
+        <form wx:if="{{profileDraft}}" bindsubmit="onProfileSubmit">
+          <view wx:for="{{profileFields}}" wx:key="key" class="profile-row profile-edit">
+            <label class="profile-label" for="profile-{{item.key}}">{{item.label}}</label>
+            <textarea wx:if="{{item.key === 'address'}}" id="profile-address" name="address" class="profile-input profile-address"
+              auto-height="{{true}}" maxlength="-1" value="{{profileDraft.address}}" data-key="address" bindinput="onProfileInput"
+              placeholder="{{item.hint}}" placeholder-class="membership-placeholder" aria-label="地址" disabled="{{savingProfile}}" />
+            <input wx:else id="profile-{{item.key}}" name="{{item.key}}" class="profile-input" type="text"
+              maxlength="-1" value="{{profileDraft[item.key]}}" data-key="{{item.key}}" bindinput="onProfileInput"
+              placeholder="{{item.hint}}" placeholder-class="membership-placeholder" aria-label="{{item.label}}" disabled="{{savingProfile}}" />
+          </view>
+          <view class="profile-note">保存后将同步到海洋森林客户档案。已有订单如需变更收货信息，请联系客服确认。</view>
+          <view wx:if="{{profileError}}" class="account-error" role="alert">{{profileError}}</view>
+          <button class="account-primary {{savingProfile ? 'is-disabled' : ''}}" form-type="submit" loading="{{savingProfile}}" disabled="{{savingProfile}}">{{savingProfile ? '正在保存' : '保存修改'}}</button>
+        </form>
+        <block wx:elif="{{profile}}">
+          <view wx:for="{{profileFields}}" wx:key="key" class="profile-row">
+            <text class="profile-label">{{item.label}}</text>
+            <text class="profile-value {{profile[item.key] ? '' : 'profile-empty'}}" user-select="{{true}}">{{profile[item.key] || '未填写'}}</text>
+          </view>
+        </block>
+        <view wx:elif="{{profileError}}" class="account-error" role="alert">{{profileError}}</view>
+        <view wx:else class="membership-copy" role="status">正在读取个人资料</view>
       </view>
       <view class="points-heading" role="heading">积分记录</view>
       <view class="membership-copy">订单完成后按扣除运费的实付金额计分，每满 1 元得 1 分。退款核验通过或报损的订单不计积分。</view>
@@ -102,7 +132,5 @@
       <button class="account-copy" size="mini" bindtap="onCopyServiceAccount">复制</button>
     </view>
     <button wx:if="{{customer || checking}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
-    <button wx:if="{{customer}}" class="account-row" bindtap="onLogoutTap" disabled="{{busy || checking || applying}}"><text>退出登录</text><text class="row-arrow">›</text></button>
-    <button wx:if="{{customer}}" class="account-row danger-row" bindtap="onDeleteTap" disabled="{{busy || checking || applying}}"><text>注销账号</text><text class="row-arrow">›</text></button>
   </view>
 </view>

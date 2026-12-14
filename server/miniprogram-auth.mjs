@@ -56,7 +56,7 @@ export async function exchangeMiniProgramCode({ appId, appSecret, code, fetchImp
 // Customer identities and opaque sessions are separate from staff accounts,
 // staff cookies, app_state, orders and management permissions.
 export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identitySecret = "", readBody,
-  membership, readMembershipBody, fetchImpl = fetch, now = Date.now }) {
+  membership, readMembershipBody, profile, fetchImpl = fetch, now = Date.now }) {
   const configured = /^wx[0-9a-f]{16}$/.test(appId) && Boolean(appSecret) && identitySecret.length >= 32;
   let schemaPromise;
   let rateWindow = 0;
@@ -180,6 +180,13 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
           : await membership.customerMembership(current.id);
         return reply(200, { ok: true, membership: record });
       }
+      if (profile && path === "/api/mini/profile" && ["GET", "POST"].includes(req.method)) {
+        const current = await session(req);
+        if (url.search) throw new MiniAuthError(400, "个人资料请求格式不正确");
+        const body = req.method === "POST" ? await readMembershipBody(req, readBody, 8192) : null;
+        await membership.ensureSchema(ensureSchema);
+        return reply(200, { ok: true, profile: await profile(current, body) });
+      }
       if (path === "/api/mini/logout" && req.method === "POST") {
         const tokenHash = readToken(req);
         await ensureSchema();
@@ -194,7 +201,7 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
       }
       return reply(404, { ok: false, error: "接口不存在" });
     } catch (error) {
-      const expected = error instanceof MiniAuthError || (path === "/api/mini/membership"
+      const expected = error instanceof MiniAuthError || (["/api/mini/membership", "/api/mini/profile"].includes(path)
         && Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500);
       return reply(expected ? (error.status || error.statusCode) : 503,
         { ok: false, error: expected ? error.message : "账号服务暂时不可用，请稍后重试" });
