@@ -14590,7 +14590,7 @@ async function handleApi(req, res, url) {
       planned.payment.evidenceAttachments = evidence.map(paymentEvidenceMetadata);
       planned.payment.proof = [];
       const nextOrder = planned.order;
-      const operationLog = createOperationLog(req, "订单管理", "退运费差额", `订单「${order.orderNo || order.id}」登记实际退运费 ¥${planned.payment.amount.toFixed(2)}，待财务核验；不计商品退款或鱼只报损`);
+      const operationLog = createOperationLog(req, "订单管理", "退运费差额", `订单「${order.orderNo || order.id}」登记实际退运费 ¥${planned.payment.amount.toFixed(2)}，待财务核验，按${planned.payment.refundStage === "before_shipment" ? "发货前" : "发货后"}退款统计`);
       const boundIds = new Set(evidence.map(item => item.id));
       const nextState = { ...state,
         orders: orders.map(item => item.id === order.id ? nextOrder : item),

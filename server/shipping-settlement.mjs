@@ -1,3 +1,5 @@
+import { refundMetadataForOrder } from "./order-sales-snapshots.mjs";
+
 // Browser-safe money and status rules shared by the order screen and API.
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -19,7 +21,8 @@ export function paymentShippingAmount(payment = {}) {
   if (isShippingRefund(payment) || payment.type === "shipping_fee") return positive(payment.amount);
   return Math.min(positive(payment.amount), positive(payment.shippingAmount));
 }
-function registeredCash(order, excludeClaimId = "") {
+/** Shared cashier and dashboard ledger. A proof attached to an existing payment is not new cash. */
+export function registeredOrderCashEntries(order, excludeClaimId = "") {
   let invalidRecordCount = 0;
   const unique = (records, fingerprint) => {
     const seen = new Map();
@@ -53,7 +56,7 @@ function registeredCash(order, excludeClaimId = "") {
 
 /** Business cash declarations, independently from later financial verification. */
 export function registeredOrderCashSummary(order = {}) {
-  const { payments, pending, invalidRecordCount } = registeredCash(order);
+  const { payments, pending, invalidRecordCount } = registeredOrderCashEntries(order);
   const receipts = payments.filter(payment => payment.type !== "refund");
   const refunds = payments.filter(payment => payment.type === "refund");
   const amount = record => Number.isFinite(Number(record.amount)) && Number(record.amount) >= 0 ? Math.round(Number(record.amount) * 100) : 0;
@@ -98,7 +101,7 @@ export function shippingSettlementSummary(order = {}, shipments = [], finalAmoun
   const shippingDue = !customerPaysShipping || order.status === "cancelled" ? 0 : enabled && order.shippingSettlementTiming === "after_shipping" ? actualFee :
     enabled ? finalized ? actualFee : estimatedFee : active.length > 0 && pendingShipmentCount === 0 ? actualFee : estimatedFee;
   const goodsDue = positive(list(order.items).reduce((sum, item) => sum + Number(item.price || 0), 0) - Number(order.discount || 0) + Number(order.packagingFee || 0));
-  const { payments, pending } = registeredCash(order);
+  const { payments, pending } = registeredOrderCashEntries(order);
   const receipts = payments.filter(payment => payment.type !== "refund");
   const refunds = payments.filter(payment => payment.type === "refund");
   const pendingProofShipping = money(pending.reduce((sum, claim) => sum + (claim.purpose === "shipping_fee" ? positive(claim.amount) : positive(claim.shippingAmount)), 0));
@@ -135,7 +138,7 @@ export function allocateShippingProof(order = {}, shipments = [], amount = 0, pu
   const paid = positive(amount);
   if (!summary.enabled) return { purpose: "order", shippingAmount: 0, goodsAmount: paid };
   if (purpose === "shipping_fee") return { purpose, shippingAmount: paid, goodsAmount: 0 };
-  const { payments, pending } = registeredCash(order, excludeClaimId);
+  const { payments, pending } = registeredOrderCashEntries(order, excludeClaimId);
   const paidGoods = payments.reduce((sum, payment) => sum + (payment.type === "refund"
     ? -(positive(payment.amount) - paymentShippingAmount(payment))
     : positive(payment.amount) - paymentShippingAmount(payment)), 0) +
@@ -155,8 +158,8 @@ export function planShippingRefund(order, shipments, body, { now, account, creat
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(time) || !Number.isFinite(Date.parse(time))) fail("请填写有效退款时间", "SHIPPING_REFUND_TIME", 400);
   const payment = { id: createId(), type: "refund", refundCategory: "shipping_fee", shippingAmount: money(amount), amount: money(amount), time,
     ...methodSnapshot, verificationStatus: "pending", recordSource: "order", recordedBy: account.username,
-    notes: text(body.reason || body.notes).slice(0, 1000), proof: list(body.proof), refundOccurredAt: time,
-    refundStage: "after_shipment", refundItems: [], refundShipmentId: "" };
+    notes: text(body.reason || body.notes).slice(0, 1000), proof: list(body.proof),
+    ...refundMetadataForOrder(order, shipments, { time, stockItemIds: [] }) };
   return { payment, summary, order: { ...order, payments: [...list(order.payments), payment] } };
 }
 
@@ -175,7 +178,7 @@ export function validateShippingReceipt(order, shipments, amount, purpose = "ord
 export function validateOrderRefundAllocation(order, amount) {
   if (!hasShippingSettlement(order)) return null;
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || amount > 100000000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7) fail("退款金额必须为正数且最多两位小数", "ORDER_REFUND_AMOUNT", 400);
-  const { payments, pending } = registeredCash(order);
+  const { payments, pending } = registeredOrderCashEntries(order);
   const receipts = payments.filter(payment => payment.type !== "refund");
   const refunds = payments.filter(payment => payment.type === "refund");
   const claimShipping = claim => claim.purpose === "shipping_fee" ? positive(claim.amount) : Math.min(positive(claim.amount), positive(claim.shippingAmount));

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
+import { evidencePng } from "./test-support/payment-proof-fixture.mjs";
 import { stockPricingFixture, PRICING_TEST_PASSWORD } from "./test-support/stock-pricing-fixture.mjs";
 
 const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
@@ -29,13 +32,15 @@ function fixture() {
   state.shipments = [shipment("partial-shipped", "PARTIAL", ["release-follower"]), shipment("completed-shipped", "COMPLETED-METRIC", ["ordered-completed"], "delivered"),
     shipment("reship-shipped", "RESHIP-METRIC", ["shipment-shipped"]), shipment("adjust-shipped", "ADJUST-METRIC", ["shipment-delivered"])];
   state.orders[0].payments = [{ id: "receipt-partial", type: "balance", amount: 200, time: `${today}T08:30:00`, recordSource: "order", verificationStatus: "pending" }];
-  state.orders[1].payments = [{ id: "receipt-completed", type: "balance", amount: 100, time: `${today}T08:30:00`, recordSource: "order", verificationStatus: "pending" }];
+  state.orders[1].payments = [{ id: "receipt-completed", type: "balance", amount: 100, time: `${today}T08:30:00`, recordSource: "order", verificationStatus: "pending", proof: ["/uploads/receipt-completed.png"] }];
   return fixture;
 }
-async function setup(t) {
+async function setup(t, writer = "pricing-admin") {
   const server = await startMutableRouteServer(fixture()); t.after(() => server.stop());
+  await writeFile(join(server.uploadDir, "receipt-completed.png"), evidencePng());
   const token = await server.login("pricing-admin", PRICING_TEST_PASSWORD);
-  const write = (path, body) => server.request(path, { token, body });
+  const writeToken = writer === "pricing-admin" ? token : await server.login(writer, PRICING_TEST_PASSWORD);
+  const write = (path, body) => server.request(path, { token: writeToken, body });
   const summary = async () => {
     const result = await server.request(`/api/dashboard-summary?siteId=nanjing&startDate=${today}&endDate=${today}`, { token }); ok(result);
     return result.body.summary;
@@ -64,7 +69,10 @@ test("real dashboard route separates registered receipts, unshipped returns, ful
   const replacement = await server.write("/api/shipments/damage", replacementBody); ok(replacement);
   assert.equal(replacement.body.shipment.damageEvents.at(-1).replacementSaleAmount, 333, "product follower uses current effective default, not stale basePrice or original item price");
   summary = await server.summary();
+  assert.equal(summary.dailyFinanceData[0].shippedRefund, 30);
+  assert.equal(summary.dailyFinanceData[0].replacementAmount, 333);
   assert.equal(summary.dailyFinanceData[0].shippedDamage, 363);
+  assert.equal(summary.todayShippedDamage, 363);
   const duplicate = await server.write("/api/shipments/damage", replacementBody);
   assert.ok(duplicate.response.status >= 400, JSON.stringify(duplicate.body));
   assert.equal((await server.summary()).dailyFinanceData[0].shippedDamage, 363, "repeating one replacement cannot double count");
@@ -83,7 +91,7 @@ test("real dashboard route separates registered receipts, unshipped returns, ful
 test("generic patches cannot rewrite stored sale, refund-stage or replacement-value business facts", async t => {
   const server = await setup(t);
   ok(await server.write("/api/orders/payment", { orderId: "COMPLETED-METRIC", action: "verify", paymentId: "receipt-completed" }));
-  ok(await server.write("/api/orders/refund", { orderId: "COMPLETED-METRIC", id: "immutable-refund", amount: 20 }));
+  ok(await server.write("/api/orders/refund", { orderId: "COMPLETED-METRIC", id: "immutable-refund", amount: 20, time: `${today}T10:15:00` }));
   let state = await server.readPersistedState();
   for (const modify of [
     order => ({ ...order, salesAmountSnapshot: { ...order.salesAmountSnapshot, amount: 999999 } }),
@@ -102,11 +110,11 @@ test("generic patches cannot rewrite stored sale, refund-stage or replacement-va
 });
 
 test("normal repricing updates both charts while preserving the original sale snapshot", async t => {
-  const server = await setup(t);
+  const server = await setup(t, "pricing-editor");
   const initialOrderTotal = (await server.summary()).dailyFinanceData[0].orderAmount;
   const created = await server.write("/api/orders/create", {
     date: today, plannedShipDate: today, siteId: "nanjing", source: "私域线上", customerId: "metric-customer",
-    contactPersonnelId: "pricing-admin", paymentMethodId: "metric-cash", paymentChannel: "cash", shippingFeeMode: "prepaid",
+    contactPersonnelId: "pricing-editor", paymentMethodId: "metric-cash", paymentChannel: "cash", shippingFeeMode: "prepaid",
     items: [{ stockItemId: "follower", price: 150 }], shippingFee: 30, discount: 15, notes: "合成下单价快照测试",
   }); ok(created);
   const order = created.body.order;

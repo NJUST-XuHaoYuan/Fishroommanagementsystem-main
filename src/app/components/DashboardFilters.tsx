@@ -3,7 +3,7 @@ import { Search, SlidersHorizontal } from "lucide-react";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { resolveDashboardDateRange, MAX_DASHBOARD_DAYS } from "../../../server/dashboard-date-range.mjs";
-import type { DashboardSalespersonOption } from "../utils/dashboardSalespeople";
+import type { DashboardSalespersonOption, DashboardSalespersonSeries } from "../utils/dashboardSalespeople";
 
 export type DashboardDateRange = { startDate: string; endDate: string };
 
@@ -56,12 +56,13 @@ export function DashboardDateFilter({ value, today, onChange }: {
   );
 }
 
-export function DashboardSalespersonFilter({ options, selectedNames, automatic, colors, onChange }: {
-  options: DashboardSalespersonOption[]; selectedNames: string[]; automatic: boolean; colors: string[];
+export function DashboardSalespersonFilter({ options, series, automatic, onChange }: {
+  options: DashboardSalespersonOption[]; series: DashboardSalespersonSeries[]; automatic: boolean;
   onChange: (value: Set<string> | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const selectedNames = series.map(({ name }) => name);
   const selected = new Set(selectedNames);
   const filtered = options.filter((option) => option.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   return (
@@ -111,13 +112,13 @@ export function DashboardSalespersonFilter({ options, selectedNames, automatic, 
       </Popover>
       <span className="text-xs text-muted-foreground">{automatic ? "默认：本时段成交额前 5 名" : `自选 ${selectedNames.length} 人`}</span>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="已选人员图例">
-        {selectedNames.slice(0, 5).map((name) => (
-          <span key={name} className="inline-flex max-w-36 items-center gap-1.5 text-xs" title={name}>
-            <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: colors[options.findIndex((option) => option.name === name) % colors.length] }} />
-            <span className="truncate">{name}</span>
+        {series.map(({ name, color, orderCount }) => (
+          <span key={name} className="inline-flex items-center gap-1.5 text-xs" title={name}>
+            <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+            <span className="max-w-36 truncate">{name}</span>
+            {orderCount === 0 && <span className="text-muted-foreground">无成交</span>}
           </span>
         ))}
-        {selectedNames.length > 5 && <button type="button" className="text-xs text-muted-foreground underline underline-offset-2" onClick={() => setOpen(true)}>另 {selectedNames.length - 5} 人</button>}
       </div>
     </div>
   );

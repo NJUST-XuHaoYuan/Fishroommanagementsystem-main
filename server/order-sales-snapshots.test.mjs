@@ -106,6 +106,16 @@ test("refund business facts survive partial shipment and missing completed shipm
   assert.equal(before.refundStage, "before_shipment"); assert.deepEqual(before.refundItems.map(item => item.stockItemId), ["a"]);
 });
 
+test("backfilled refunds use actual dispatch or pickup time even if recorded after completion", () => {
+  const order = { id: "o", status: "completed" };
+  const shipped = { orderId: "o", status: "shipped", shippedAt: "2026-12-12T05:00:00Z" };
+  const pickedUp = { orderId: "o", status: "delivered", shipMethod: "pickup", deliveredAt: "2026-12-12T13:00:00+08:00" };
+  for (const fulfillment of [shipped, pickedUp]) {
+    assert.equal(refundMetadataForOrder(order, [fulfillment], { time: "2026-12-12T12:59" }).refundStage, "before_shipment");
+    assert.equal(refundMetadataForOrder(order, [fulfillment], { time: "2026-12-12T13:00" }).refundStage, "after_shipment");
+  }
+});
+
 test("replacement snapshots use effective current sale price and preserve legacy unknown prices as unknown", () => {
   const result = snapshotDamageReplacements({ replacements: [{ originalStockItemId: "a", replacementStockItemId: "b" }],
     stock: [{ id: "b", productId: "p", basePrice: 90, priceMode: "product" }], products: [{ id: "p", defaultPrice: 150 }] });

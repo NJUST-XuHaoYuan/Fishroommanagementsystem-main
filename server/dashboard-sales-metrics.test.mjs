@@ -22,6 +22,40 @@ test("registered receipts include pending payments and non-rejected claims witho
   assert.equal(result.dailyFinanceData[0].received, 170);
 });
 
+test("supplemental proof never adds another receipt or moves the original payment date", () => {
+  const next = "2026-11-20";
+  for (const status of ["pending", "approved", "rejected"]) {
+    const payments = [receipt("p1", 1700)];
+    const paymentClaims = [{ id: "c1", status, time: next, amount: 1700, matchingPaymentId: "p1",
+      supplementOnly: true, paymentId: status === "approved" ? "p1" : "" }];
+    const result = metrics([order({ payments, paymentClaims })], [], [date, next]);
+    assert.deepEqual(result.dailyFinanceData.map(point => point.received), [1700, 0]);
+    assert.equal(result.salesMetricWarnings.possibleDuplicateReceiptCount, 0);
+  }
+});
+
+test("sales totals follow cashier registrations, including pending funds but excluding rejected and duplicate entries", () => {
+  const received = receipt("p1", 110, { verificationStatus: "pending" });
+  const pending = { id: "c1", time: date, amount: 90, status: "pending" };
+  const returned = refund("r1", 40, { verificationStatus: "pending", refundStage: "before_shipment" });
+  const after = refund("r2", 30, { verificationStatus: "pending", refundStage: "after_shipment" });
+  const payments = [received, { ...received }, returned, { ...returned }, after, { ...after },
+    receipt("declined", 500, { verificationStatus: "rejected" }), refund("rejected", 600, { verificationStatus: "rejected" })];
+  const paymentClaims = [pending, { ...pending }, { id: "orphan", time: date, status: "approved", amount: 999 }];
+  const [day] = metrics([order({ payments, paymentClaims })]).dailyFinanceData;
+  assert.deepEqual([day.orderAmount, day.received, day.unshippedRefund, day.shippedDamage], [200, 200, 40, 30]);
+});
+
+test("creation, unverified income and each refund have independent business days", () => {
+  const dates = [date, "2026-11-20", "2026-11-21", "2026-11-22"];
+  const paymentClaims = [{ id: "pending", time: dates[1], amount: 180, status: "pending" }];
+  const payments = [refund("r1", 20, { time: dates[2] }), refund("r2", 30, { time: dates[3] })];
+  const shipments = [{ orderId: "o1", status: "shipped", shippedAt: dates[2] + "T15:00:00" }];
+  const result = metrics([order({ status: "confirmed", payments, paymentClaims })], shipments, dates);
+  assert.deepEqual(result.dailyFinanceData.map(day => [day.orderAmount, day.received, day.unshippedRefund, day.shippedDamage]),
+    [[200, 0, 0, 0], [0, 180, 0, 0], [0, 0, 20, 0], [0, 0, 0, 30]]);
+});
+
 test("explicit approved claim/payment linkage counts once, retaining claim date and effective payment amount", () => {
   const result = metrics([order({ paymentClaims: [{ id: "c1", paymentId: "p1", amount: 100, status: "approved", time: date }],
     payments: [receipt("p1", 98, { time: "2026-11-20T10:00:00", paymentProofClaimId: "c1", recordSource: "statement" })] })], [], [date, "2026-11-20"]);
@@ -63,7 +97,7 @@ test("distinct external transactions and channels do not create false duplicate 
 test("ambiguous references never silently discard multiple registered payments", () => {
   const result = metrics([order({ payments: [receipt("p1", 100, { paymentProofClaimId: "c1" }), receipt("p2", 100, { paymentProofClaimId: "c1" })],
     paymentClaims: [{ id: "c1", paymentId: "p1", amount: 100, status: "approved", time: date }] })]);
-  assert.equal(result.dailyFinanceData[0].received, 300);
+  assert.equal(result.dailyFinanceData[0].received, 200, "two actual receipts count, the conflicting proof is not a third payment");
   assert.equal(result.salesMetricWarnings.possibleDuplicateReceiptCount, 1);
 });
 
@@ -210,14 +244,19 @@ test("corrected-fulfillment refund warning is scoped to refund business date and
   assert.equal(noRefund.salesMetricWarnings.correctedFulfillmentRefundCount, 0);
 });
 
-test("freight refunds remain cash outflows but do not count as goods returns or shipment damage", () => {
+test("full freight and mixed refunds use their actual stage, separate from replacement value", () => {
   const result = metrics([order({ payments: [receipt("paid", 250),
     refund("freight", 10, { refundCategory: "shipping_fee", shippingAmount: 10, refundStage: "after_shipment" }),
-    refund("mixed", 240, { shippingAmount: 40, refundStage: "before_shipment" })] })]);
-  assert.equal(result.dailyFinanceData[0].received, 250);
-  assert.equal(result.dailyFinanceData[0].unshippedRefund, 200);
-  assert.equal(result.dailyFinanceData[0].shippedDamage, 0);
-  assert.equal(isUnshippedOrderRefund(refund("shipping-only", 10, { refundCategory: "shipping_fee", refundStage: "before_shipment" })), false);
+    refund("mixed", 220, { shippingAmount: 20, refundStage: "before_shipment" }),
+    refund("statement", 20, { statementOriginal: { refundCategory: "shipping_fee", refundStage: "before_shipment", time: date } })] })],
+    [{ orderId: "o1", damageEvents: [{ id: "replacement", time: date, resolution: "reship", replacementSaleAmount: 65 }] }]);
+  const [day] = result.dailyFinanceData;
+  assert.equal(day.received, 250);
+  assert.equal(day.unshippedRefund, 240);
+  assert.equal(day.shippedRefund, 10);
+  assert.equal(day.replacementAmount, 65);
+  assert.equal(day.shippedDamage, 75);
+  assert.equal(isUnshippedOrderRefund(refund("shipping-only", 10, { refundCategory: "shipping_fee", refundStage: "before_shipment" })), true);
 });
 
 test("new pickup awaiting its video confirmation remains a before-shipment refund", () => {

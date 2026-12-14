@@ -20,7 +20,7 @@ import { healthyFishInventoryMetrics } from "../../../server/dashboard-healthy-f
 import { batchStockCounts, isArrivalDeadStock } from "../../../server/batch-stock-counts.mjs";
 import { resolveDashboardDateRange } from "../../../server/dashboard-date-range.mjs";
 import { DashboardDateFilter, DashboardSalespersonFilter, type DashboardDateRange } from "./DashboardFilters";
-import { dashboardSalespersonSelection, rankDashboardSalespeople } from "../utils/dashboardSalespeople";
+import { dashboardSalespersonChart, singleDaySalespersonOffsets, type DailySalespersonPoint, type SelectedDailySalespersonPoint } from "../utils/dashboardSalespeople";
 import { canAccessAdminDashboard, canAccessDashboard } from "../utils/dashboardAccess";
 import { PersonalCommissionDashboard } from "./PersonalCommissionDashboard";
 import { LossPriceEditor } from "./LossPriceEditor";
@@ -104,6 +104,8 @@ type DailyFinancePoint = {
   received: number;
   refunded?: number;
   unshippedRefund: number;
+  shippedRefund?: number;
+  replacementAmount?: number;
   shippedDamage: number;
   orderAmount: number;
   platformAmount: number;
@@ -114,10 +116,10 @@ type DailyFinancePoint = {
 type DailyFinanceMetricKey = "received" | "unshippedRefund" | "shippedDamage" | "orderAmount";
 
 const FINANCE_SERIES: Array<{ key: DailyFinanceMetricKey; label: string; color: string; hint: string }> = [
-  { key: "orderAmount", label: "订单金额", color: "#3076c6", hint: "下单成交额，退款另列" },
-  { key: "received", label: "登记收款", color: "#088574", hint: "含待核验收款" },
+  { key: "orderAmount", label: "订单金额", color: "#3076c6", hint: "建单即计入，退款另列" },
+  { key: "received", label: "实收金额", color: "#088574", hint: "已登记收款，含待核验" },
   { key: "unshippedRefund", label: "退款金额", color: "#d5415d", hint: "发货前的实际退款" },
-  { key: "shippedDamage", label: "报损与补发金额", color: "#d08719", hint: "发货后退款及补发鱼售价" },
+  { key: "shippedDamage", label: "报损补发", color: "#d08719", hint: "发货后退款＋补发鱼售价" },
 ];
 
 type SalesMetricWarnings = {
@@ -178,37 +180,6 @@ type DailyLossPoint = {
   lossDetails?: DailyLossDetail[];
   batchArrivals?: DailyBatchArrival[];
 };
-
-type DailySalespersonOrderDetail = {
-  orderId: string;
-  orderNo: string;
-  customerName: string;
-  contactPerson: string;
-  amount: number;
-  amountIsReference?: boolean;
-  itemCount: number;
-  status: string;
-  notes: string;
-};
-
-type DailySalespersonBreakdown = {
-  salesperson: string;
-  amount: number;
-  orderCount: number;
-  itemCount: number;
-  orders: DailySalespersonOrderDetail[];
-};
-
-type DailySalespersonPoint = {
-  date: string;
-  label: string;
-  total: number;
-  orderCount: number;
-  itemCount: number;
-  breakdowns: DailySalespersonBreakdown[];
-};
-
-type SelectedDailySalespersonPoint = DailySalespersonPoint & { allTotal: number };
 
 type DashboardSummary = {
   siteId?: string;
@@ -316,6 +287,8 @@ function normalizeDailyFinancePoint(point: Partial<DailyFinancePoint>): DailyFin
     label: String(point.label ?? shortDateLabel(date)),
     received: Number(point.received || 0),
     unshippedRefund: Number(point.unshippedRefund ?? point.refunded ?? 0),
+    shippedRefund: point.shippedRefund,
+    replacementAmount: point.replacementAmount,
     shippedDamage: Number(point.shippedDamage || 0),
     orderAmount: Number(point.orderAmount || 0),
     platformAmount: Number(point.platformAmount || 0),
@@ -365,19 +338,6 @@ function chartX(index: number, total: number): number {
 function chartY(value: number, maxValue: number): number {
   return 18 + (1 - Number(value || 0) / Math.max(maxValue, 1)) * 198;
 }
-
-const SALESPERSON_COLORS = [
-  "#0ea5e9",
-  "#10b981",
-  "#f59e0b",
-  "#ef4444",
-  "#8b5cf6",
-  "#14b8a6",
-  "#f97316",
-  "#64748b",
-  "#ec4899",
-  "#22c55e",
-];
 
 const ORDER_STATUS_TEXT: Record<string, string> = {
   pending: "未完成",
@@ -1075,6 +1035,10 @@ function AdminDashboard() {
     setDashboardSiteId((current) => current === ALL_SITE_ID ? current : activeSiteId);
   }, [activeSiteId]);
   useEffect(() => {
+    // A manual comparison survives date changes and retries, but belongs to one site.
+    setSelectedSalespeople(null);
+  }, [dashboardSiteId]);
+  useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
     setSummaryLoading(true);
@@ -1084,7 +1048,6 @@ function AdminDashboard() {
     setHoveredFinanceIndex(null);
     setHoveredSalespersonIndex(null);
     setSelectedSalespersonPoint(null);
-    setSelectedSalespeople(null);
     setHoveredLossIndex(null);
     setSelectedLossPoint(null);
     const params = new URLSearchParams({ ...financeRange, siteId: dashboardSiteId });
@@ -1393,36 +1356,28 @@ function AdminDashboard() {
       : dailyFinanceData;
     dailyLossData = Array.isArray(summary.dailyLossData) ? summary.dailyLossData : dailyLossData;
   }
-  const salespersonOptions = rankDashboardSalespeople(Array.isArray(summary?.salespersonOptions)
-    ? summary.salespersonOptions
-    : []);
-  const selectedSalespersonNames = dashboardSalespersonSelection(salespersonOptions, selectedSalespeople);
-  const selectedSalespersonSet = new Set(selectedSalespersonNames);
-  const dailySalespersonData: SelectedDailySalespersonPoint[] = (Array.isArray(summary?.dailySalespersonData)
-    ? summary.dailySalespersonData
-    : []).map((point) => {
-      const breakdowns = (Array.isArray(point.breakdowns) ? point.breakdowns : [])
-        .filter((row) => selectedSalespersonSet.has(row.salesperson));
-      return {
-        ...point,
-        allTotal: Number(point.total || 0),
-        total: Number(breakdowns.reduce((sum, row) => sum + Number(row.amount || 0), 0).toFixed(2)),
-        orderCount: breakdowns.reduce((sum, row) => sum + Number(row.orderCount || 0), 0),
-        itemCount: breakdowns.reduce((sum, row) => sum + Number(row.itemCount || 0), 0),
-        breakdowns,
-      };
-    });
-  const maxSalespersonValue = Math.max(
-    1,
-    ...dailySalespersonData.flatMap((point) => point.breakdowns.map((row) => row.amount))
+  const { salespersonOptions, salespersonSeries, dailySalespersonData, maxSalespersonValue } = useMemo(
+    () => dashboardSalespersonChart(
+      Array.isArray(summary?.salespersonOptions) ? summary.salespersonOptions : [],
+      selectedSalespeople,
+      Array.isArray(summary?.dailySalespersonData) ? summary.dailySalespersonData : [],
+    ),
+    [summary?.salespersonOptions, selectedSalespeople, summary?.dailySalespersonData],
   );
+  const singleSalespersonDay = dailySalespersonData.length === 1;
+  const salespersonCenterX = (64 + 940) / 2;
+  const salespersonX = (index: number) => singleSalespersonDay ? salespersonCenterX : chartX(index, dailySalespersonData.length);
+  const singleDayOffsets = singleSalespersonDay
+    ? singleDaySalespersonOffsets(dailySalespersonData[0].breakdowns.map((row) => chartY(row.amount, maxSalespersonValue)))
+    : [];
   const hoveredSalespersonPoint =
     hoveredSalespersonIndex !== null && hoveredSalespersonIndex < dailySalespersonData.length
       ? dailySalespersonData[hoveredSalespersonIndex]
       : null;
   const hoveredSalespersonX = hoveredSalespersonIndex !== null
-    ? chartX(hoveredSalespersonIndex, dailySalespersonData.length)
+    ? salespersonX(hoveredSalespersonIndex)
     : 64;
+  const salespersonTooltipColumns = Math.max(1, Math.min(3, Math.ceil(salespersonSeries.length / 7)));
   const salespersonLabelStep = Math.max(1, Math.ceil(dailySalespersonData.length / 8));
   const salespersonRangeTotal = dailySalespersonData.reduce((sum, point) => sum + point.total, 0);
   const allSalespeopleRangeTotal = dailySalespersonData.reduce((sum, point) => sum + point.allTotal, 0);
@@ -1437,6 +1392,12 @@ function AdminDashboard() {
     ...series,
     value: dailyFinanceData.reduce((sum, point) => sum + financeMetricValue(point, series.key), 0),
   }));
+  const afterSalesTotals = dailyFinanceData.length > 0 && dailyFinanceData.every(
+    (point) => point.shippedRefund != null && point.replacementAmount != null
+  ) ? {
+    refunded: dailyFinanceData.reduce((sum, point) => sum + Number(point.shippedRefund), 0),
+    replaced: dailyFinanceData.reduce((sum, point) => sum + Number(point.replacementAmount), 0),
+  } : null;
   const hoveredFinancePoint =
     hoveredFinanceIndex !== null && hoveredFinanceIndex < dailyFinanceData.length
       ? dailyFinanceData[hoveredFinanceIndex]
@@ -2008,9 +1969,9 @@ function AdminDashboard() {
   };
 
   const todayMetrics = [
-    { label: "今日登记收款", note: "含待核验收款", value: formatMoney(todayReceived), icon: Banknote },
+    { label: "今日实收", note: "含待核验收款", value: formatMoney(todayReceived), icon: Banknote },
     { label: "今日退款", note: "发货前的实际退款", value: formatMoney(todayUnshippedRefund), icon: RotateCcw },
-    { label: "今日报损与补发", note: "发货后退款及补发鱼售价", value: formatMoney(todayShippedDamage), icon: CircleAlert },
+    { label: "今日报损补发", note: "发货后退款＋补发鱼售价", value: formatMoney(todayShippedDamage), icon: CircleAlert },
     { label: "今日出库", note: "按出库登记的鱼只数量", value: `${todayShippedOut} 条`, icon: Truck },
   ];
 
@@ -2327,14 +2288,22 @@ function AdminDashboard() {
                 <dd className="mt-1 text-lg font-semibold tabular-nums">
                   {summaryLoading ? "…" : summaryError ? "—" : formatMoney(item.value)}
                 </dd>
-                <dd className="mt-1 text-xs leading-5 text-muted-foreground">{item.hint}</dd>
+                <dd className="mt-1 text-xs leading-5 text-muted-foreground tabular-nums">
+                  {item.key === "shippedDamage" && afterSalesTotals && !summaryLoading && !summaryError ? (
+                    <>
+                      <span className="block">发货后退款 {formatMoney(afterSalesTotals.refunded)}</span>
+                      <span className="block">补发鱼售价 {formatMoney(afterSalesTotals.replaced)}</span>
+                    </>
+                  ) : item.hint}
+                </dd>
               </div>
             ))}
           </dl>
           <details className="order-last mt-3 border-t pt-3 text-sm leading-6 text-muted-foreground">
             <summary className="w-fit cursor-pointer rounded-sm font-medium text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">统计口径与日期</summary>
-            <p className="mt-2">订单金额按下单日计，含商品成交价、包装费和约定的寄付运费，扣除折扣；正常加鱼、改价同步更新成交额，取消、退货及报损不冲减成交额，实际退款另列。登记收款与退款按订单登记的业务日期计，补发按登记补发的日期计。</p>
-            <p className="mt-1">登记收款包含待核验款项，已驳回的付款申报不计入。已关联的凭证与资金记录只计一次。退款只统计实际退款登记，报损时调减应收不算退款。补发按补发鱼当时的售价计，不计原鱼售价。</p>
+            <p className="mt-2">订单金额按下单日计入，包含商品、包装费和约定的寄付运费，扣除折扣。加鱼和改价会更新成交额，取消、退货或报损不冲减原成交额。</p>
+            <p className="mt-1">实收金额按收款日统计，含待财务核验的收款。补传凭证不重复计入，已驳回的申请不计入实收。退款单列，不从实收中扣减。</p>
+            <p className="mt-1">实际退款含运费退差，按退款日统计。发货前计入「退款金额」，发货后计入「报损补发」。补发按补发日的鱼只售价计入「报损补发」。只调减应收、没有实际退款时，不计退款。</p>
           </details>
           {salesWarningRows.length > 0 && (
             <details className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
@@ -2363,6 +2332,12 @@ function AdminDashboard() {
                     <span className="font-mono font-semibold">{formatMoney(financeMetricValue(hoveredFinancePoint, series.key))}</span>
                   </div>
                 ))}
+                {hoveredFinancePoint.shippedRefund != null && hoveredFinancePoint.replacementAmount != null && (
+                  <div className="mt-2 space-y-1 border-t pt-2 text-slate-600 tabular-nums">
+                    <div className="flex justify-between gap-4"><span>发货后退款</span>{formatMoney(hoveredFinancePoint.shippedRefund)}</div>
+                    <div className="flex justify-between gap-4"><span>补发鱼售价</span>{formatMoney(hoveredFinancePoint.replacementAmount)}</div>
+                  </div>
+                )}
               </div>
             )}
             <svg viewBox="-10 0 980 255" className="block w-full" role="img" aria-label={`${financeRangeLabel}销售情况趋势图`}>
@@ -2541,20 +2516,26 @@ function AdminDashboard() {
             </div>
           </div>
           <DashboardSalespersonFilter key={`${dashboardSiteId}:${financeRange.startDate}:${financeRange.endDate}`}
-            options={salespersonOptions} selectedNames={selectedSalespersonNames} automatic={selectedSalespeople === null}
-            colors={SALESPERSON_COLORS} onChange={(selection) => {
+            options={salespersonOptions} series={salespersonSeries} automatic={selectedSalespeople === null}
+            onChange={(selection) => {
               setSelectedSalespeople(selection);
               setHoveredSalespersonIndex(null);
               setSelectedSalespersonPoint(null);
             }} />
-          {selectedSalespersonNames.length === 0 && <p className="mb-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-            {selectedSalespeople === null ? "所选时间范围暂无人员成交记录。" : "尚未选择人员，请通过“选择人员”添加，或恢复前 5 名。"}
+          {salespersonSeries.length === 0 && <p className="mb-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
+            {selectedSalespeople === null ? "所选时间范围暂无人员成交记录。"
+              : selectedSalespeople.size > 0 ? "当前日期范围没有可显示的已选人员，请更换日期或重新选择人员。"
+              : "尚未选择人员，请通过“选择人员”添加，或恢复前 5 名。"}
           </p>}
           <DashboardPlot onLeave={() => setHoveredSalespersonIndex(null)}>
-            {hoveredSalespersonPoint && (
+            {hoveredSalespersonPoint && salespersonSeries.length > 0 && (
               <div
+                role="tooltip"
                 className="pointer-events-none absolute top-2 z-10 min-w-56 rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg"
-                style={chartTooltipPosition(hoveredSalespersonX)}
+                style={!singleSalespersonDay && salespersonTooltipColumns === 1 ? chartTooltipPosition(hoveredSalespersonX) : {
+                  width: `${salespersonTooltipColumns * 12 + 2}rem`,
+                  [singleSalespersonDay || hoveredSalespersonX < salespersonCenterX ? "right" : "left"]: 0,
+                }}
               >
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-semibold text-slate-900">
                   <span>{hoveredSalespersonPoint.date}</span>
@@ -2566,25 +2547,17 @@ function AdminDashboard() {
                 <div className="mb-1 text-muted-foreground">
                   已选人员 {hoveredSalespersonPoint.orderCount} 单 · {hoveredSalespersonPoint.itemCount} 条商品
                 </div>
-                <div className="space-y-1">
-                  {hoveredSalespersonPoint.breakdowns.slice(0, 6).map((row) => {
-                    const colorIndex = Math.max(0, salespersonOptions.findIndex((option) => option.name === row.salesperson));
-                    return (
-                      <div key={row.salesperson} className="flex items-center justify-between gap-5">
-                        <span className="flex items-center gap-1.5 text-slate-700">
-                          <span className="size-2 rounded-full" style={{ backgroundColor: SALESPERSON_COLORS[colorIndex % SALESPERSON_COLORS.length] }} />
-                          {row.salesperson}
-                        </span>
-                        <span className="font-mono font-semibold">{formatMoney(row.amount)}</span>
-                      </div>
-                    );
-                  })}
-                  {hoveredSalespersonPoint.breakdowns.length > 6 && (
-                    <div className="text-muted-foreground">还有 {hoveredSalespersonPoint.breakdowns.length - 6} 人，点击日期查看全部</div>
-                  )}
-                  {hoveredSalespersonPoint.breakdowns.length === 0 && (
-                    <div className="text-muted-foreground">所选人员当天没有成交订单</div>
-                  )}
+                <div className="grid gap-x-5 gap-y-1" style={{ gridTemplateColumns: `repeat(${salespersonTooltipColumns}, minmax(0, 1fr))` }}>
+                  {hoveredSalespersonPoint.breakdowns.map((row, index) => (
+                    <div key={row.salesperson} className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5 text-slate-700">
+                        <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: salespersonSeries[index].color }} />
+                        <span className="truncate">{row.salesperson}</span>
+                      </span>
+                      {row.orderCount === 0 ? <span className="shrink-0 text-muted-foreground">无成交</span>
+                        : <span className="font-mono font-semibold">{formatMoney(row.amount)}</span>}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -2598,49 +2571,50 @@ function AdminDashboard() {
                   </g>
                 );
               })}
-              {selectedSalespersonNames.map((name, index) => {
-                const colorIndex = Math.max(0, salespersonOptions.findIndex((option) => option.name === name));
-                const color = SALESPERSON_COLORS[colorIndex % SALESPERSON_COLORS.length];
+              {salespersonSeries.map(({ name, color, orderCount }, index) => {
+                if (singleSalespersonDay) {
+                  const amount = dailySalespersonData[0].breakdowns[index].amount;
+                  return (
+                    <circle key={name} cx={salespersonCenterX + singleDayOffsets[index]} cy={chartY(amount, maxSalespersonValue)}
+                      r="5.5" fill={color} stroke="#fff" strokeWidth="1.5">
+                      <title>{name} · {orderCount === 0 ? "无成交" : formatMoney(amount)}</title>
+                    </circle>
+                  );
+                }
                 return (
                   <polyline
                     key={name}
-                    points={metricLinePoints(
-                      dailySalespersonData,
-                      (point) => point.breakdowns.find((row) => row.salesperson === name)?.amount ?? 0,
-                      maxSalespersonValue
-                    )}
+                    points={metricLinePoints(dailySalespersonData, (point) => point.breakdowns[index].amount, maxSalespersonValue)}
                     fill="none"
                     stroke={color}
-                    strokeWidth={selectedSalespersonNames.length > 6 ? "2.2" : "3.2"}
+                    strokeWidth={salespersonSeries.length > 6 ? "2.2" : "3.2"}
+                    strokeDasharray={orderCount === 0 ? "4 5" : undefined}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    opacity={selectedSalespersonNames.length > 10 ? 0.78 : 0.95}
+                    opacity={salespersonSeries.length > 10 ? 0.78 : 0.95}
                   >
                     <title>{name}</title>
                   </polyline>
                 );
               })}
-              {hoveredSalespersonPoint && (
+              {hoveredSalespersonPoint && !singleSalespersonDay && (
                 <g pointerEvents="none">
                   <line x1={hoveredSalespersonX} x2={hoveredSalespersonX} y1="18" y2="216" stroke="#94a3b8" strokeDasharray="4 4" />
-                  {hoveredSalespersonPoint.breakdowns.map((row) => {
-                    const colorIndex = Math.max(0, salespersonOptions.findIndex((option) => option.name === row.salesperson));
-                    return (
-                      <circle
-                        key={row.salesperson}
-                        cx={hoveredSalespersonX}
-                        cy={chartY(row.amount, maxSalespersonValue)}
-                        r="5"
-                        fill={SALESPERSON_COLORS[colorIndex % SALESPERSON_COLORS.length]}
-                        stroke="#fff"
-                        strokeWidth="2"
-                      />
-                    );
-                  })}
+                  {hoveredSalespersonPoint.breakdowns.map((row, index) => (
+                    <circle
+                      key={row.salesperson}
+                      cx={hoveredSalespersonX}
+                      cy={chartY(row.amount, maxSalespersonValue)}
+                      r="5"
+                      fill={salespersonSeries[index].color}
+                      stroke="#fff"
+                      strokeWidth="2"
+                    />
+                  ))}
                 </g>
               )}
               {dailySalespersonData.map((point, index) => {
-                const x = chartX(index, dailySalespersonData.length);
+                const x = salespersonX(index);
                 return (
                   <g key={point.date}>
                     {showDateLabel(index, dailySalespersonData.length, salespersonLabelStep) && (
@@ -2652,7 +2626,7 @@ function AdminDashboard() {
               {dailySalespersonData.map((point, index) => {
                 const divisor = Math.max(dailySalespersonData.length - 1, 1);
                 const bandWidth = 876 / divisor;
-                const x = chartX(index, dailySalespersonData.length);
+                const x = salespersonX(index);
                 const x1 = Math.max(64, x - bandWidth / 2);
                 const x2 = Math.min(940, x + bandWidth / 2);
                 return (
@@ -2910,17 +2884,16 @@ function AdminDashboard() {
               </div>
               {selectedSalespersonPoint.breakdowns.length > 0 ? (
                 <div className="space-y-3">
-                  {selectedSalespersonPoint.breakdowns.map((row) => {
-                    const colorIndex = Math.max(0, salespersonOptions.findIndex((option) => option.name === row.salesperson));
+                  {selectedSalespersonPoint.breakdowns.map((row, index) => {
                     return (
                       <section key={row.salesperson} className="overflow-hidden rounded-lg border">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2">
                           <div className="flex items-center gap-2">
-                            <span className="size-2.5 rounded-full" style={{ backgroundColor: SALESPERSON_COLORS[colorIndex % SALESPERSON_COLORS.length] }} />
+                            <span className="size-2.5 rounded-full" style={{ backgroundColor: salespersonSeries[index].color }} />
                             <span className="font-semibold">{row.salesperson}</span>
                           </div>
                           <div className="text-sm text-muted-foreground">
-                            {row.orderCount} 单 · {row.itemCount} 条商品 · <span className="font-semibold text-sky-700">{formatMoney(row.amount)}</span>
+                            {row.orderCount === 0 ? "当天无成交" : <>{row.orderCount} 单 · {row.itemCount} 条商品 · <span className="font-semibold text-sky-700">{formatMoney(row.amount)}</span></>}
                           </div>
                         </div>
                         <div className="divide-y">

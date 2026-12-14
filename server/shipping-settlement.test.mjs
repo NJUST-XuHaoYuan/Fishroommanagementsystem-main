@@ -46,6 +46,17 @@ test('refunds reserve the confirmed excess exactly once without reducing merchan
   assert.throws(()=>planShippingRefund(planned.order,[shipment()],{amount:10,time:now},{now,account:{username:'owner'},createId:()=> 'r2'}));
 });
 
+test('freight refund snapshots distinguish outbound from shipped and do not include fish returns', () => {
+  const o = order({ payments: [receipt('p', 1050, 50)] });
+  for (const [status, expected] of [['outbound', 'before_shipment'], ['shipped', 'after_shipment'], ['delivered', 'after_shipment']]) {
+    const { payment } = planShippingRefund(o, [shipment({ status })], { amount: 10, time: now },
+      { now, account: { username: 'owner' }, createId: () => 'refund' });
+    assert.equal(payment.refundStage, expected);
+    assert.equal(payment.refundOccurredAt, now);
+    assert.deepEqual(payment.refundItems, []);
+  }
+});
+
 function proofFixture(o=order()){
  const account={id:'admin',username:'admin',accessRole:'admin'};
  const evidence={id:'ppe_'+'a'.repeat(32),orderId:'o',uploaderPersonnelId:'admin',uploaderUsername:'admin',createdAt:new Date().toISOString(),size:100,mime:'image/jpeg',sha256:'a'};

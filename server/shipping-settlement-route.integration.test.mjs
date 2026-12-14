@@ -102,6 +102,31 @@ test("freight overpayment refunds require private proof, reserve amount once, pr
   denied(await s.request("/api/orders/payment", { orderId: "proof-order", action: "delete", paymentId: body.id }, "finance-reviewer"));
 });
 
+test("dashboard attributes actual freight returns to the shipment stage once before and after verification", async t => {
+  for (const [status, stage] of [["outbound", "before_shipment"], ["shipped", "after_shipment"]]) {
+    const s = await setup(t, state => {
+      state.orders[0].payments = [receipt()];
+      state.shipments = [{ ...shipment(40), status }];
+    });
+    const evidence = await s.upload();
+    const detail = await s.detail();
+    const paymentId = "refund-dashboard-" + status;
+    const saved = await s.request("/api/orders/shipping-refund", {
+      orderId: "proof-order", id: paymentId, expectedVersion: detail.shippingSettlement.version,
+      amount: 10, time: NOW, paymentMethodId: "pm-wechat", evidenceIds: [evidence.id],
+    });
+    ok(saved);
+    assert.equal(saved.body.payment.refundStage, stage);
+    for (const verify of [false, true]) {
+      if (verify) ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "verify", paymentId }, "finance-reviewer"));
+      const response = await s.request("/api/dashboard-summary?siteId=nanjing&startDate=2026-11-20&endDate=2026-11-20", undefined, "pricing-admin");
+      ok(response);
+      const [day] = response.body.summary.dailyFinanceData;
+      assert.deepEqual([day.received, day.unshippedRefund, day.shippedDamage], status === "outbound" ? [1050, 10, 0] : [1050, 0, 10]);
+    }
+  }
+});
+
 test("refund uses registered pending income but still waits for all actual shipment fees", async t => {
   const s = await setup(t, state => { state.orders[0].payments = [{ ...receipt(), verificationStatus: "pending" }]; state.shipments = [shipment(40)]; });
   const d = await s.detail(); assert.equal(d.shippingSettlement.toRefund, 10); assert.equal(d.registeredCash.availableRefund, 1050);

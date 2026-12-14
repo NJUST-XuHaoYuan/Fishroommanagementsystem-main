@@ -1,4 +1,4 @@
-import { orderHasActuallyShipped } from "./order-refund-rules.mjs";
+import { refundStageForOrder } from "./order-refund-rules.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -173,7 +173,7 @@ export function assertOrderSalesMetadataUnchanged(before, after = {}, { partial 
 }
 
 export function refundMetadataForOrder(order = {}, shipments = [], { time, stage, stockItemIds } = {}) {
-  const refundStage = stage || (order.status === "completed" || orderHasActuallyShipped(shipments, order.id) ? "after_shipment" : "before_shipment");
+  const refundStage = stage || refundStageForOrder(order, shipments, time);
   const selected = stockItemIds ? new Set(list(stockItemIds).map(text)) : null;
   const items = list(order.items).filter(item => !selected || selected.has(text(item.stockItemId)));
   return { refundStage, refundOccurredAt: text(time), refundShipmentId: "", refundItems: items.map(item => ({

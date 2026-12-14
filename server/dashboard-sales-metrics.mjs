@@ -1,6 +1,7 @@
-import { isShippingRefund, paymentShippingAmount } from "./shipping-settlement.mjs";
+import { isShippingRefund, registeredOrderCashEntries } from "./shipping-settlement.mjs";
 import { effectiveOrderSalesAmount } from "./order-sales-snapshots.mjs";
-const ACTUALLY_SHIPPED_STATUSES = new Set(["shipped", "delivered", "damaged"]);
+import { refundPrecedesShipment, shipmentHasActuallyShipped } from "./order-refund-rules.mjs";
+
 const array = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
 
@@ -38,14 +39,8 @@ export function unshippedRefundRecordedAt(payment = {}) {
   return comparableMoment(payment?.refundOccurredAt) || dashboardPaymentRecordedAt(payment);
 }
 
-function shipmentWasActuallyFulfilled(shipment = {}) {
-  const status = text(shipment?.status);
-  if (shipment?.shipMethod === "pickup" && shipment?.packingWorkflowVersion !== 1 && status !== "preparing") return true;
-  return ACTUALLY_SHIPPED_STATUSES.has(status) || Boolean(text(shipment?.shippedAt));
-}
-
 export function shipmentFulfilledAt(shipment = {}) {
-  if (!shipmentWasActuallyFulfilled(shipment)) return "";
+  if (!shipmentHasActuallyShipped(shipment)) return "";
   const candidates = shipment?.shipMethod === "pickup"
     ? [shipment.deliveredAt, shipment.shippedAt, shipment.outboundDate, shipment.createdAt, shipment.shipDate]
     : [shipment.shippedAt, shipment.deliveredAt, shipment.shipDate, shipment.outboundDate, shipment.createdAt];
@@ -55,16 +50,19 @@ export function shipmentFulfilledAt(shipment = {}) {
 export function dashboardRefundStage(payment = {}, orderShipments = []) {
   const snapshot = payment?.refundStage ?? payment?.statementOriginal?.refundStage;
   if (["before_shipment", "after_shipment"].includes(snapshot)) return { stage: snapshot, estimated: false };
-  const fulfilledAt = array(orderShipments).map(shipmentFulfilledAt).filter(Boolean).sort()[0] ?? "";
   const refundAt = unshippedRefundRecordedAt(payment);
+  const shippedByRefund = array(orderShipments).some(shipment => {
+    if (!shipmentHasActuallyShipped(shipment)) return false;
+    return !refundPrecedesShipment(refundAt, shipmentFulfilledAt(shipment));
+  });
   return {
-    stage: !fulfilledAt || (refundAt && refundAt < fulfilledAt) ? "before_shipment" : "after_shipment",
+    stage: shippedByRefund ? "after_shipment" : "before_shipment",
     estimated: true,
   };
 }
 
 export function isUnshippedOrderRefund(payment = {}, orderShipments = []) {
-  return payment?.type === "refund" && !isShippingRefund(payment) && dashboardRefundStage(payment, orderShipments).stage === "before_shipment";
+  return payment?.type === "refund" && dashboardRefundStage(payment, orderShipments).stage === "before_shipment";
 }
 
 /** Both charts share revised sale totals; refunds, returns and freight reconciliation stay separate. */
@@ -82,49 +80,47 @@ function possibleReceiptMatch(claim, payment) {
     dashboardDatePart(claim?.time) === dashboardDatePart(dashboardPaymentRecordedAt(payment));
 }
 
-/** Only explicit one-to-one references merge receipts. Similar amounts are warnings, never merge keys. */
-export function dashboardOrderReceipts(order = {}) {
-  const payments = array(order?.payments).filter(payment => payment?.type !== "refund" && recordedAmount(payment?.amount) > 0);
-  const claims = array(order?.paymentClaims).filter(claim => claim?.status !== "rejected" && recordedAmount(claim?.amount) > 0);
-  const paymentById = new Map(), paymentsByClaimId = new Map();
-  for (const [index, payment] of payments.entries()) {
-    if (text(payment.id)) paymentById.set(text(payment.id), [...(paymentById.get(text(payment.id)) ?? []), index]);
-    if (text(payment.paymentProofClaimId)) paymentsByClaimId.set(text(payment.paymentProofClaimId), [...(paymentsByClaimId.get(text(payment.paymentProofClaimId)) ?? []), index]);
+/** Use cashier entries for amounts. Only an unambiguous link can supply an earlier receipt date. */
+export function dashboardOrderReceipts(order = {}, entries = registeredOrderCashEntries(order)) {
+  const payments = entries.payments.filter(payment => payment.type !== "refund" && recordedAmount(payment.amount) > 0);
+  const receipts = payments.map(payment => ({
+    amount: money(payment.amount), time: dashboardPaymentRecordedAt(payment), possibleDuplicate: false,
+  }));
+  const pending = new Set(entries.pending);
+  const linkedIndexes = new Set();
+  const claimsByIndex = new Map();
+  for (const claim of array(order.paymentClaims)) {
+    if (!["pending", "approved"].includes(claim?.status) || pending.has(claim)) continue;
+    const claimId = text(claim.id);
+    const paymentIds = new Set([text(claim.paymentId), text(claim.matchingPaymentId)].filter(Boolean));
+    const indexes = payments.flatMap((payment, index) =>
+      paymentIds.has(text(payment.id)) || (claimId && claimId === text(payment.paymentProofClaimId)) ? [index] : []);
+    if (!indexes.length) continue;
+    const [index] = indexes;
+    const linkedId = text(payments[index].paymentProofClaimId);
+    if (indexes.length > 1 || paymentIds.size > 1 || (paymentIds.size && !paymentIds.has(text(payments[index].id))) ||
+        (linkedId && linkedId !== claimId) || claimsByIndex.has(index)) {
+      receipts[index].possibleDuplicate = true;
+      receipts[index].possibleDuplicateDates = indexes.map(i => dashboardDatePart(receipts[i].time));
+      continue;
+    }
+    claimsByIndex.set(index, claim);
   }
-  const claimIdCounts = new Map();
-  for (const claim of claims) if (text(claim.id)) claimIdCounts.set(text(claim.id), (claimIdCounts.get(text(claim.id)) ?? 0) + 1);
-  const referencedIndexes = claims.map(claim => new Set([
-      ...(text(claim.paymentId) ? paymentById.get(text(claim.paymentId)) ?? [] : []),
-      ...(text(claim.id) ? paymentsByClaimId.get(text(claim.id)) ?? [] : []),
-  ]));
-  const candidateLinks = claims.map((claim, claimIndex) => {
-    const indexes = referencedIndexes[claimIndex];
-    if (indexes.size !== 1 || (text(claim.id) && claimIdCounts.get(text(claim.id)) !== 1)) return null;
-    const index = [...indexes][0], payment = payments[index];
-    if (text(claim.paymentId) && text(claim.paymentId) !== text(payment.id)) return null;
-    if (text(payment.paymentProofClaimId) && text(payment.paymentProofClaimId) !== text(claim.id)) return null;
-    return index;
-  });
-  const linkCounts = new Map();
-  for (const index of candidateLinks) if (index != null) linkCounts.set(index, (linkCounts.get(index) ?? 0) + 1);
-  const linkedPaymentIndexes = new Set(candidateLinks.filter(index => index != null && linkCounts.get(index) === 1));
-  const receipts = [];
-  for (const [index, payment] of payments.entries()) {
-    if (!linkedPaymentIndexes.has(index)) receipts.push({ amount: money(payment.amount), time: dashboardPaymentRecordedAt(payment), possibleDuplicate: false });
+  for (const [index, claim] of claimsByIndex) {
+    const receipt = receipts[index];
+    if (receipt.possibleDuplicate) continue;
+    linkedIndexes.add(index);
+    // Attaching a proof later must not move an existing payment to the upload day.
+    const claimTime = comparableMoment(claim.time);
+    receipt.time = claim.supplementOnly || text(claim.matchingPaymentId)
+      ? receipt.time || claimTime : claimTime || receipt.time;
   }
-  for (const [index, claim] of claims.entries()) {
-    const paymentIndex = candidateLinks[index];
-    const linked = paymentIndex != null && linkCounts.get(paymentIndex) === 1;
-    const payment = linked ? payments[paymentIndex] : null;
-    const possibleIndexes = linked ? [] : payments.flatMap((candidate, candidateIndex) =>
-      referencedIndexes[index].has(candidateIndex) ||
-      (!linkedPaymentIndexes.has(candidateIndex) && possibleReceiptMatch(claim, candidate)) ? [candidateIndex] : []);
-    receipts.push({
-      amount: money(payment ? payment.amount : claim.amount),
-      time: comparableMoment(claim.time) || (payment ? dashboardPaymentRecordedAt(payment) : ""),
-      possibleDuplicate: possibleIndexes.length > 0,
-      possibleDuplicateDates: possibleIndexes.map(candidateIndex => dashboardDatePart(dashboardPaymentRecordedAt(payments[candidateIndex]))),
-    });
+  for (const claim of pending) {
+    if (!(recordedAmount(claim.amount) > 0)) continue;
+    const possibleDuplicateDates = payments.flatMap((payment, index) =>
+      !linkedIndexes.has(index) && possibleReceiptMatch(claim, payment) ? [dashboardDatePart(receipts[index].time)] : []);
+    receipts.push({ amount: money(claim.amount), time: comparableMoment(claim.time),
+      possibleDuplicate: possibleDuplicateDates.length > 0, possibleDuplicateDates });
   }
   return receipts;
 }
@@ -132,7 +128,7 @@ export function dashboardOrderReceipts(order = {}) {
 export function shipmentDamagedAt(shipment = {}, order = {}) {
   if (text(shipment?.status) !== "damaged") return "";
   const refundTime = array(order?.payments)
-    .filter(payment => payment?.type === "refund" && !isShippingRefund(payment) && dashboardRefundStage(payment, [shipment]).stage === "after_shipment")
+    .filter(payment => payment?.type === "refund" && payment.verificationStatus !== "rejected" && !isShippingRefund(payment) && dashboardRefundStage(payment, [shipment]).stage === "after_shipment")
     .map(unshippedRefundRecordedAt).filter(Boolean).sort()[0];
   return comparableMoment(shipment?.damagedAt) || refundTime || comparableMoment(shipment?.deliveredAt) ||
     comparableMoment(shipment?.shippedAt) || comparableMoment(shipment?.shipDate) || comparableMoment(shipment?.createdAt);
@@ -197,7 +193,7 @@ export function buildDashboardSalesMetrics({
   isPlatformOrderSource = () => false, isOfflinePickupOrder = () => false,
 } = {}) {
   const buckets = new Map(array(dates).map(date => [date, {
-    received: 0, unshippedRefund: 0, shippedDamage: 0, orderAmount: 0,
+    received: 0, unshippedRefund: 0, shippedRefund: 0, replacementAmount: 0, orderAmount: 0,
     platformAmount: 0, offlinePickupAmount: 0, privateDomainAmount: 0,
   }]));
   const { warnings, add } = warningCollector();
@@ -221,7 +217,8 @@ export function buildDashboardSalesMetrics({
       if (text(order?.source) === "私域线上") salesBucket.privateDomainAmount += sale.amount;
       if (sale.legacy) add("legacyOrderAmount", 1, order);
     }
-    const receipts = dashboardOrderReceipts(order);
+    const entries = registeredOrderCashEntries(order);
+    const receipts = dashboardOrderReceipts(order, entries);
     for (const receipt of receipts) {
       const bucket = buckets.get(dashboardDatePart(receipt.time));
       if (bucket) bucket.received += receipt.amount;
@@ -229,8 +226,8 @@ export function buildDashboardSalesMetrics({
         add("possibleDuplicateReceipt", 1, order);
       }
     }
-    const refunds = array(order?.payments).filter(payment => payment?.type === "refund" && recordedAmount(payment?.amount) > 0)
-      .map(payment => ({ time: unshippedRefundRecordedAt(payment), amount: money(payment.amount), goodsRefundAmount: money(Number(payment.amount) - paymentShippingAmount(payment)), shippingRefund: isShippingRefund(payment), ...dashboardRefundStage(payment, orderShipments) }));
+    const refunds = entries.payments.filter(payment => payment?.type === "refund" && recordedAmount(payment?.amount) > 0)
+      .map(payment => ({ time: unshippedRefundRecordedAt(payment), amount: money(payment.amount), ...dashboardRefundStage(payment, orderShipments) }));
     // Missing old receipt history is a warning, never a reason to erase a registered refund.
     let available = 0;
     const cashEvents = [...receipts.map(receipt => ({ ...receipt, refund: false })), ...refunds.map(refund => ({ ...refund, refund: true }))]
@@ -239,8 +236,9 @@ export function buildDashboardSalesMetrics({
     for (const event of cashEvents) {
       if (!event.refund) { available += event.amount; continue; }
       const bucket = buckets.get(dashboardDatePart(event.time));
-      if (bucket && !event.shippingRefund) {
-        bucket[event.stage === "before_shipment" ? "unshippedRefund" : "shippedDamage"] += event.goodsRefundAmount;
+      if (bucket) {
+        // Include the entire cash outflow, including freight-only and mixed refunds.
+        bucket[event.stage === "before_shipment" ? "unshippedRefund" : "shippedRefund"] += event.amount;
         if (event.estimated) add("estimatedRefundStage", 1, order);
         // A later logistics correction must not silently rewrite a registered cash report.
         if (hasCorrectedFulfillment) add("correctedFulfillmentRefund", 1, order);
@@ -254,7 +252,7 @@ export function buildDashboardSalesMetrics({
     for (const event of dashboardReplacementEvents(shipment, order)) {
       const bucket = buckets.get(dashboardDatePart(event.time));
       if (!bucket) continue;
-      bucket.shippedDamage += event.amount;
+      bucket.replacementAmount += event.amount;
       add("missingReplacementPrice", event.missingPriceCount, order);
     }
   }
@@ -263,6 +261,7 @@ export function buildDashboardSalesMetrics({
       const bucket = buckets.get(date);
       return { date, label: date.slice(5).replace("-", "/"),
         ...Object.fromEntries(Object.entries(bucket).map(([key, value]) => [key, money(value)])),
+        shippedDamage: money(bucket.shippedRefund + bucket.replacementAmount),
         refunded: money(bucket.unshippedRefund) };
     }),
     salesMetricWarnings: warnings,
