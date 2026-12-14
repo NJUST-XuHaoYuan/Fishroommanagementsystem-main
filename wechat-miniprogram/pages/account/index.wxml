@@ -1,4 +1,4 @@
-<view class="safe-page account-page">
+<view class="safe-page account-page {{customer || checking ? '' : 'guest-page'}}">
   <view class="page-back-row">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>分类目录</text></button>
   </view>
@@ -7,9 +7,15 @@
     <image class="account-fish account-firefish" src="/assets/member-firefish.jpg" mode="aspectFit" aria-hidden="true" />
     <image class="account-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
   </view>
-  <view class="account-identity">
-    <view wx:if="{{customer || checking}}" class="account-brand-name">海洋森林</view>
-    <view wx:else class="account-cover">
+  <view wx:if="{{customer || checking}}" class="account-identity">
+    <view class="account-brand-name">海洋森林</view>
+    <view wx:if="{{checking}}" class="account-status" role="status">正在确认账号状态</view>
+    <view wx:else class="account-status">微信已登录</view>
+    <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
+  </view>
+  <view wx:else class="cover-frame">
+    <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
+    <view class="account-cover">
       <image class="cover-art" src="/assets/marine-engraving.jpg" mode="aspectFit" aria-hidden="true" />
       <view class="cover-mark">
         <image class="cover-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
@@ -19,18 +25,17 @@
         <image class="cover-slogan" src="/assets/brand-slogan-zh.svg" mode="aspectFit" aria-label="种一片海" />
         <view class="cover-english">Grow an Ocean</view>
       </view>
+      <view class="login-form">
+        <view class="account-subtitle">微信登录后可申请会员<view>并查看订单积分</view></view>
+        <view class="login-consent">
+          <checkbox-group bindchange="onConsentChange">
+            <label class="consent-label"><checkbox value="privacy" checked="{{accepted}}" color="#254f90" aria-label="阅读并同意隐私说明" />阅读并同意</label>
+          </checkbox-group>
+          <button class="login-privacy-link" size="mini" bindtap="onPrivacyTap" aria-label="查看隐私说明">隐私说明</button>
+        </view>
+        <button class="account-primary {{busy || !accepted ? 'is-disabled' : ''}}" bindtap="onLoginTap" disabled="{{busy || !accepted}}" loading="{{busy}}">微信登录</button>
+      </view>
     </view>
-    <view wx:if="{{checking}}" class="account-status" role="status">正在确认账号状态</view>
-    <view wx:elif="{{customer}}" class="account-status">微信已登录</view>
-    <view wx:else class="account-subtitle">微信登录后可申请会员、查看订单积分</view>
-    <view wx:if="{{!customer && !checking}}" class="login-form">
-      <checkbox-group bindchange="onConsentChange">
-        <label class="consent-label"><checkbox value="privacy" checked="{{accepted}}" color="#254f90" />阅读并同意隐私说明</label>
-      </checkbox-group>
-      <button class="login-privacy-link" bindtap="onPrivacyTap">查看隐私说明</button>
-      <button class="account-primary {{busy || !accepted ? 'is-disabled' : ''}}" bindtap="onLoginTap" disabled="{{busy || !accepted}}" loading="{{busy}}">微信登录</button>
-    </view>
-    <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
   </view>
   <view wx:if="{{customer && !checking}}" class="membership-panel">
     <block wx:if="{{membershipError}}">
@@ -84,7 +89,7 @@
       <button class="account-primary {{busy || applying || !applicationAccepted ? 'is-disabled' : ''}}" form-type="submit" disabled="{{busy || applying || !applicationAccepted}}" loading="{{applying}}">提交会员申请</button>
     </form>
   </view>
-  <view class="account-actions">
+  <view wx:if="{{customer || checking || showCustomerTools}}" class="account-actions">
     <button wx:if="{{showCustomerTools}}" class="account-row" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
       <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text><text class="row-arrow" aria-hidden="true">›</text>
     </button>
@@ -92,7 +97,7 @@
       <view class="service-info"><view class="service-label">客服微信</view><text class="service-id">{{serviceWechatId}}</text></view>
       <button class="account-copy" size="mini" bindtap="onCopyServiceAccount">复制</button>
     </view>
-    <button class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
+    <button wx:if="{{customer || checking}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
     <button wx:if="{{customer}}" class="account-row" bindtap="onLogoutTap" disabled="{{busy || checking || applying}}"><text>退出登录</text><text class="row-arrow">›</text></button>
     <button wx:if="{{customer}}" class="account-row danger-row" bindtap="onDeleteTap" disabled="{{busy || checking || applying}}"><text>注销账号</text><text class="row-arrow">›</text></button>
   </view>

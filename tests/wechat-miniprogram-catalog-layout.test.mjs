@@ -84,6 +84,19 @@ test("the catalog and member login reuse the manual cover with a separate brand 
   assert.doesNotMatch(pin, /<image\b|href=/);
 });
 
+test("guest login stays inside the cover and reading the privacy notice is separate from consent", async () => {
+  const account = await readFile(new URL("../account/index.wxml", base), "utf8");
+  const cover = account.match(/<view class="account-cover">([\s\S]*?)\n    <\/view>/)?.[1];
+  assert.ok(cover);
+  assert.match(cover, /class="account-subtitle"/);
+  assert.match(cover, /<checkbox-group bindchange="onConsentChange">[\s\S]*?value="privacy" checked="\{\{accepted\}\}"/);
+  // WeChat's default full-size button would push the checkbox into the illustration.
+  assert.match(cover, /<\/checkbox-group>\s*<button [^>]*size="mini"[^>]*bindtap="onPrivacyTap"/);
+  assert.match(cover, /bindtap="onLoginTap" disabled="\{\{busy \|\| !accepted\}\}" loading="\{\{busy\}\}"/);
+  assert.match(account, /<view wx:if="\{\{customer \|\| checking \|\| showCustomerTools\}\}" class="account-actions">/);
+  assert.match(account, /<button wx:if="\{\{customer \|\| checking\}\}" class="account-row" bindtap="onPrivacyTap"/);
+});
+
 test("the compact member heading uses two facing fish from the local album", async () => {
   const account = await readFile(new URL("../account/index.wxml", base), "utf8");
   const pair = [...account.matchAll(/<image\b[^>]*class="account-fish account-(\w+)"[^>]*src="\/assets\/member-(\w+)\.jpg"[^>]*mode="aspectFit"[^>]*aria-hidden="true"/g)];

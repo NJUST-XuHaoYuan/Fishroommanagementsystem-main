@@ -4,19 +4,24 @@
   background: var(--surface);
 }
 
-/* Reserve room for the login controls below the manual's 820 × 1160 cover. */
+/* Fill the space below the 48px back row with the 820 × 1160 print. */
+.account-page.guest-page { padding-bottom: 0; }
+.cover-frame { overflow: hidden; text-align: center; }
+.cover-frame .account-error { margin: 0; padding: 10px var(--gutter); }
+
 .account-cover {
   position: relative;
-  width: 100%;
-  max-width: 410px;
-  min-width: 198px;
-  margin: 0 auto 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: calc((100vh - 48px) * 0.7069);
+  min-width: 392px;
+  max-width: min(134vw, 620px);
 }
 
 .account-cover::before { content: ""; display: block; padding-top: 141.46%; }
 .cover-art { position: absolute; inset: 0; width: 100%; height: 100%; }
 
-/* Cover only the old printed logo, leaving both fish and the outer edges intact. */
+/* Mask just the old printed logo between the two fish. */
 .cover-mark {
   display: flex;
   position: absolute;
@@ -30,19 +35,47 @@
 }
 
 .cover-logo { width: 86%; height: 112%; }
-.cover-lettering { position: absolute; top: 46%; left: 26%; width: 48%; transform: translateY(-50%); }
+.cover-lettering { position: absolute; top: 30%; left: 26%; width: 48%; transform: translateY(-50%); }
 .cover-lettering .account-brand-name { font-size: 28px; line-height: 38px; letter-spacing: 3px; }
-.cover-slogan { display: block; width: 86px; height: 22px; margin: 17px auto 0; }
+.cover-slogan { display: block; width: 86px; height: 22px; margin: 12px auto 0; }
 .cover-english { margin-top: 5px; color: #4b5c79; font: italic 16px/22px Georgia, "Times New Roman", serif; }
 
-@media (max-height: 800px) {
-  .account-cover { max-width: calc(70vh - 150px); }
+/* The open space tapers from the title down to the firefish. */
+.login-form {
+  position: absolute;
+  top: 43%;
+  left: 25%;
+  width: 50%;
 }
 
-@media (max-height: 620px), (max-width: 310px) {
-  .cover-lettering .account-brand-name { font-size: 20px; line-height: 26px; letter-spacing: 1px; }
-  .cover-slogan { width: 66px; height: 17px; margin-top: 10px; }
-  .cover-english { margin-top: 3px; font-size: 12px; line-height: 17px; }
+.account-subtitle { color: var(--muted); font-size: 14px; line-height: 22px; }
+.login-consent {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 6px;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.login-consent .consent-label { gap: 3px; }
+.login-consent .login-privacy-link {
+  flex: 0 0 auto;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.account-page .login-form .account-primary { width: 64%; min-height: 46px; margin: 6px auto 0; }
+
+@media (max-height: 690px), (max-width: 340px) {
+  .cover-lettering { top: 29%; }
+  .cover-lettering .account-brand-name { font-size: 24px; line-height: 32px; letter-spacing: 2px; }
+  .cover-slogan { width: 76px; height: 19px; margin-top: 6px; }
+  .cover-english { margin-top: 2px; font-size: 14px; line-height: 20px; }
+  .login-form { top: 40%; }
+  .account-subtitle { font-size: 13px; line-height: 20px; }
+  .login-consent { margin-top: 0; }
+  .login-form .login-consent .consent-label,
+  .login-form .login-consent .login-privacy-link { font-size: 13px; }
 }
 
 /* Use a shorter heading when the member's details are on screen. */
@@ -109,32 +142,16 @@
   line-height: 31px;
 }
 
-.account-subtitle,
 .account-status {
   margin-top: 4px;
-  color: var(--muted);
+  color: var(--brand-dark);
   font-size: 14px;
+  font-weight: 500;
   line-height: 22px;
 }
 
-.account-status {
-  color: var(--brand-dark);
-  font-weight: 500;
-}
-
-.login-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  column-gap: 8px;
-  margin-top: 5px;
-}
-
-.login-form .account-primary { margin-top: 8px; }
-
 .consent-label,
-.login-form .login-privacy-link,
+.login-consent .login-privacy-link,
 .membership-panel .membership-link {
   display: flex;
   align-items: center;
@@ -148,7 +165,7 @@
   color: var(--ink-soft);
 }
 
-.login-form .login-privacy-link,
+.login-consent .login-privacy-link,
 .membership-panel .membership-link {
   width: auto;
   margin: 0;
