@@ -43,14 +43,19 @@ test("catalog and products retain the brand, shopping purpose and original sloga
     assert.match(page, /class="nav-brand-name">海洋森林<\/text>/);
     assert.match(page, /class="nav-brand-purpose">生物选购<\/text>/);
     assert.match(page, /class="nav-brand-slogan-en">Grow an Ocean<\/text>/);
-    assert.match(page, /class="nav-brand-slogan-image"[^>]*src="\/assets\/brand-slogan-zh.jpg"[^>]*mode="widthFix"[^>]*aria-label="种一片海"/);
+    assert.match(page, /class="nav-brand-slogan-image"[^>]*src="\/assets\/brand-slogan-zh\.svg"[^>]*mode="aspectFit"[^>]*aria-label="种一片海"/);
     assert.ok(page.indexOf('class="nav-brand-name"') < page.indexOf('class="nav-brand-purpose"'));
     assert.doesNotMatch(page, /brand-slogan\.png/);
   }
   assert.match(globalStyles, /\.nav-brand-logo\s*\{[^}]*width: 52px;[^}]*height: 52px;/);
   assert.match(globalStyles, /\.nav-brand-copy\s*\{[^}]*min-width: 0;[^}]*flex-direction: column;/);
   assert.match(globalStyles, /\.nav-brand-name\s*\{[^}]*white-space: nowrap;/);
-  let total = 0;
+  const slogan = await readFile(new URL("../../assets/brand-slogan-zh.svg", base), "utf8");
+  assert.match(slogan, /<svg\b[^>]*fill="none"/);
+  assert.match(slogan, /<path\b/);
+  assert.doesNotMatch(slogan, /<(?:rect|image|filter)\b|background:/);
+  assert.doesNotMatch(globalStyles, /\.nav-brand-slogan-image\s*\{[^}]*(?:filter|background)\s*:/);
+  let total = Buffer.byteLength(slogan);
   for (const name of ["brand-logo.jpg", "brand-slogan-zh.jpg", "brand-slogan-en.jpg"]) {
     const asset = await readFile(new URL(`../../assets/${name}`, base));
     assert.equal(asset.readUInt16BE(0), 0xffd8, `${name} must be a JPEG`);

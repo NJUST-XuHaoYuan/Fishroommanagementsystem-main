@@ -15,9 +15,7 @@
             <text class="nav-brand-purpose">生物选购</text>
           </view>
           <view class="nav-brand-slogan-row">
-            <view class="nav-brand-slogan">
-              <image class="nav-brand-slogan-image" src="/assets/brand-slogan-zh.jpg" mode="widthFix" aria-label="种一片海" />
-            </view>
+            <image class="nav-brand-slogan-image" src="/assets/brand-slogan-zh.svg" mode="aspectFit" aria-label="种一片海" />
             <text class="nav-brand-slogan-en">Grow an Ocean</text>
           </view>
         </view>
@@ -26,6 +24,15 @@
   </view>
 
   <view class="catalog-utilities">
+    <view wx:if="{{serviceWechatId}}" class="catalog-service">
+      <text class="catalog-service-label">客服微信</text>
+      <text class="catalog-service-id" user-select="{{true}}">{{serviceWechatId}}</text>
+      <button class="catalog-service-copy" size="mini" hover-class="catalog-service-copy-hover"
+        disabled="{{copyingServiceWechat}}" aria-label="复制客服微信号 {{serviceWechatId}}"
+        bindtap="onCopyServiceWechat">
+        <text class="catalog-service-action">{{copyingServiceWechat ? '复制中' : '复制'}}</text>
+      </button>
+    </view>
     <button wx:if="{{showCustomerTools}}" class="utility-button" size="mini" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
       <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text>
     </button>
@@ -56,16 +63,6 @@
         data-site-id="{{item.id}}"
         bindtap="onSiteTap"
       >{{item.label}}</button>
-    </view>
-  </view>
-
-  <view wx:if="{{serviceWechatId}}" class="catalog-service">
-    <view class="catalog-service-row">
-      <text class="catalog-service-label">客服微信</text>
-      <text class="catalog-service-id" user-select="{{true}}">{{serviceWechatId}}</text>
-      <button class="catalog-service-copy" size="mini" hover-class="catalog-service-copy-hover"
-        disabled="{{copyingServiceWechat}}" aria-label="复制客服微信号 {{serviceWechatId}}"
-        bindtap="onCopyServiceWechat">{{copyingServiceWechat ? '复制中' : '复制'}}</button>
     </view>
   </view>
 

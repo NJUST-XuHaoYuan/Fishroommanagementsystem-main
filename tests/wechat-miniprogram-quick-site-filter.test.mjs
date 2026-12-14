@@ -120,6 +120,31 @@ function pending() {
   return { promise, resolve };
 }
 
+test("home WeChat copy can retry independently of the adjacent member link", () => {
+  const h = environment();
+  const page = h.createPage("catalog");
+  const attempts = [], notices = [];
+  h.wx.setClipboardData = (options) => attempts.push(options);
+  h.wx.showToast = (options) => notices.push(options);
+  page.onCopyServiceWechat();
+  page.onCopyServiceWechat();
+  assert.equal(attempts.length, 1);
+  assert.ok(page.data.serviceWechatId);
+  assert.equal(attempts[0].data, page.data.serviceWechatId);
+  attempts[0].fail();
+  attempts[0].complete();
+  assert.match(notices[0].title, /长按/);
+  page.onCopyServiceWechat();
+  attempts[1].success();
+  attempts[1].complete();
+  assert.equal(page.data.copyingServiceWechat, false);
+  assert.equal(notices[1].duration, 2200);
+  assert.deepEqual(h.state.navigations, []);
+  page.onAccountTap();
+  assert.deepEqual(h.state.navigations, ["/pages/account/index"]);
+  assert.equal(attempts.length, 2);
+});
+
 test("city preference accepts explicit all, persists across sessions and never changes the API scope or caches", () => {
   const h = environment(fixture(), "jiangyin");
   h.app.globalData.siteId = "api-scope-must-survive";

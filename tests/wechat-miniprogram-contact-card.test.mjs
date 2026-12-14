@@ -71,12 +71,16 @@ test("customer tools are disabled in real page data and hide every consultation 
         `${route} entry must be controlled by the customer-tools flag`);
     }
   }
-  const utilities = templates.catalog.match(/<view\b[^>]*class="catalog-utilities"[^>]*>[\s\S]*?<\/view>/)?.[0];
+  const utilities = templates.catalog.match(/<view\b[^>]*class="catalog-utilities"[^>]*>[\s\S]*?<\/view>\s*(?=<view class="catalog-search">)/)?.[0];
   assert.match(utilities, /open-type="contact"/);
   assert.doesNotMatch(utilities.match(/^<view\b[^>]*>/)?.[0] ?? "", /wx:if/);
   const membershipButton = utilities.match(/<button\b[^>]*bindtap="onAccountTap"[^>]*>[\s\S]*?<\/button>/)?.[0];
   assert.match(membershipButton, /会员中心/);
   assert.doesNotMatch(membershipButton, /wx:if/);
+  assert.match(utilities, /wx:if="\{\{serviceWechatId\}\}" class="catalog-service"/);
+  assert.match(utilities, /user-select="\{\{true\}\}">\{\{serviceWechatId\}\}/);
+  assert.match(utilities, /bindtap="onCopyServiceWechat"/);
+  assert.equal((templates.catalog.match(/bindtap="onCopyServiceWechat"/g) || []).length, 1);
   assert.equal((templates.catalog.match(/open-type="contact"|bindtap="onAccountTap"/g) || []).length, 2);
   assert.equal((templates.account.match(/open-type="contact"/g) || []).length, 1);
   assert.match(templates.account, /<view\b[^>]*class="account-row service-account"[^>]*>[\s\S]*?bindtap="onCopyServiceAccount"/);
