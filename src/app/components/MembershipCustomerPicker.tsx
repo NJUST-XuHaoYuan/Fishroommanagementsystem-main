@@ -3,6 +3,8 @@ import { Check, ChevronRight, Search, X } from "lucide-react";
 import type { Customer } from "../store";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { cn } from "./ui/utils";
+import { matchReason, type MembershipRecommendation } from "./MembershipApplicationDetail";
 
 export function membershipContactDetails(customer: Customer) {
   return [
@@ -31,6 +33,7 @@ export function MembershipCustomerPicker({
   disabled,
   nickname = "",
   excludedId = "",
+  recommendations,
 }: {
   customers: Customer[];
   selectedId: string;
@@ -41,6 +44,7 @@ export function MembershipCustomerPicker({
   disabled?: boolean;
   nickname?: string;
   excludedId?: string;
+  recommendations?: MembershipRecommendation[];
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null),
@@ -48,39 +52,48 @@ export function MembershipCustomerPicker({
   const selected = customers.find((customer) => customer.id === selectedId);
   const term = searchValue(query),
     name = searchValue(nickname);
+  const recommended = useMemo(() => new Map(recommendations?.map((match, index) =>
+    [match.customerId, { ...match, rank: index }] as const)), [recommendations]);
+  const showRecommendations = !term && recommended.size > 0;
   const matches = useMemo(
     () =>
       customers
         .flatMap((customer) => {
           if (customer.id === excludedId) return [];
+          if (!term) {
+            const rank = recommended.get(customer.id)?.rank;
+            if (recommended.size) return rank === undefined ? [] : [{ customer, rank }];
+            return name && searchValue(customer.name) === name ? [{ customer, rank: 0 }] : [];
+          }
           const fields = [
-              customer.name,
-              customer.phone,
-              customer.wechat,
-              customer.douyin,
-            ].map(searchValue),
-            value = term || name;
-          if (!value) return [];
-          if (fields.includes(value)) return [{ customer, rank: 0 }];
-          if (term && fields.some((field) => field.startsWith(term)))
+            customer.name,
+            customer.phone,
+            customer.wechat,
+            customer.douyin,
+          ].map(searchValue);
+          if (fields.includes(term)) return [{ customer, rank: 0 }];
+          if (fields.some((field) => field.startsWith(term)))
             return [{ customer, rank: 1 }];
-          return term && fields.some((field) => field.includes(term))
+          return fields.some((field) => field.includes(term))
             ? [{ customer, rank: 2 }]
             : [];
         })
         .sort((a, b) => a.rank - b.rank),
-    [customers, excludedId, term, name],
+    [customers, excludedId, term, name, recommended],
   );
+  const selectedMatch = recommended.get(selectedId);
+  const firstSelectable = matches.slice(0, 20).findIndex(({ customer }) => !recommended.get(customer.id)?.bound);
   if (selected)
     return (
       <section className="min-w-0 space-y-2" aria-label="已选客户档案">
         <h3 className="text-sm font-medium">已选客户档案</h3>
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-primary/30 bg-primary/5 p-3">
-          <Check aria-hidden="true" className="size-4 shrink-0 text-primary" />
-          <div className="min-w-0 flex-1 basis-20">
-            <div className="text-sm font-semibold [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-ring/40 bg-accent p-3">
+          <div className="min-w-0 flex-1 basis-full sm:basis-20">
+            <div className="flex items-center gap-1.5 text-sm font-semibold [overflow-wrap:anywhere]">
+              <Check aria-hidden="true" className="size-4 shrink-0 text-ring" />
               {selected.name}
             </div>
+            {selectedMatch && <div className="text-xs font-medium text-[var(--fishroom-reef)] dark:text-teal-300">{matchReason(selectedMatch)}</div>}
             <div className="text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
               {membershipContactDetails(selected) ||
                 `档案 ${selected.id.slice(-8)}`}
@@ -102,7 +115,7 @@ export function MembershipCustomerPicker({
             disabled={disabled}
             onClick={() => {
               onSelect("");
-              requestAnimationFrame(() => input.current?.focus());
+              requestAnimationFrame(() => (showRecommendations && first.current ? first.current : input.current)?.focus());
             }}
           >
             更换客户
@@ -110,10 +123,87 @@ export function MembershipCustomerPicker({
         </div>
       </section>
     );
+  const results = (
+    <>
+      {showRecommendations && matches.length < recommended.size && (
+        <p role="status" className="text-xs text-muted-foreground">部分匹配档案不在当前客户列表中，请刷新核对。</p>
+      )}
+      {matches.length ? (
+        <>
+          <p role="status" className="text-xs text-muted-foreground">
+            {showRecommendations
+              ? <span className="text-sm font-semibold text-[var(--fishroom-reef)] dark:text-teal-300">推荐匹配 · {matches.length} 份档案</span>
+              : term ? `找到 ${matches.length} 个档案` : `仅昵称相同的档案有 ${matches.length} 份，请核对联系方式`}
+            {matches.length > 20 && "，显示前 20 个"}
+          </p>
+          <ul
+            aria-label="匹配的客户档案"
+            className={cn("max-h-[min(15rem,31dvh)] divide-y overflow-y-auto overscroll-contain rounded-md border",
+              showRecommendations && "divide-ring/20 border-ring/40 bg-accent")}
+          >
+            {matches.slice(0, 20).map(({ customer }, index) => {
+              const recommendation = recommended.get(customer.id);
+              return (
+                <li key={customer.id} className="flex items-center">
+                  <button
+                    ref={index === firstSelectable ? first : undefined}
+                    type="button"
+                    className="flex min-h-12 min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left hover:bg-primary/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-65"
+                    disabled={disabled || recommendation?.bound}
+                    onClick={() => onSelect(customer.id)}
+                  >
+                    <span className="min-w-0">
+                      <span className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium [overflow-wrap:anywhere]">
+                        {customer.name}
+                        {recommendation && <span className="text-xs font-medium text-[var(--fishroom-reef)] dark:text-teal-300">{matchReason(recommendation)}</span>}
+                      </span>
+                      <span className="block text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                        {membershipContactDetails(customer) ||
+                          `档案 ${customer.id.slice(-8)}`}
+                      </span>
+                    </span>
+                    {recommendation?.bound ? <span className="shrink-0 text-xs">已关联</span> : recommendation ? (
+                      <span className="inline-flex min-h-10 shrink-0 items-center rounded-md bg-[var(--fishroom-reef)] px-3 text-sm font-medium text-white">选择</span>
+                    ) : <ChevronRight
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />}
+                  </button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mr-2 min-h-11 shrink-0"
+                    aria-label={`档案 ${customer.id.slice(-8)} 详情`}
+                    disabled={disabled}
+                    onClick={(event) =>
+                      onDetail(customer.id, event.currentTarget)
+                    }
+                  >
+                    详情
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        term && (
+          <p
+            role="status"
+            className="rounded-md border bg-muted/40 px-3 py-3 text-sm text-muted-foreground"
+          >
+            没有找到匹配的档案，试试手机号或微信号。
+          </p>
+        )
+      )}
+    </>
+  );
   return (
     <section className="min-w-0 space-y-2" aria-label="查找客户档案">
+      {showRecommendations && results}
       <label htmlFor={id} className="block text-sm font-medium">
-        查找客户档案
+        {recommended.size ? "手动查找其他档案" : "查找客户档案"}
       </label>
       <div className="relative">
         <Search
@@ -158,68 +248,7 @@ export function MembershipCustomerPicker({
           </Button>
         )}
       </div>
-      {matches.length ? (
-        <>
-          <p role="status" className="text-xs text-muted-foreground">
-            {term
-              ? `找到 ${matches.length} 个档案`
-              : `昵称匹配到 ${matches.length} 个档案`}
-            {matches.length > 20 && "，显示前 20 个"}
-          </p>
-          <ul
-            aria-label="匹配的客户档案"
-            className="max-h-[min(13rem,27dvh)] divide-y overflow-y-auto overscroll-contain rounded-md border"
-          >
-            {matches.slice(0, 20).map(({ customer }, index) => (
-              <li key={customer.id} className="flex items-center">
-                <button
-                  ref={index === 0 ? first : undefined}
-                  type="button"
-                  className="flex min-h-12 min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
-                  disabled={disabled}
-                  onClick={() => onSelect(customer.id)}
-                >
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium [overflow-wrap:anywhere]">
-                      {customer.name}
-                    </span>
-                    <span className="block text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-                      {membershipContactDetails(customer) ||
-                        `档案 ${customer.id.slice(-8)}`}
-                    </span>
-                  </span>
-                  <ChevronRight
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-muted-foreground"
-                  />
-                </button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mr-2 min-h-11 shrink-0"
-                  aria-label={`档案 ${customer.id.slice(-8)} 详情`}
-                  disabled={disabled}
-                  onClick={(event) =>
-                    onDetail(customer.id, event.currentTarget)
-                  }
-                >
-                  详情
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        term && (
-          <p
-            role="status"
-            className="rounded-md border bg-muted/40 px-3 py-3 text-sm text-muted-foreground"
-          >
-            没有找到匹配的档案，试试手机号或微信号。
-          </p>
-        )
-      )}
+      {!showRecommendations && results}
     </section>
   );
 }

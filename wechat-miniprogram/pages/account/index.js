@@ -9,6 +9,20 @@ const profileFields = [
   { key: "address", label: "地址", limit: 300, hint: "填写详细地址（选填）" }
 ];
 const emptyProfile = { profile: null, profileDraft: null, profileError: "", profileNotice: "", savingProfile: false };
+const applicationLabels = { name: "昵称", wechat: "微信号", phone: "手机号", address: "收货地址" };
+
+function emptyApplication() {
+  return {
+    applicationDraft: { name: "", wechat: "", phone: "", address: "" },
+    applicationAccepted: false, applicationError: "", applicationInvalid: ""
+  };
+}
+
+function validMobile(value) {
+  if (!/^\+?[0-9 ()-]+$/.test(value)) return false;
+  const phone = value.replace(/[ ()-]/g, "");
+  return /^(?:\+86|0086)?1[3-9]\d{9}$/.test(phone) || /^\+(?!86)[1-9]\d{6,14}$/.test(phone);
+}
 
 function pointsEntryTitle({ kind, orderNo }) {
   if (kind === "gift") return "赠送积分";
@@ -32,7 +46,7 @@ Page({
     profileFields, ...emptyProfile,
     showCustomerTools, serviceWechatId, customer: null, membership: null,
     checking: true, busy: false, applying: false, accepted: false, error: "",
-    membershipError: "", applicationName: "", applicationAccepted: false, applicationError: "", copyingReference: false
+    membershipError: "", ...emptyApplication(), copyingReference: false
   },
   onShow() { this.refreshAccount(); },
   onBackTap() {
@@ -64,7 +78,8 @@ Page({
       const membership = displayMembership(await auth.currentMembership());
       const previous = this.data.profile;
       const draft = this.data.profileDraft;
-      this.setData({ membership, membershipError: "", ...emptyProfile });
+      const resetApplication = membership && membership.status !== "rejected";
+      this.setData({ membership, membershipError: "", ...emptyProfile, ...(resetApplication ? emptyApplication() : {}) });
       if (membership?.status === "active") {
         try {
           const profile = await auth.currentProfile();
@@ -87,7 +102,7 @@ Page({
   clearAccount(error = "") {
     this.setData({
       ...emptyProfile, customer: null, membership: null, accepted: false, error, membershipError: "",
-      applicationName: "", applicationAccepted: false, applicationError: ""
+      ...emptyApplication()
     });
   },
   onEditProfile() {
@@ -175,29 +190,38 @@ Page({
     catch (error) { this.setData({ error: error.message }); }
     finally { this.setData({ busy: false }); }
   },
-  onApplicationNameChange(event) {
+  onApplicationInput(event) {
+    const key = event.currentTarget.dataset.key;
     const { value } = event.detail;
-    if (typeof value === "string") this.setData({ applicationName: value, applicationError: "" });
+    const { customer, membership, applying, busy, checking } = this.data;
+    if (!customer || applying || busy || checking || (membership && membership.status !== "rejected")) return;
+    if (typeof value !== "string" || !profileFields.some(field => field.key === key)) return;
+    this.setData({ ["applicationDraft." + key]: value, applicationError: "", applicationInvalid: "" });
   },
   onApplicationConsentChange(event) { this.setData({ applicationAccepted: event.detail.value.includes("membership-privacy") }); },
   async onApplySubmit(event) {
-    const { customer, membership, membershipError, checking, busy, applying, applicationAccepted } = this.data;
+    const { customer, membership, membershipError, checking, busy, applying, applicationAccepted, applicationDraft } = this.data;
     if (!customer || membershipError || checking || busy || applying || (membership && membership.status !== "rejected")) return;
-    const { nickname } = event.detail.value;
-    const name = typeof nickname === "string" ? nickname.trim() : "";
-    if (!name || !applicationAccepted) {
-      this.setData({ applicationError: "请填写昵称并同意会员登记隐私说明" });
-      return;
+    const invalid = (key, message) => this.setData({ applicationInvalid: key, applicationError: message });
+    if (!applicationAccepted) return invalid("", "请先阅读并同意会员登记隐私说明");
+    const fields = {};
+    for (const { key, limit } of profileFields) {
+      const input = event.detail.value[key];
+      const raw = typeof input === "string" ? input : applicationDraft[key];
+      const value = (key === "address" ? raw.replace(/[\r\n]+/g, " ") : raw).trim();
+      if (!value) return invalid(key, "请填写" + applicationLabels[key]);
+      if (Array.from(value).length > limit) return invalid(key, applicationLabels[key] + "不能超过 " + limit + " 个字符");
+      if (/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) return invalid(key, applicationLabels[key] + "含有不支持的字符");
+      if (key === "wechat" && !/^[A-Za-z0-9_-]+$/.test(value)) return invalid(key, "微信号只能包含字母、数字、下划线和短横线");
+      if (key === "wechat" && !/[A-Za-z0-9]/.test(value)) return invalid(key, "微信号需包含字母或数字");
+      if (key === "phone" && !validMobile(value)) return invalid(key, "请填写有效的手机号，境外号码请加国际区号（如 +65）");
+      fields[key] = value;
     }
-    if (Array.from(name).length > 60) {
-      this.setData({ applicationError: "昵称不能超过 60 个字符" });
-      return;
-    }
-    this.setData({ applying: true, applicationError: "" });
+    this.setData({ applying: true, applicationDraft: fields, applicationError: "", applicationInvalid: "" });
     try {
-      const result = await auth.applyForMembership(name, applicationAccepted);
+      const result = await auth.applyForMembership(fields, applicationAccepted);
+      this.setData({ membership: displayMembership(result), ...emptyApplication() });
       if (result?.status === "active") return await this.refreshMembership();
-      this.setData({ membership: displayMembership(result), applicationName: "", applicationAccepted: false });
     } catch (error) {
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
       else {

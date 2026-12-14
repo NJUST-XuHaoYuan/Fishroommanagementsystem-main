@@ -1,7 +1,7 @@
 const { buildUrl, getApiBaseUrl } = require("./api");
 
 const PRIVACY_VERSION = "2026-09-09";
-const MEMBERSHIP_PRIVACY_VERSION = "2026-12-11";
+const MEMBERSHIP_PRIVACY_VERSION = "2026-12-15";
 let memorySession = null;
 let memorySessionKey = "";
 let loginPending = null;
@@ -101,9 +101,15 @@ async function updateProfile(revision, changes) {
   return readProfile(await request("profile", "POST", { revision, changes }, true));
 }
 
-async function applyForMembership(name, privacyAccepted) {
+async function applyForMembership({ name, wechat, phone, address }, privacyAccepted) {
   if (!privacyAccepted) throw new Error("请先阅读并同意会员登记隐私说明");
-  const result = await request("membership", "POST", { name, privacyVersion: MEMBERSHIP_PRIVACY_VERSION }, true);
+  const result = await request("membership", "POST", {
+    name, wechat, phone, address, privacyVersion: MEMBERSHIP_PRIVACY_VERSION
+  }, true);
+  if (!["pending", "active"].includes(result.membership?.status) ||
+      (result.membership.status === "pending" && !result.membership.reference)) {
+    throw new Error("未能确认申请结果，请重新进入会员中心查看");
+  }
   return result.membership;
 }
 

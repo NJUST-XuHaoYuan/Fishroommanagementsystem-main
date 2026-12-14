@@ -9279,7 +9279,14 @@ async function handleMiniMembershipManagement(req, res, url) {
     const customers = Array.isArray(state.customers) ? state.customers : [];
     let result;
     if (listing) {
-      result = { applications: await miniMemberships.listApplications(url.searchParams.get("reference"), client) };
+      const params = url.searchParams;
+      if (params.getAll("reference").length > 1 || params.getAll("detail").length > 1 ||
+          (params.has("detail") && params.get("detail") !== "1")) {
+        throw new MembershipError(400, "请选择一份会员申请");
+      }
+      result = { applications: await miniMemberships.listApplications(params.get("reference"), client, {
+        customers, detail: params.get("detail") === "1",
+      }) };
     } else if (activeMembers) {
       result = { members: await miniMemberships.relinks.listActive(client, { customers, query: url.searchParams.get("query") ?? "" }) };
     } else if (relinkRequests) {
@@ -9297,8 +9304,8 @@ async function handleMiniMembershipManagement(req, res, url) {
     } else if (review) {
       if (body.action !== "link") requireMembershipAdmin();
       const customer = await miniMemberships.review(client, {
-        id: review[1], action: body.action, customerId: body.customerId, customers,
-        createCustomer: (name) => normalizeCustomerInput({ name, source: "微信" }), reviewer: actor,
+        id: review[1], reference: body.reference, action: body.action, customerId: body.customerId, customers,
+        createCustomer: (fields) => normalizeCustomerInput({ ...fields, source: "微信" }), reviewer: actor,
       });
       if (body.action === "create") {
         await bindCreatedCustomers(client, stateId, state, [customer], req.auth.account);

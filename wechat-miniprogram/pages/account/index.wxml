@@ -113,16 +113,46 @@
       <button class="membership-link {{busy ? 'is-disabled' : ''}}" bindtap="refreshAccount" disabled="{{busy}}">刷新审核状态</button>
     </block>
     <form wx:else bindsubmit="onApplySubmit">
-      <view class="membership-heading" role="heading">{{membership ? '重新申请会员' : '客户注册'}}</view>
-      <view wx:if="{{membership}}" class="membership-copy" role="status">上次申请未通过。请核对昵称或联系客服。</view>
-      <label for="application-name" class="membership-field-title">昵称</label>
-      <input id="application-name" name="nickname" class="membership-input" type="nickname" value="{{applicationName}}" placeholder="选择微信昵称或手动填写"
-        placeholder-class="membership-placeholder" maxlength="120" aria-label="昵称" bindinput="onApplicationNameChange"
-        bindblur="onApplicationNameChange" bindchange="onApplicationNameChange" disabled="{{applying || busy}}" />
-      <checkbox-group bindchange="onApplicationConsentChange">
-        <label class="consent-label membership-consent"><checkbox value="membership-privacy" checked="{{applicationAccepted}}" color="#254f90" disabled="{{applying || busy}}" />同意会员登记隐私说明</label>
-      </checkbox-group>
-      <button class="membership-link {{applying || busy ? 'is-disabled' : ''}}" bindtap="onPrivacyTap" disabled="{{applying || busy}}">查看会员登记隐私说明</button>
+      <view class="application-heading">
+        <view class="membership-heading" role="heading">{{membership ? '重新申请会员' : '客户注册'}}</view>
+        <text>以下四项均为必填</text>
+      </view>
+      <view wx:if="{{membership}}" class="account-error" role="status">上次申请未通过，请核对资料或联系客服。</view>
+      <view class="profile-note">客服核实后会为您关联原档案或新建档案。申请资料不会自动覆盖原档案。</view>
+      <view class="profile-row profile-edit">
+        <label for="application-name" class="profile-label">昵称</label>
+        <input id="application-name" name="name" data-key="name" type="nickname" value="{{applicationDraft.name}}"
+          class="profile-input {{applicationInvalid === 'name' ? 'application-invalid' : ''}}" maxlength="120"
+          placeholder="选择微信昵称或手动填写" placeholder-class="membership-placeholder" aria-label="昵称"
+          bindinput="onApplicationInput" bindblur="onApplicationInput" bindchange="onApplicationInput" disabled="{{applying || busy}}" />
+      </view>
+      <view class="profile-row profile-edit">
+        <label for="application-wechat" class="profile-label">微信号</label>
+        <input id="application-wechat" name="wechat" data-key="wechat" value="{{applicationDraft.wechat}}"
+          class="profile-input {{applicationInvalid === 'wechat' ? 'application-invalid' : ''}}" maxlength="64"
+          placeholder="微信「我」页面的微信号" placeholder-class="membership-placeholder" aria-label="微信号"
+          bindinput="onApplicationInput" disabled="{{applying || busy}}" />
+      </view>
+      <view class="profile-row profile-edit">
+        <label for="application-phone" class="profile-label">手机号</label>
+        <input id="application-phone" name="phone" data-key="phone" value="{{applicationDraft.phone}}"
+          class="profile-input {{applicationInvalid === 'phone' ? 'application-invalid' : ''}}" maxlength="32"
+          placeholder="填写常用手机号" placeholder-class="membership-placeholder" aria-label="手机号"
+          bindinput="onApplicationInput" disabled="{{applying || busy}}" />
+      </view>
+      <view class="profile-row profile-edit">
+        <label for="application-address" class="profile-label">收货地址</label>
+        <textarea id="application-address" name="address" data-key="address" value="{{applicationDraft.address}}"
+          class="profile-input profile-address {{applicationInvalid === 'address' ? 'application-invalid' : ''}}" maxlength="-1" auto-height="{{true}}"
+          placeholder="省市区、街道及门牌号" placeholder-class="membership-placeholder" aria-label="收货地址"
+          bindinput="onApplicationInput" disabled="{{applying || busy}}" />
+      </view>
+      <view class="application-consent">
+        <checkbox-group bindchange="onApplicationConsentChange">
+          <label class="consent-label"><checkbox value="membership-privacy" checked="{{applicationAccepted}}" color="#254f90" aria-label="同意会员登记隐私说明" disabled="{{applying || busy}}" />我已阅读并同意</label>
+        </checkbox-group>
+        <button class="membership-link" size="mini" bindtap="onPrivacyTap" disabled="{{applying || busy}}">《会员登记隐私说明》</button>
+      </view>
       <view wx:if="{{applicationError}}" class="account-error" role="alert">{{applicationError}}</view>
       <button class="account-primary {{busy || applying || !applicationAccepted ? 'is-disabled' : ''}}" form-type="submit" disabled="{{busy || applying || !applicationAccepted}}" loading="{{applying}}">提交会员申请</button>
     </form>

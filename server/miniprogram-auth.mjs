@@ -176,7 +176,7 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
         const current = await session(req);
         await membership.ensureSchema(ensureSchema);
         const record = req.method === "POST"
-          ? await membership.apply(current.id, await readMembershipBody(req, readBody))
+          ? await membership.apply(current.id, await readMembershipBody(req, readBody, 8192))
           : await membership.customerMembership(current.id);
         return reply(200, { ok: true, membership: record });
       }

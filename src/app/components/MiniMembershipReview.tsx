@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, UserRoundCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useStore, type Customer } from "../store";
@@ -10,17 +10,10 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "./ui/input";
 import { MembershipCustomerDetailDialog } from "./NewCustomerLinkedDetailDialog";
 import { MembershipCustomerPicker } from "./MembershipCustomerPicker";
+import { MembershipApplicationDetail, readApplicationDetail, type ApplicationDetail, type MembershipApplication } from "./MembershipApplicationDetail";
 import { MembershipLinkedAccounts, MembershipRelinkReviews } from "./MembershipRelinkManagement";
 import { usePermission } from "../utils/permissions";
 import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
-
-type MembershipApplication = {
-  id: string;
-  reference: string;
-  name: string;
-  existingCustomer: boolean | null;
-  createdAt: string;
-};
 
 type ReviewAction = "link" | "create" | "reject";
 
@@ -41,16 +34,24 @@ async function membershipResult(response: Response, fallback: string) {
   return body;
 }
 
+function observeSession(notify: () => void) {
+  window.addEventListener("storage", notify);
+  return () => window.removeEventListener("storage", notify);
+}
+
 export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
   const { state, activeSiteId } = useStore();
   const orders = usePermission("orders");
+  // Switching accounts in another tab must also unmount the applicant's private details.
+  const sessionKey = useSyncExternalStore(observeSession, () => captureNewCustomerSession()?.key, () => undefined);
   if (!canManageMiniMemberships(state.user?.role, orders.canCreate)) return null;
-  const contextKey = JSON.stringify([state.user?.username, state.user?.role, state.user?.visibleSiteIds, activeSiteId, orders.canCreate, captureNewCustomerSession()?.key]);
+  const contextKey = JSON.stringify([state.user?.username, state.user?.role, state.user?.visibleSiteIds, activeSiteId, orders.canCreate, sessionKey]);
   return <MembershipReviewContent key={contextKey} customers={customers} />;
 }
 
 function MembershipReviewContent({ customers }: { customers: Customer[] }) {
   const { state, setState } = useStore();
+  const [session] = useState(captureNewCustomerSession);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"pending" | "linked" | "reviews">("pending");
   const [secondaryBusy, setSecondaryBusy] = useState(false);
@@ -58,7 +59,8 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
   const [referenceInput, setReferenceInput] = useState("");
   const [reference, setReference] = useState("");
   const [referenceError, setReferenceError] = useState("");
-  const [selectedId, setSelectedId] = useState("");
+  const [selected, setSelected] = useState<MembershipApplication | null>(null);
+  const [application, setApplication] = useState<ApplicationDetail | null>(null);
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerId, setCustomerId] = useState("");
   const [detailCustomerId, setDetailCustomerId] = useState("");
@@ -74,7 +76,6 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
   const referenceErrorId = useId();
   const user = state.user;
 
-  const application = applications.find((item) => item.id === selectedId);
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
   const openCustomerDetail = (id: string, button: HTMLButtonElement) => {
     button.focus({ preventScroll: true });
@@ -83,29 +84,35 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
   useEffect(() => () => pendingReview.current?.abort(), []);
 
   useEffect(() => {
-    if (!selectedId) return;
-    if (window.matchMedia("(pointer: fine) and (min-width: 640px)").matches) customerPicker.current?.querySelector("input")?.focus();
+    if (!selected) return;
+    if (application && !application.matches.length && window.matchMedia("(pointer: fine) and (min-width: 640px)").matches) customerPicker.current?.querySelector("input")?.focus({ preventScroll: true });
     else backButton.current?.focus();
-  }, [selectedId]);
+  }, [selected, application]);
 
   useEffect(() => { if (customerId) linkButton.current?.focus(); }, [customerId]);
 
   useEffect(() => {
     if (!open || tab !== "pending") return;
     const controller = new AbortController();
-    const session = captureNewCustomerSession();
 
     async function load() {
       try {
         if (!isNewCustomerSessionCurrent(session, user)) throw new Error("登录状态已变化，请重新登录。");
-        const path = reference ? `${membershipPath}?${new URLSearchParams({ reference })}` : membershipPath;
+        const search = new URLSearchParams();
+        if (selected) {
+          search.set("reference", selected.reference);
+          search.set("detail", "1");
+        } else if (reference) search.set("reference", reference);
+        const path = search.toString() ? `${membershipPath}?${search}` : membershipPath;
         const response = await fetch(path, {
           headers: authJsonHeaders(), signal: controller.signal, cache: "no-store",
         });
         const body = await membershipResult(response, "会员申请加载失败，请重试。");
-        if (controller.signal.aborted || !isNewCustomerSessionCurrent(session, user)) return;
+        if (controller.signal.aborted) return;
+        if (!isNewCustomerSessionCurrent(session, user)) throw new Error("登录状态已变化，请重新登录。");
         if (!Array.isArray(body.applications)) throw new Error("会员申请数据加载失败，请重试。");
-        setApplications(body.applications);
+        if (selected) setApplication(readApplicationDetail(body.applications, selected));
+        else setApplications(body.applications);
       } catch (cause) {
         if (!controller.signal.aborted) {
           setError(cause instanceof TypeError ? "网络连接失败，请检查网络后重试。" :
@@ -117,10 +124,11 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
     }
 
     setLoading(true);
+    setApplication(null);
     setError("");
     void load();
     return () => controller.abort();
-  }, [open, tab, loadAttempt, reference, user]);
+  }, [open, tab, loadAttempt, reference, user, selected, session]);
 
   const refreshApplications = () => {
     setLoading(true);
@@ -140,7 +148,9 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
   };
 
   const selectApplication = (item?: MembershipApplication) => {
-    setSelectedId(item?.id ?? "");
+    setSelected(item ?? null);
+    setApplication(null);
+    setLoading(true);
     setCustomerQuery("");
     setCustomerId("");
     setDetailCustomerId("");
@@ -154,38 +164,42 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
 
   const changeOpen = (nextOpen: boolean) => {
     if (pendingReview.current || secondaryBusy) return;
-    if (!nextOpen) setDetailCustomerId("");
+    selectApplication();
+    setApplications([]);
     if (nextOpen) {
       setTab("pending");
-      setApplications([]);
       setReferenceInput("");
       setReference("");
       setReferenceError("");
-      setLoading(true);
-      selectApplication();
     }
     setOpen(nextOpen);
   };
 
   const review = async (action: ReviewAction) => {
-    if (!application || (action !== "link" && user?.role !== "admin") || pendingReview.current) return;
-    const session = captureNewCustomerSession();
+    if (!application || loading || (action !== "link" && user?.role !== "admin") || pendingReview.current) return;
     if (!isNewCustomerSessionCurrent(session, user)) {
+      setApplication(null);
       setError("登录状态已变化，请重新登录。");
       return;
     }
 
     if (action === "link") {
-      if (!selectedCustomer || !confirmWrite("确认关联此客户？",
+      if (!selectedCustomer || application.matches.some(match => match.customerId === customerId && match.bound)
+        || !confirmWrite("确认关联此客户？",
         `请通过客户「${selectedCustomer.name}」原有的联系方式，核实本人提交的申请编号为 ${application.reference}。`,
       )) return;
     }
     if (action === "create") {
       if (selectedCustomer || application.existingCustomer === true || !confirmWrite("确认新建并开通会员？",
-        `已核实申请人身份，确认暂无对应档案。将使用昵称「${application.name}」新建客户档案，你将成为该客户的专属客服。`,
+        `${application.matches.length ? "有联系方式相同的档案，请先排除重复建档。\n" : ""}请核实申请人身份。将使用「${application.name}」的申请资料新建客户档案，你将成为该客户的专属客服。`,
       )) return;
     }
     if (action === "reject" && !confirmWrite("确认拒绝此申请？", `申请编号 ${application.reference}`)) return;
+    if (!isNewCustomerSessionCurrent(session, user)) {
+      setApplication(null);
+      setError("登录状态已变化，请重新登录。");
+      return;
+    }
 
     const controller = new AbortController();
     pendingReview.current = controller;
@@ -197,8 +211,14 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
         headers: authJsonHeaders(),
         cache: "no-store",
         signal: controller.signal,
-        body: JSON.stringify(action === "link" ? { action, customerId } : { action }),
+        body: JSON.stringify({ action, reference: application.reference, ...(action === "link" ? { customerId } : {}) }),
       });
+      if (!controller.signal.aborted && [401, 403, 404, 409].includes(response.status)) {
+        setApplication(null);
+        setCustomerId("");
+        setCustomerQuery("");
+        setDetailCustomerId("");
+      }
       const body = await membershipResult(response, "会员申请审核失败，请刷新申请后重试。");
       if (controller.signal.aborted || !isNewCustomerSessionCurrent(session, user)) return;
 
@@ -240,48 +260,42 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>小程序会员关联</DialogTitle>
-          <DialogDescription>首次关联已有档案立即生效；改换关联须管理员审核。</DialogDescription>
+          <DialogDescription>首次关联立即生效，改换关联须管理员审核。</DialogDescription>
         </DialogHeader>
 
         <nav aria-label="会员关联操作" className="flex min-w-0 gap-1 border-b pb-3">{([
           ["pending", "待关联"], ["linked", "已关联"], ...(user?.role === "admin" ? [["reviews", "改换审核"]] : []),
-        ] as const).map(([value, label]) => <Button key={value} type="button" variant={tab === value ? "secondary" : "ghost"} className="min-h-11 min-w-0 flex-1 px-2" aria-pressed={tab === value} disabled={busy || secondaryBusy} onClick={() => { selectApplication(); setTab(value as typeof tab); }}>{label}</Button>)}</nav>
-        {tab === "linked" ? <MembershipLinkedAccounts customers={customers} onDetail={openCustomerDetail} onBusy={setSecondaryBusy} /> : tab === "reviews" && user?.role === "admin" ? <MembershipRelinkReviews customers={customers} onDetail={openCustomerDetail} onBusy={setSecondaryBusy} /> : application ? (
-          <section className="min-w-0 space-y-4" aria-label="审核会员申请" aria-busy={busy}>
-            <Button ref={backButton} type="button" variant="outline" className="min-h-11" disabled={busy} onClick={backToList}>
+        ] as const).map(([value, label]) => <Button key={value} type="button" variant={tab === value ? "secondary" : "ghost"} className="min-h-11 min-w-0 flex-1 px-2" aria-pressed={tab === value} disabled={busy || secondaryBusy} onClick={() => {
+          if (value === tab && !selected) return;
+          selectApplication();
+          setTab(value as typeof tab);
+        }}>{label}</Button>)}</nav>
+        {tab === "linked" ? <MembershipLinkedAccounts customers={customers} onDetail={openCustomerDetail} onBusy={setSecondaryBusy} /> : tab === "reviews" && user?.role === "admin" ? <MembershipRelinkReviews customers={customers} onDetail={openCustomerDetail} onBusy={setSecondaryBusy} /> : selected ? (
+          <section className="min-w-0 space-y-3" aria-label="审核会员申请" aria-busy={busy || loading}>
+            <Button ref={backButton} type="button" variant="ghost" className="min-h-11 px-1" disabled={busy} onClick={backToList}>
               <ArrowLeft className="size-4" aria-hidden="true" /> 返回申请列表
             </Button>
+            {loading ? <p role="status" className="text-sm text-muted-foreground">正在加载申请资料…</p> : !application ? <>
+              <p role="alert" className="text-sm text-destructive">{error || "无法加载申请资料。"}</p>
+              <Button type="button" variant="outline" className="min-h-11" onClick={refreshApplications}>重新加载</Button>
+            </> : <>
+              <MembershipApplicationDetail application={application} />
+              <div ref={customerPicker}><MembershipCustomerPicker customers={customers} selectedId={customerId} query={customerQuery} nickname={application.name} recommendations={application.matches}
+                onQuery={value => { setCustomerQuery(value); setError(""); }} onSelect={value => { setCustomerId(value); setError(""); }} onDetail={openCustomerDetail} disabled={busy} /></div>
+              {selectedCustomer && <p className="text-xs leading-5 text-muted-foreground">请通过原联系方式核实本人和申请编号。关联后会保留原档案资料。</p>}
 
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md border bg-muted/40 p-3 text-sm sm:grid-cols-3">
-              <div className="min-w-0">
-                <dt className="text-muted-foreground">申请昵称</dt>
-                <dd className="break-words font-medium">{application.name}</dd>
+              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+              {busy && <p role="status" className="text-sm text-muted-foreground">正在提交审核…</p>}
+              <div className="flex flex-wrap gap-2 border-t pt-4">
+                {selectedCustomer && <Button ref={linkButton} type="button" className="min-h-11" disabled={busy} onClick={() => void review("link")}>关联并开通</Button>}
+                {user?.role === "admin" && !selectedCustomer && application.existingCustomer !== true && (
+                  <Button type="button" className="min-h-11" variant={application.matches.length ? "ghost" : "outline"} disabled={busy} onClick={() => void review("create")}>
+                    新建客户并开通
+                  </Button>
+                )}
+                {user?.role === "admin" && <Button type="button" className="min-h-11 text-destructive" variant="ghost" disabled={busy} onClick={() => void review("reject")}>拒绝申请</Button>}
               </div>
-              <div>
-                <dt className="text-muted-foreground">审核状态</dt>
-                <dd className="font-medium">待核实</dd>
-              </div>
-              <div className="col-span-2 sm:col-span-1">
-                <dt className="text-muted-foreground">申请编号</dt>
-                <dd className="break-all font-mono font-medium">{application.reference}</dd>
-              </div>
-            </dl>
-
-            <div ref={customerPicker}><MembershipCustomerPicker customers={customers} selectedId={customerId} query={customerQuery} nickname={application.name}
-              onQuery={value => { setCustomerQuery(value); setError(""); }} onSelect={value => { setCustomerId(value); setError(""); }} onDetail={openCustomerDetail} disabled={busy} /></div>
-            {selectedCustomer && <p className="text-xs leading-5 text-muted-foreground">请通过档案里的联系方式核实本人和申请编号，再确认关联。</p>}
-
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            {busy && <p role="status" className="text-sm text-muted-foreground">正在提交审核…</p>}
-            <div className="flex flex-wrap gap-2 border-t pt-4">
-              {selectedCustomer && <Button ref={linkButton} type="button" className="min-h-11" disabled={busy} onClick={() => void review("link")}>关联并开通</Button>}
-              {user?.role === "admin" && !selectedCustomer && application.existingCustomer !== true && (
-                <Button type="button" className="min-h-11" variant="outline" disabled={busy} onClick={() => void review("create")}>
-                  新建客户并开通
-                </Button>
-              )}
-              {user?.role === "admin" && <Button type="button" className="min-h-11 text-destructive" variant="ghost" disabled={busy} onClick={() => void review("reject")}>拒绝申请</Button>}
-            </div>
+            </>}
           </section>
         ) : (
           <section className="space-y-3" aria-label="待审核会员申请" aria-busy={loading}>
@@ -314,7 +328,10 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
                 {applications.map((item) => (
                   <li key={item.id}>
                     <button type="button" className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" onClick={() => selectApplication(item)}>
-                      <span className="min-w-0 break-words font-medium">{item.name}</span>
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 font-medium [overflow-wrap:anywhere]">
+                        {item.name}
+                        {item.matchCount > 0 && <span className="rounded bg-accent px-1.5 py-0.5 text-xs font-medium text-[var(--fishroom-reef)] dark:text-teal-300">推荐匹配 {item.matchCount}</span>}
+                      </span>
                       <span className="min-w-0 break-all text-xs text-muted-foreground">{item.reference} · {applicationDate(item.createdAt)}</span>
                     </button>
                   </li>

@@ -2,8 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
 import { createMiniPointRequests, MINI_POINT_REQUESTS_SCHEMA } from "./mini-point-requests.mjs";
 import { createMiniMembershipRelinks, MINI_MEMBERSHIP_RELINKS_SCHEMA } from "./mini-membership-relinks.mjs";
+import { createApplicationMatcher, mobileKey } from "./mini-application-matches.mjs";
 
-export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-11";
+export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-15";
+const NICKNAME_PRIVACY_VERSION = "2026-12-11";
 const LEGACY_MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
 export const MAX_ORDER_POINTS = 1_000_000;
 
@@ -29,7 +31,11 @@ const schema = `
     reviewed_by TEXT,
     CHECK ((status = 'active') = (customer_id IS NOT NULL))
   );
-  ALTER TABLE mini_memberships ALTER COLUMN existing_customer DROP NOT NULL;
+  ALTER TABLE mini_memberships
+    ALTER COLUMN existing_customer DROP NOT NULL,
+    ADD COLUMN IF NOT EXISTS application_wechat TEXT,
+    ADD COLUMN IF NOT EXISTS application_phone TEXT,
+    ADD COLUMN IF NOT EXISTS application_address TEXT;
   CREATE UNIQUE INDEX IF NOT EXISTS mini_memberships_customer_unique
     ON mini_memberships (state_id, customer_id) WHERE status = 'active';
   CREATE INDEX IF NOT EXISTS mini_memberships_pending_idx
@@ -63,18 +69,40 @@ export async function readMembershipBody(req, readBody, maxBytes = 2048) {
   throw new MembershipError(400, "请求格式不正确");
 }
 
-function applicationInput(body) {
-  const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (!name || [...name].length > 60 || /[\p{Cc}\p{Cf}]/u.test(name)) {
-    throw new MembershipError(400, "请填写 60 字以内的昵称");
+function applicationField(input, limit, label) {
+  const value = typeof input === "string" ? input.trim() : "";
+  if (!value || [...value].length > limit || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) {
+    throw new MembershipError(400, "请填写 " + limit + " 字以内的" + label);
   }
-  if (body.privacyVersion === LEGACY_MEMBERSHIP_PRIVACY_VERSION && typeof body.existingCustomer === "boolean") {
-    return { name, existingCustomer: body.existingCustomer };
+  return value;
+}
+
+export function applicationInput(body) {
+  const name = applicationField(body.name, 60, "昵称");
+  // Older published clients obtained consent for a nickname only.
+  const legacy = body.privacyVersion === LEGACY_MEMBERSHIP_PRIVACY_VERSION && typeof body.existingCustomer === "boolean";
+  if (legacy || body.privacyVersion === NICKNAME_PRIVACY_VERSION) {
+    if (Object.keys(body).some(key => !["name", "privacyVersion", "existingCustomer"].includes(key))) {
+      throw new MembershipError(400, "请阅读并同意最新会员隐私说明");
+    }
+    return { name, existingCustomer: legacy ? body.existingCustomer : null };
   }
   if (body.privacyVersion !== MINI_MEMBERSHIP_PRIVACY_VERSION) {
     throw new MembershipError(400, "请阅读并同意最新会员隐私说明");
   }
-  return { name, existingCustomer: null };
+  if (Object.keys(body).some(key => !["name", "wechat", "phone", "address", "privacyVersion"].includes(key))) {
+    throw new MembershipError(400, "会员申请字段不正确");
+  }
+  const wechat = applicationField(body.wechat, 64, "微信号");
+  if (!/^[A-Za-z0-9_-]+$/.test(wechat) || !/[A-Za-z0-9]/.test(wechat)) {
+    throw new MembershipError(400, "请填写有效的微信号");
+  }
+  const phone = applicationField(body.phone, 32, "手机号");
+  if (!/^\+?[0-9 ()-]+$/.test(phone) || !mobileKey(phone, false)) {
+    throw new MembershipError(400, "请填写有效的手机号");
+  }
+  const address = applicationField(typeof body.address === "string" ? body.address.replace(/[\r\n]+/g, " ") : "", 300, "收货地址");
+  return { name, wechat, phone, address, existingCustomer: null };
 }
 
 export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoints }) {
@@ -111,40 +139,68 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
   }
 
   async function apply(miniCustomerId, body) {
-    const { name, existingCustomer } = applicationInput(body);
+    const { name, wechat, phone, address, existingCustomer } = applicationInput(body);
     await pool.query(`
-      INSERT INTO mini_memberships (mini_customer_id, state_id, reference, name, existing_customer, consent_version, status)
-      VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+      INSERT INTO mini_memberships (mini_customer_id, state_id, reference, name, existing_customer, consent_version,
+        status, application_wechat, application_phone, application_address)
+      VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9)
       ON CONFLICT (mini_customer_id) DO UPDATE SET reference = EXCLUDED.reference, name = EXCLUDED.name,
         existing_customer = EXCLUDED.existing_customer, consent_version = EXCLUDED.consent_version,
+        application_wechat = EXCLUDED.application_wechat, application_phone = EXCLUDED.application_phone,
+        application_address = EXCLUDED.application_address,
         status = 'pending', created_at = now(), reviewed_at = NULL, reviewed_by = NULL
       WHERE mini_memberships.status = 'rejected' AND mini_memberships.state_id = EXCLUDED.state_id`,
-    [miniCustomerId, stateId, reference(), name, existingCustomer, body.privacyVersion]);
+    [miniCustomerId, stateId, reference(), name, existingCustomer, body.privacyVersion, wechat, phone, address]);
     return customerMembership(miniCustomerId);
   }
 
-  async function listApplications(referenceQuery = null, client = pool) {
+  async function listApplications(referenceQuery = null, client = pool, { customers = [], detail = false } = {}) {
     const reference = referenceQuery?.trim().toUpperCase() ?? null;
-    if (reference !== null && !/^[0-9A-F]{16}$/.test(reference)) {
+    if ((detail || reference !== null) && !/^[0-9A-F]{16}$/.test(reference ?? "")) {
       throw new MembershipError(400, "请输入完整的 16 位申请编号");
     }
     const { rows } = await client.query(`
       SELECT m.mini_customer_id AS id, m.reference, m.name,
+             m.application_wechat AS wechat, m.application_phone AS phone, m.application_address AS address,
              m.existing_customer AS "existingCustomer", m.created_at AS "createdAt"
       FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
       WHERE m.state_id = $1 AND c.app_id = $2 AND m.status = 'pending'
         AND ($3::text IS NULL OR m.reference = $3)
       ORDER BY m.created_at, m.mini_customer_id LIMIT 200`, [stateId, appId, reference]);
-    return rows;
+    if (!rows.length) return [];
+    const match = createApplicationMatcher(customers);
+    const applications = rows.map(({ wechat, phone, address, ...summary }) => {
+      const matches = match({ name: summary.name, phone, wechat, address });
+      const item = { ...summary, matchCount: matches.length };
+      // Never return contact details in the queue, even for a filtered search.
+      return detail ? { ...item, wechat: wechat ?? "", phone: phone ?? "", address: address ?? "", matches } : item;
+    });
+    if (detail && applications[0].matches.length) {
+      const matches = applications[0].matches;
+      const { rows: linked } = await client.query(`
+        SELECT customer_id FROM mini_memberships
+        WHERE state_id = $1 AND status = 'active' AND customer_id = ANY($2::text[])`,
+      [stateId, matches.map(item => item.customerId)]);
+      const bound = new Set(linked.map(item => item.customer_id));
+      for (const item of matches) item.bound = bound.has(item.customerId);
+    }
+    return applications;
   }
 
-  async function review(client, { id, action, customerId, customers, createCustomer, reviewer }) {
+  async function review(client, { id, reference, action, customerId, customers, createCustomer, reviewer }) {
     const { rows: [application] } = await client.query(`
-      SELECT m.status, m.name, m.existing_customer, m.customer_id FROM mini_memberships m
+      SELECT m.status, m.name, m.existing_customer, m.reference, m.consent_version,
+             m.application_wechat AS wechat, m.application_phone AS phone, m.application_address AS address
+      FROM mini_memberships m
       JOIN mini_customers c ON c.id = m.mini_customer_id
       WHERE m.state_id = $1 AND m.mini_customer_id = $2 AND c.app_id = $3 FOR UPDATE OF m`, [stateId, id, appId]);
     if (!application) throw new MembershipError(404, "找不到该会员申请");
     if (application.status !== "pending") throw new MembershipError(409, "该申请已处理，请刷新列表");
+    // A rejected user can reapply using the same account ID but a new reference.
+    if ((reference !== undefined || application.consent_version === MINI_MEMBERSHIP_PRIVACY_VERSION)
+        && reference !== application.reference) {
+      throw new MembershipError(409, "申请编号已变化，请刷新后重新核实");
+    }
     let customer;
     if (action === "link") {
       const matches = customers.filter((item) => item?.id === customerId);
@@ -153,10 +209,12 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
       if (await hasCustomerLink(client, [customer.id])) throw new MembershipError(409, "该客户已关联其他会员账号");
     } else if (action === "create") {
       if (application.existing_customer) throw new MembershipError(409, "已有客户请关联原客户档案");
-      customer = createCustomer(application.name);
+      const { name, wechat, phone, address } = application;
+      customer = createCustomer({ name, wechat, phone, address });
     }
     await client.query(`
-      UPDATE mini_memberships SET status = $3, customer_id = $4, reviewed_at = now(), reviewed_by = $5
+      UPDATE mini_memberships SET status = $3, customer_id = $4, reviewed_at = now(), reviewed_by = $5,
+          application_wechat = NULL, application_phone = NULL, application_address = NULL
       WHERE state_id = $1 AND mini_customer_id = $2`,
     [stateId, id, customer ? "active" : "rejected", customer?.id ?? null, reviewer]);
     return customer;

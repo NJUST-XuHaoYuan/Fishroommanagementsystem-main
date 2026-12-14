@@ -242,35 +242,26 @@
   text-wrap: balance;
 }
 
-.membership-field-title {
-  display: block;
-  margin-top: 20px;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 22px;
+.application-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
-.membership-input {
-  min-height: 48px;
-  margin: 8px 0;
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--canvas);
-  color: var(--ink);
-  font-size: 16px;
-  transition: background-color var(--motion), border-color var(--motion);
+.application-consent {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
 }
 
-.membership-input:focus,
-.membership-input:focus-within {
-  border-color: var(--brand);
-  background: var(--surface);
-}
-
+.application-consent .membership-link { flex: 0 0 auto; }
+.profile-edit .application-invalid { border-color: var(--coral); }
 .membership-placeholder { color: var(--muted); font-size: 15px; }
-.membership-link.is-disabled { color: var(--muted); }
 
 .membership-reference,
 .points-summary,
