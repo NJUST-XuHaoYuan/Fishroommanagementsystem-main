@@ -23,7 +23,8 @@ test("catalog keeps real category counts, brand assets and accessible navigation
 test("catalog uses unframed two-column rows with stable touch targets", () => {
   assert.match(styles, /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
   assert.match(styles, /\.minor-grid\.single \.minor-link\s*\{\s*grid-column: 1 \/ -1;/);
-  const buttonRule = styles.match(/\.minor-link\[size="mini"\]\s*\{([^}]+)\}/)[1];
+  assert.doesNotMatch(styles, /\[size=/, "catalog buttons use class selectors compatible with WXSS");
+  const buttonRule = styles.match(/\.minor-grid \.minor-link\s*\{([^}]+)\}/)[1];
   assert.match(buttonRule, /width: 100%/);
   assert.match(buttonRule, /min-height: 56px/);
   assert.match(buttonRule, /margin: 0/);

@@ -206,6 +206,9 @@
   margin-top: 0;
 }
 
+/* The price already carries this label. Keep the status row for care and arrival. */
+.identity-status .specimen-tag.special { display: none; }
+
 .stay-days {
   color: var(--muted);
   font-size: 13px;
