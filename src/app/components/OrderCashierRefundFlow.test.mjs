@@ -169,7 +169,9 @@ test("settled receipts missing pictures have a separate supplement action withou
   assert.match(balance, /无应收应付/); assert.doesNotMatch(balance, /<button/);
   const notice = renderToStaticMarkup(createElement(cashier.MissingReceiptProofNotice, { payments, canUpload: true, onUpload() {} }));
   assert.match(notice, /还有 1 笔收款缺少付款图片/); assert.match(notice, /补传付款凭证/);
-  assert.match(notice, /关联原收款，不会重复记账/); assert.match(notice, /原收款账户/);
+  assert.match(notice, /只补图片、不增加金额/);
+  assert.match(notice, /不要重新登记同一笔收款/);
+  assert.match(notice, /原收款账户/);
 });
 
 test("receipt supplement preserves ownership and disappears when no evidence is missing", () => {

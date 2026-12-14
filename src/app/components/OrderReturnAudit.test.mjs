@@ -114,7 +114,8 @@ test("refund submission locks duplicates, reuses draft id, scopes response to vi
   const source = await readFile(new URL("./OrdersView.tsx", import.meta.url), "utf8");
   const submit = source.slice(source.indexOf("const submitOrderRefund ="), source.indexOf("const completeOrder ="));
   assert.match(submit, /refundSaveLock\.current/);
-  assert.match(submit, /canRegisterOrderRefund\(order, hasActuallyShipped, permission\.canUpdate\)/);
+  assert.match(source, /const canUpdateBusiness = !isMobile && permission\.canUpdate && businessOwner/);
+  assert.match(submit, /canRegisterOrderRefund\(order, hasActuallyShipped, canUpdateBusiness\)/);
   assert.match(submit, /captureNewCustomerSession\(\)/);
   assert.match(submit, /isNewCustomerSessionCurrent\(session\)/);
   assert.match(submit, /refundContextRef\.current !== requestContext/);
