@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -18,6 +20,8 @@ async function setup(t, customize = () => {}) {
   customize(fixture.state);
   const s = await startMutableRouteServer(fixture, { env: { PERSONNEL_DATA_KEYRING_JSON: EVIDENCE_TEST_KEYRING } });
   t.after(s.stop);
+  await writeFile(join(s.uploadDir, "initial-receipt.png"), evidencePng({ width: 10 }));
+  await writeFile(join(s.uploadDir, "manual-receipt.png"), evidencePng({ width: 12 }));
   const tokens = {};
   for (const name of ["pricing-admin", "pricing-editor", "pricing-viewer", "finance-reviewer", "other-owner"]) tokens[name] = await s.login(name, PRICING_TEST_PASSWORD);
   const request = (path, body, actor = "pricing-editor") => s.request(path, { token: tokens[actor], ...(body === undefined ? {} : { body }) });
@@ -46,7 +50,7 @@ test("new create distinguishes advance quote from deferred charge; legacy orders
 });
 
 test("new shipment zero cost is explicit and concurrency-safe; settled order can complete", async t => {
-  const s = await setup(t, state => { state.orders[0].shippingSettlementTiming = "after_shipping"; state.orders[0].shippingFee = 0; state.shipments = [shipment(0)]; state.orders[0].payments = [receipt(1000, 0)]; });
+  const s = await setup(t, state => { state.orders[0].shippingSettlementTiming = "after_shipping"; state.orders[0].shippingFee = 0; state.shipments = [shipment(0)]; state.orders[0].payments = [{ ...receipt(1000, 0), proof: ["/uploads/initial-receipt.png"] }]; });
   assert.equal((await s.detail()).shippingSettlement.status, "pending_fee");
   denied(await s.request("/api/orders/complete", { orderId: "proof-order" }));
   const saved = await s.request("/api/shipments/actual-shipping-fee", { shipmentId: "freight-shipment", actualShippingFee: 0,
@@ -62,7 +66,7 @@ test("new shipment zero cost is explicit and concurrency-safe; settled order can
 test("finance records receive server freight allocation and lock timing/estimate; forged allocations are blocked", async t => {
   const s = await setup(t);
   const added = await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: {
-    id: "manual-finance-receipt", type: "balance", amount: 1050, time: NOW, paymentMethodId: "pm-wechat" } }, "finance-reviewer"); ok(added);
+    id: "manual-finance-receipt", proof: ["/uploads/manual-receipt.png"], type: "balance", amount: 1050, time: NOW, paymentMethodId: "pm-wechat" } }, "finance-reviewer"); ok(added);
   const order = (await s.readPersistedState()).orders[0];
   assert.equal(order.payments[0].shippingAmount, 50);
   const edited = await s.request("/api/orders/update", { ...order, orderId: order.id, shippingSettlementTiming: "after_shipping", shippingFee: 0 });
@@ -243,11 +247,11 @@ test("authoritative final receivable includes discount packaging and damage whil
 });
 
 test("ordinary goods refund beyond overpayment remains allowed and a later unified receipt can settle the resulting shortage", async t => {
-  const s = await setup(t, state => { state.orders[0].payments = [receipt()]; state.shipments = [shipment(40)]; });
+  const s = await setup(t, state => { state.orders[0].payments = [{ ...receipt(), proof: ["/uploads/initial-receipt.png"] }]; state.shipments = [shipment(40)]; });
   ok(await s.request("/api/orders/refund", { orderId: "proof-order", id: "normal-goods-refund", amount: 100, time: NOW }));
   ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "verify", paymentId: "normal-goods-refund" }, "finance-reviewer"));
   assert.equal((await s.detail()).shippingSettlement.toRefund, 0);
-  ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "unified-remainder", type: "balance", amount: 90, time: NOW, paymentMethodId: "pm-wechat" } }, "finance-reviewer"));
+  ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "unified-remainder", proof: ["/uploads/manual-receipt.png"], type: "balance", amount: 90, time: NOW, paymentMethodId: "pm-wechat" } }, "finance-reviewer"));
   ok(await s.request("/api/orders/payment", { orderId: "proof-order", action: "verify", paymentId: "unified-remainder" }, "finance-reviewer"));
   ok(await s.request("/api/orders/complete", { orderId: "proof-order" }));
   assert.equal((await s.detail()).shippingSettlement.toRefund, 0);
