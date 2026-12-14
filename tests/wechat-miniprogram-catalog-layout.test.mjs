@@ -97,20 +97,27 @@ test("guest login stays inside the cover and reading the privacy notice is separ
   assert.match(account, /<button wx:if="\{\{customer \|\| checking\}\}" class="account-row" bindtap="onPrivacyTap"/);
 });
 
-test("the compact member heading uses two facing fish from the local album", async () => {
+test("the compact member heading frames the logo and status with two facing pairs", async () => {
   const account = await readFile(new URL("../account/index.wxml", base), "utf8");
-  const pair = [...account.matchAll(/<image\b[^>]*class="account-fish account-(\w+)"[^>]*src="\/assets\/member-(\w+)\.jpg"[^>]*mode="aspectFit"[^>]*aria-hidden="true"/g)];
-  assert.deepEqual(pair.map(([, fish, file]) => [fish, file]), [["regal", "regal"], ["firefish", "firefish"]]);
+  const header = account.match(/<block wx:if="\{\{customer \|\| checking\}\}">([\s\S]*?)<\/block>/)?.[1];
+  assert.ok(header);
+  assert.match(header, /class="account-logo"[\s\S]*class="account-identity"[\s\S]*class="account-status"/);
+  const fish = [...header.matchAll(/<image\b[^>]*class="account-fish account-(\w+)"[^>]*src="\/assets\/member-(\w+)\.jpg"[^>]*mode="aspectFit"[^>]*aria-hidden="true"/g)];
+  assert.deepEqual(fish.map(([, name]) => name), ["regal", "firefish", "tang", "angel"]);
   const accountStyles = await readFile(new URL("../account/index.wxss", base), "utf8");
   assert.match(accountStyles, /\.account-firefish\s*\{[^}]*transform:\s*scaleX\(-1\)/);
-  assert.doesNotMatch(accountStyles, /\.account-regal\s*\{[^}]*scaleX\(-1\)/);
-  let total = 0;
-  for (const [, , name] of pair) {
+  assert.doesNotMatch(accountStyles, /\.account-(regal|tang|angel)\s*\{[^}]*scaleX\(-1\)/);
+  assert.match(accountStyles, /\.account-tang\s*\{[^}]*clip-path:\s*polygon\(/);
+  assert.match(accountStyles, /\.account-angel\s*\{[^}]*clip-path:\s*polygon\(/);
+  const sizes = {};
+  for (const [, name, file] of fish) {
+    assert.equal(file, name);
     const asset = await readFile(new URL("../../assets/member-" + name + ".jpg", base));
     assert.equal(asset.readUInt16BE(0), 0xffd8);
-    total += asset.length;
+    sizes[name] = asset.length;
   }
-  assert.ok(total < 350 * 1024, "keep the two membership illustrations compact");
+  assert.ok(sizes.regal + sizes.firefish < 350 * 1024, "keep the original pair compact");
+  assert.ok(sizes.tang + sizes.angel < 160 * 1024, "keep the two smaller prints compact");
 });
 
 test("category tap preserves the existing product route and encodes category keys", async () => {

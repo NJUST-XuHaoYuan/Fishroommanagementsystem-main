@@ -78,40 +78,70 @@
   .login-form .login-consent .login-privacy-link { font-size: 13px; }
 }
 
-/* Use a shorter heading when the member's details are on screen. */
+/* Let the logo and the two text lines set the height of the entire print. */
 .account-plate {
-  display: flex;
   position: relative;
-  align-items: center;
-  justify-content: center;
   overflow: hidden;
-  height: 28vw;
-  max-height: 168px;
   isolation: isolate;
   background: var(--surface);
 }
 
 .account-fish {
   position: absolute;
-  top: -3%;
   display: block;
   pointer-events: none;
-}
-
-/* Both original plates face right. Align the two eyes and keep the firefish's dorsal fin. */
-.account-regal {
-  left: -19%;
-  width: 54%;
-  height: 129%;
+  mix-blend-mode: multiply;
   filter: contrast(1.06);
 }
 
+/* The rear pair looks inward toward the mark. */
+.account-regal {
+  top: 1%;
+  left: -17.5%;
+  width: 54%;
+  height: 64%;
+}
+
 .account-firefish {
+  top: 0;
   left: 61%;
-  width: 48%;
-  height: 138%;
+  width: 47%;
+  height: 69%;
   filter: contrast(1.1);
   transform: scaleX(-1);
+}
+
+/* Both foreground prints have the same proportions. Keep their contours aligned
+   with the artwork as the header grows up to its 600px width limit. */
+.account-tang,
+.account-angel {
+  --print-width: calc(min(25vw, 150px) + 81px);
+  width: var(--print-width);
+  height: calc(var(--print-width) * 0.671);
+}
+
+.account-tang { bottom: -1.5%; right: 69.5%; }
+.account-angel { bottom: 0; left: 68.5%; }
+
+/* Follow the dorsal fins so the foreground hides the rear fish, without a white rectangle. */
+@supports (clip-path: polygon(0 0, 100% 0, 0 100%)) {
+  .account-tang,
+  .account-angel { mix-blend-mode: normal; }
+
+  .account-tang {
+    clip-path: polygon(0 34%, 21% 36%, 28% 29.5%, 34% 22.5%, 40% 18.5%, 46% 14.7%,
+      53% 11.5%, 60% 9.8%, 65% 10%, 72% 12.5%, 77% 20%, 100% 20%, 100% 100%, 0 100%);
+  }
+
+  .account-angel {
+    clip-path: polygon(0 20%, 24% 20%, 31% 16%, 37% 12.5%, 44% 10%, 52% 8.8%,
+      60% 9%, 68% 10.2%, 74% 12.2%, 80% 15.7%, 89% 22%, 100% 22%, 100% 100%, 0 100%);
+  }
+}
+
+@media (min-width: 460px) {
+  .account-firefish { left: 63%; }
+  .account-angel { left: 70%; }
 }
 
 /* Tint the black linework only. Older renderers can show the unmodified prints. */
@@ -126,12 +156,25 @@
   }
 }
 
-.account-logo { position: relative; z-index: 1; width: 29%; height: 104%; }
+.account-logo {
+  display: block;
+  position: relative;
+  top: -4px;
+  z-index: 1;
+  width: 29%;
+  height: 28vw;
+  max-height: 168px;
+  margin: 0 auto;
+}
 
 .account-identity {
-  padding: 12px var(--gutter) 22px;
+  position: relative;
+  z-index: 1;
+  padding: 6px var(--gutter) 28px;
   text-align: center;
 }
+
+.account-plate + .account-error { margin: 0 var(--gutter) 12px; text-align: center; }
 
 .account-brand-name {
   color: var(--engraving);
