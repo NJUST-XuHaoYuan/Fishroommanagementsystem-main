@@ -2782,8 +2782,9 @@ function normalizeCustomerInput(input = {}) {
   };
 }
 
-function newCustomerDetailForAccount(state, order, account) {
+function newCustomerDetailForAccount(state, order, account, membership) {
   return newCustomerApprovalDetail(state, order, account, {
+    membership,
     canUpdateOrder: hasModulePermission(account, "orders", "update"),
     canCreateCustomer: hasModulePermission(account, "customers", "create"),
   });
@@ -3291,7 +3292,7 @@ function stationNotificationForAuth(state = {}, req, notification = {}, options 
   if (notification?.type === "new_customer_approval") {
     const order = visibleOrdersForNotificationAuth(state, req.auth?.account)
       .find((item) => String(item?.id ?? "") === String(notification?.orderId ?? ""));
-    const detail = order ? newCustomerDetailForAccount(state, order, req.auth?.account) : null;
+    const detail = order ? newCustomerDetailForAccount(state, order, req.auth?.account, options.orderMembership) : null;
     const matchesRequest = order?.newCustomerApproval?.requestId === notification.approvalRequestId;
     return { ...safeNotification, canApprove: notification.notificationRole === "approver" &&
       notification.status === "pending" && matchesRequest && detail?.canApprove === true,
@@ -8998,12 +8999,16 @@ async function ensureSchema() {
     await externalizePersistedUploads();
     await backfillDailyLogBioRecords();
     await initializeCustomerService(pool, stateId);
+    // Order creation and approval read the active binding while holding the
+    // app_state lock. Initialize schemas before acquiring those connections.
+    if (miniProgramAppId) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
   })();
   return schemaReady;
 }
 
 const handleCustomerService = createCustomerServiceHandler({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
+  isBoundForOrder: miniMemberships.isBoundForOrder,
 });
 
 const handlePaymentProofApi = createPaymentProofHandler({
@@ -10452,7 +10457,11 @@ async function handleApi(req, res, url) {
         });
         return;
       }
+      const approvalOrder = notification.type === "new_customer_approval"
+        ? visibleOrdersForNotificationAuth(state, projectionRequest.auth.account).find(order => order.id === notification.orderId)
+        : null;
       const projectedNotification = stationNotificationForAuth(state, projectionRequest, notification, {
+        orderMembership: approvalOrder ? await miniMemberships.newCustomerMembership(pool, approvalOrder) : null,
         includeStockDetails: true,
         includeProfileDetails: notification.type === "personnel_profile_approval",
       });
@@ -13496,7 +13505,8 @@ async function handleApi(req, res, url) {
       const preflight = (await pool.query(NEW_CUSTOMER_EVIDENCE_SELECT, [stateId])).rows[0] ?? {};
       refreshLockedOrderMutationAuth(req, preflight);
       const before = resolveAuthorizedLockedOrderTarget(req, preflight, orderId);
-      assertCanUploadNewCustomerEvidence(preflight, before.order, req.auth.account);
+      assertCanUploadNewCustomerEvidence(preflight, before.order, req.auth.account,
+        await miniMemberships.newCustomerMembership(pool, before.order));
       if (!personnelDataKeyring) throw Object.assign(new Error("凭证安全存储暂不可用，请联系管理员"), { statusCode: 503 });
       const mime = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
       if (!["image/jpeg", "image/png", "image/webp"].includes(mime)) throw Object.assign(new Error("仅支持 JPG、PNG、WebP 图片"), { statusCode: 415 });
@@ -13510,7 +13520,8 @@ async function handleApi(req, res, url) {
       const state = (await client.query(`${NEW_CUSTOMER_EVIDENCE_SELECT} FOR UPDATE`, [stateId])).rows[0] ?? {};
       refreshLockedOrderMutationAuth(req, state);
       const target = resolveAuthorizedLockedOrderTarget(req, state, orderId);
-      assertCanUploadNewCustomerEvidence(state, target.order, req.auth.account);
+      assertCanUploadNewCustomerEvidence(state, target.order, req.auth.account,
+        await miniMemberships.newCustomerMembership(client, target.order));
       const registry = Array.isArray(state.newCustomerEvidenceAttachments) ? state.newCustomerEvidenceAttachments : [];
       checkNewCustomerEvidenceQuota(registry, req.auth.account.id, orderId, image.length);
       record = { id: newCustomerEvidenceId(), orderId, uploaderPersonnelId: req.auth.account.id, uploaderUsername: req.auth.account.username,
@@ -13697,7 +13708,8 @@ async function handleApi(req, res, url) {
       refreshLockedOrderMutationAuth(req, state);
       const { order } = resolveUniqueOrderMutationTarget(state, url.searchParams.get("orderId"));
       requireVisibleSiteForAuth(req, state, order.siteId, "不能查看未授权场地的订单");
-      const detail = newCustomerDetailForAccount(state, order, req.auth.account);
+      const detail = newCustomerDetailForAccount(state, order, req.auth.account,
+        await miniMemberships.newCustomerMembership(pool, order));
       const drafts = detail.canRequest && Array.isArray(state.newCustomerEvidenceAttachments) ? state.newCustomerEvidenceAttachments.filter((record) =>
         record.orderId === order.id && record.uploaderPersonnelId === req.auth.account.id && record.uploaderUsername === req.auth.account.username &&
         !evidenceIsBound(record) && !evidenceIsExpired(record)).map(newCustomerEvidenceMetadata) : [];
@@ -13744,8 +13756,11 @@ async function handleApi(req, res, url) {
         }
       }
       for (const record of evidenceRecords) await readNewCustomerEvidence(record);
-      const result = review ? planNewCustomerReview(state, currentOrder, account, body, now, { evidenceAttachments: evidenceRecords.map(newCustomerEvidenceMetadata) })
-        : planNewCustomerRequest(state, currentOrder, account, body, { requestId: uid("new-customer"), now, evidenceAttachments: evidenceRecords.map(newCustomerEvidenceMetadata) });
+      const membership = !review || (body.decision === "approve" && currentOrder.newCustomerApproval?.status === "pending")
+        ? await miniMemberships.newCustomerMembership(client, currentOrder) : null;
+      const verified = { membership, evidenceAttachments: evidenceRecords.map(newCustomerEvidenceMetadata) };
+      const result = review ? planNewCustomerReview(state, currentOrder, account, body, now, verified)
+        : planNewCustomerRequest(state, currentOrder, account, body, { requestId: uid("new-customer"), now, ...verified });
       if (result.unchanged) {
         await client.query("COMMIT");
         sendJson(req, res, 200, { ok: true, unchanged: true, order: currentOrder });
@@ -13905,6 +13920,12 @@ async function handleApi(req, res, url) {
         payments: [],
       };
       await ensureCustomerOrderOwner(client, stateId, state, draft, body, creator);
+      // Only a platform order with a valid platform order number may omit
+      // customerId (checked in normalizeOrderMutationInput). The same app_state
+      // lock serializes this check with membership approval and relinking.
+      if (draft.customerId && !await miniMemberships.isBoundForOrder(client, draft.customerId)) {
+        throw httpError(409, "该客户尚未绑定小程序，请完成小程序会员关联后再建单。", "ORDER_MINI_MEMBERSHIP_REQUIRED");
+      }
       const ownerPlan = planOrderOwnerAssignment(state, null, draft, creator, body,
         { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = initializeCreatedOrderWholesaleTag(ownerPlan.order, body, req.auth.account);

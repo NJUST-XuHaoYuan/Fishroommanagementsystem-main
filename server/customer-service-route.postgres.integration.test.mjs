@@ -17,6 +17,8 @@ import { stockPricingFixture, PRICING_TEST_PASSWORD } from "./test-support/stock
 // The real HTTP server and auth stack only see this disposable local PostgreSQL database.
 const run = promisify(execFile);
 const path = "/api/customers/service-owners";
+const appId = "wx00000000000000a1";
+const membershipPath = "/api/customers/mini-memberships";
 const status = (response, expected) => assert.equal(response.status, expected, JSON.stringify(response.body));
 function ok(response) {
   status(response, 200);
@@ -59,7 +61,7 @@ function fixtureState() {
   return fixture;
 }
 
-async function startFixture(t, fixture = fixtureState()) {
+async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixture.customers.map(row => row.id)) {
   const tag = `fishroom-owner-qa-${randomUUID().slice(0, 12)}`, password = randomUUID();
   const uploadDir = await mkdtemp(join(tmpdir(), "fishroom-owner-qa-"));
   let created = false, pool, child;
@@ -112,7 +114,7 @@ async function startFixture(t, fixture = fixtureState()) {
     child = spawn(process.execPath, [fileURLToPath(new URL("./local-server.mjs", import.meta.url))], {
       env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
         DATABASE_URL: connection.href, AUTH_SESSION_SECRET: "isolated-customer-owner-secret-long-enough", UPLOAD_DIR: uploadDir,
-        FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },
+        WECHAT_MINIPROGRAM_APP_ID: appId, FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", chunk => { output += chunk; });
@@ -128,10 +130,25 @@ async function startFixture(t, fixture = fixtureState()) {
       tokens.set(actor, login.body.token);
     }
   }
+  // A pending application has no customer_id, even if its nickname matches the archive.
+  async function addMembership(customerId, { application = appId, stateId = "main" } = {}) {
+    const id = randomUUID(), reference = randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase();
+    await pool.query("INSERT INTO mini_customers(id,app_id,identity_hash,consent_version) VALUES($1,$2,$3,'qa')",
+      [id, application, `qa-${id}`]);
+    await pool.query(`INSERT INTO mini_memberships
+      (mini_customer_id,state_id,reference,name,consent_version,status,customer_id,reviewed_at,reviewed_by)
+      VALUES ($1,$2,$3,'同名客户','qa',$4,$5,$6,$7)`,
+    [id, stateId, reference, customerId ? "active" : "pending", customerId, customerId ? new Date() : null, customerId ? "fixture" : null]);
+    return id;
+  }
   await start();
+  for (const id of boundCustomerIds) await addMembership(id);
   return {
     restart: async () => { await stop(); await start(); },
     originals: fixture,
+    addMembership,
+    lookup: (customerId, actor = "alice") => request(`${path}?customerId=${encodeURIComponent(customerId)}`, actor),
+    detail: async (orderId, actor = "alice") => ok(await request(`/api/orders/new-customer/detail?orderId=${encodeURIComponent(orderId)}`, actor)),
     setEnabled: async (id, enabled) => {
       const result = await pool.query("SELECT data->'personnel' AS people FROM app_state WHERE id='main'");
       const people = result.rows[0].people.map(person => person.id === id ? { ...person, accountEnabled: enabled } : person);
@@ -154,6 +171,15 @@ async function startFixture(t, fixture = fixtureState()) {
     apply: (actor, customerId, toId, reason = "交接老客户") => request(`${path}/requests`, actor, { customerId, toId, reason }),
     review: (actor, id, action = "approve", note = "核对无误") => request(`${path}/requests/${id}/review`, actor, { action, note }),
   };
+}
+
+async function expectMembershipRequired(s, actor, customerId, stockItemId, extra = {}) {
+  const before = await s.appState(), owners = await s.owners();
+  const result = await s.create(actor, customerId, stockItemId, "2026-11-12", extra);
+  status(result, 409);
+  assert.equal(result.body.code, "ORDER_MINI_MEMBERSHIP_REQUIRED");
+  assert.deepEqual(await s.appState(), before);
+  assert.deepEqual(await s.owners(), owners);
 }
 
 test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
@@ -183,15 +209,14 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     for (const id of ["viewer", "finance", "resigned", "disabled"]) assert.ok(!candidates.includes(id));
   });
   await t.test("single-customer lookup returns only the selected binding and caller ownership", async () => {
-    const lookup = (customerId, actor = "alice") => s.request(`${path}?customerId=${customerId}`, actor);
     for (const actor of ["alice", "bob", "admin"]) {
-      assert.deepEqual(ok(await lookup("majority", actor)), {
-        ok: true, bindings: [{ customerId: "majority", ownerId: "alice", ownerName: "甲", isMine: actor === "alice" }],
+      assert.deepEqual(ok(await s.lookup("majority", actor)), {
+        ok: true, miniProgramBound: true, bindings: [{ customerId: "majority", ownerId: "alice", ownerName: "甲", isMine: actor === "alice" }],
       });
     }
-    assert.deepEqual(ok(await lookup("none")), { ok: true, bindings: [] });
-    status(await lookup("missing"), 409);
-    status(await lookup("majority", null), 401);
+    assert.deepEqual(ok(await s.lookup("none")), { ok: true, miniProgramBound: true, bindings: [] });
+    status(await s.lookup("missing"), 409);
+    status(await s.lookup("majority", null), 401);
   });
   await t.test("guest, non-owner and administrator cannot impersonate a customer owner", async () => {
     status(await s.list(null), 401);
@@ -379,9 +404,17 @@ test("new customer archives bind their creator before the first order, authentic
       status(await s.create(actor, "new-a", "follower", "2026-11-11"), 403);
     }
     assert.deepEqual(await s.appState(), beforeOrders);
+    assert.equal(ok(await s.lookup("new-a")).miniProgramBound, false);
+    await expectMembershipRequired(s, "alice", "new-a", "follower", { expectedServiceOwnerId: "alice" });
+    await s.addMembership("new-a");
+    assert.equal(ok(await s.lookup("new-a")).miniProgramBound, true);
     const first = ok(await s.create("alice", "new-a", "follower", "2026-11-11", { expectedServiceOwnerId: "alice" })).order;
     assert.equal(first.contactPersonnelId, "alice");
     assert.notEqual(first.ownerAssignment?.status, "pending");
+    const eligibility = await s.detail(first.id);
+    assert.equal(eligibility.miniProgramBound, true);
+    assert.equal(eligibility.hasPriorOrder, false);
+    assert.equal(eligibility.canRequest, true);
     assert.equal((await binding("new-a", "alice")).source, "created");
     await assertCreated("new-b", "viewer");
   });
@@ -415,6 +448,10 @@ test("new customer archives bind their creator before the first order, authentic
     const recipient = await binding("new-viewer", "bob");
     assert.equal(recipient.source, "transfer");
     assert.equal(recipient.ownerId, "bob");
+    assert.equal(ok(await s.lookup("new-viewer", "bob")).miniProgramBound, false);
+    await expectMembershipRequired(s, "bob", "new-viewer", "manual-equal", { expectedServiceOwnerId: "bob" });
+    await s.addMembership("new-viewer");
+    assert.equal(ok(await s.lookup("new-viewer", "bob")).miniProgramBound, true);
     const first = ok(await s.create("bob", "new-viewer", "manual-equal", "2026-11-12", { expectedServiceOwnerId: "bob" })).order;
     assert.equal(first.contactPersonnelId, "bob");
     assert.notEqual(first.ownerAssignment?.status, "pending");
@@ -448,6 +485,95 @@ test("new customer archives bind their creator before the first order, authentic
     assert.deepEqual(await s.requests("handover"), approved);
     assert.equal((await binding("handover", "bob")).ownerId, "bob");
     assert.equal((await s.appState()).orders.some(row => row.customerId === "handover"), false);
+  });
+});
+
+test("new orders require a current Mini Program binding only when a customer is supplied, isolated PostgreSQL", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const state = fixtureState();
+  state.personnel.find(row => row.id === "alice").permissions.orders.update = true;
+  state.customers.push({ id: "fresh-target", name: "同名客户" });
+  for (const id of ["before-relink", "after-relink"]) state.stock.push({ ...state.stock[0], id, code: id });
+  const s = await startFixture(t, state, []);
+  const unbound = { ok: true, miniProgramBound: false, bindings: [] };
+
+  await t.test("every source rolls back first-order ownership and inventory when the selected archive is unbound", async () => {
+    assert.deepEqual(ok(await s.lookup("none")), unbound);
+    for (const source of ["私域线上", "线下", "批发", "平台下单", "闲鱼平台", "微拍堂平台"]) {
+      await expectMembershipRequired(s, "alice", "none", "follower", {
+        source, platformOrderNo: "QA-WITH-CUSTOMER", expectedServiceOwnerId: "", miniProgramBound: true,
+      });
+    }
+    await expectMembershipRequired(s, "admin", "cancel-only", "follower");
+  });
+
+  await t.test("a different Mini Program or state cannot satisfy the current archive binding", async () => {
+    await s.addMembership("cancel-only", { application: "wx00000000000000a2" });
+    await s.addMembership("none", { stateId: "other" });
+    for (const id of ["cancel-only", "none"]) {
+      assert.deepEqual(ok(await s.lookup(id)), unbound);
+      await expectMembershipRequired(s, "alice", id, "follower");
+    }
+  });
+
+  await t.test("the three platform sources still accept a platform number without a customer", async () => {
+    const before = await s.owners();
+    for (const [source, stockId] of [["平台下单", "follower"], ["闲鱼平台", "manual-equal"], ["微拍堂平台", "manual-different"]]) {
+      const platformOrderNo = `QA-${stockId}`;
+      const { order } = ok(await s.create("alice", "", stockId, "2026-11-12", { source, platformOrderNo }));
+      assert.equal(order.customerId, "");
+      assert.equal(order.platformOrderNo, platformOrderNo);
+      assert.deepEqual((await s.appState()).orders.find(row => row.id === order.id), order);
+    }
+    assert.deepEqual(await s.owners(), before);
+  });
+
+  await t.test("a pending namesake grants no access and an approved relink invalidates an earlier lookup", async () => {
+    const member = await s.addMembership(null);
+    assert.deepEqual(ok(await s.lookup("none")), unbound);
+    await expectMembershipRequired(s, "alice", "none", "before-relink", { miniCustomerId: member });
+    ok(await s.request(`${membershipPath}/${member}/review`, "alice", { action: "link", customerId: "none" }));
+    const mutationId = randomUUID();
+    ok(await s.request(`${membershipPath}/${member}/relink-requests`, "alice", {
+      mutationId, expectedCustomerId: "none", targetCustomerId: "fresh-target", reason: "核对并更正同名客户档案",
+    }));
+    assert.deepEqual(ok(await s.lookup("none")), { ...unbound, miniProgramBound: true });
+    assert.equal(ok(await s.lookup("fresh-target")).miniProgramBound, false);
+    await expectMembershipRequired(s, "alice", "fresh-target", "before-relink");
+    const original = ok(await s.create("alice", "none", "before-relink", "2026-11-12")).order;
+    assert.equal((await s.detail(original.id)).miniProgramBound, true);
+    const stale = ok(await s.lookup("none"));
+    assert.equal(stale.miniProgramBound, true);
+    ok(await s.request(`${membershipPath}/relink-requests/${mutationId}/review`, "admin", { action: "approve" }));
+    assert.deepEqual(ok(await s.lookup("none")), { ...stale, miniProgramBound: false });
+    assert.equal(ok(await s.lookup("fresh-target")).miniProgramBound, true);
+    const oldDetail = await s.detail(original.id);
+    assert.equal(oldDetail.miniProgramBound, false);
+    assert.equal(oldDetail.canRequest, false);
+    assert.match(oldDetail.requestBlockedReason, /未绑定小程序/);
+    await expectMembershipRequired(s, "alice", "none", "after-relink", {
+      expectedServiceOwnerId: stale.bindings[0].ownerId, miniProgramBound: stale.miniProgramBound,
+    });
+    assert.deepEqual((await s.appState()).orders.find(row => row.id === original.id), original);
+    const edited = ok(await s.request("/api/orders/update", "alice", {
+      orderId: original.id, customerId: original.customerId, items: original.items, notes: "更正改绑前订单的备注",
+    })).order;
+    assert.equal(edited.customerId, "none");
+    assert.equal(edited.notes, "更正改绑前订单的备注");
+    const next = ok(await s.create("alice", "fresh-target", "after-relink", "2026-11-13")).order;
+    assert.equal(next.customerId, "fresh-target");
+    // Only the former profile contains earlier orders. Its history must block
+    // a duplicate first-order claim without exposing that profile's records.
+    const eligibility = await s.detail(next.id);
+    assert.equal(eligibility.miniProgramBound, true);
+    assert.equal(eligibility.hasPriorOrder, true);
+    assert.equal(eligibility.canRequest, false);
+    assert.match(eligibility.requestBlockedReason, /老客/);
+    assert.equal(eligibility.customerEvidence.otherOrderCount, 0);
+    assert.deepEqual(eligibility.customerEvidence.priorOrders, []);
+    const response = JSON.stringify(eligibility);
+    for (const value of [member, original.id, '"none"', "order-none-", "previousProfiles"]) assert.equal(response.includes(value), false);
   });
 });
 

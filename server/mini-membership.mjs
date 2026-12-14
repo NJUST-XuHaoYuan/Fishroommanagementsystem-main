@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
 import { createMiniPointRequests, MINI_POINT_REQUESTS_SCHEMA } from "./mini-point-requests.mjs";
 import { createMiniMembershipRelinks, MINI_MEMBERSHIP_RELINKS_SCHEMA } from "./mini-membership-relinks.mjs";
@@ -171,6 +171,36 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     return rowCount > 0;
   }
 
+  // Only the current app's approved binding qualifies. A pending transfer
+  // leaves the original link in effect until the administrator approves it.
+  async function isBoundForOrder(client, customerId) {
+    return Boolean(appId && customerId) && hasCustomerLink(client, [customerId], true);
+  }
+
+  async function newCustomerMembership(client, order) {
+    const customerId = String(order?.customerId ?? "").trim();
+    if (!appId || !customerId) return null;
+    const { rows: [member] } = await client.query(`
+      SELECT m.mini_customer_id, m.existing_customer,
+        (SELECT jsonb_object_agg(h.from_customer_id, h.last_link)
+         FROM (SELECT r.from_customer_id, max(r.reviewed_at) AS last_link
+               FROM mini_membership_relink_requests r
+               WHERE r.state_id = m.state_id AND r.app_id = c.app_id AND r.mini_customer_id = m.mini_customer_id
+                 AND r.status = 'approved' AND r.from_customer_id <> m.customer_id
+               GROUP BY r.from_customer_id) h) AS previous_profiles
+      FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
+      WHERE m.state_id = $1 AND m.customer_id = $2 AND c.app_id = $3 AND m.status = 'active'`,
+    [stateId, customerId, appId]);
+    if (!member) return null;
+    // Scoped to one order. Neither a mini account ID nor the previous
+    // customer profiles should be returned as part of approval history.
+    return {
+      key: createHash("sha256").update(JSON.stringify([stateId, appId, order.id, customerId, member.mini_customer_id])).digest("hex"),
+      declaredExisting: member.existing_customer === true,
+      previousProfiles: member.previous_profiles ?? {},
+    };
+  }
+
   async function findOrderAward(client, orderId) {
     const { rows } = await client.query(`
       SELECT customer_id, points, created_at FROM mini_order_point_awards
@@ -208,5 +238,6 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
   }
 
   return { ensureSchema, customerMembership, apply, listApplications, review, hasCustomerLink,
+    isBoundForOrder, newCustomerMembership,
     findOrderAward, readPoints, activeMembers, findGift, grantGift, hasGifts, pointRequests, relinks };
 }

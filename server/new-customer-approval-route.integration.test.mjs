@@ -229,3 +229,70 @@ test("approval linked detail requires current enabled authentication and validat
   await s.patchTestPersonnel("pricing-editor", { accountEnabled: false });
   assert.equal((await s.request(linkedPath("customer"), { token: s.owner })).response.status, 401);
 });
+
+test("membership must still be active at submission, at review and in notification details", async t => {
+  const s = await setup(t);
+  const detail = async () => (await s.request("/api/orders/new-customer/detail?orderId=ORDER-PENDING", { token: s.owner })).body;
+  const original = { id: "member-one", customerId: "new-customer" };
+  await s.setTestMemberships([original]);
+  const proof = await uploadRequiredProof(s, s.owner, "ORDER-PENDING");
+  const initial = await s.readPersistedState();
+  for (const member of [{ status: "pending" }, { status: "rejected" }, { appId: "other" }, { customerId: "other" }]) {
+    await s.setTestMemberships([{ ...original, ...member }]);
+    const info = await detail();
+    assert.equal(info.miniProgramBound, false);
+    assert.equal(info.canRequest, false);
+    assert.deepEqual(info.draftEvidenceAttachments, []);
+    const result = await s.submit({ evidenceIds: [proof.id], miniProgramBound: true, membershipKey: "forged" });
+    assert.equal(result.response.status, 409);
+    assert.match(result.body.error, /绑定小程序/);
+    assert.deepEqual(await s.readPersistedState(), initial);
+  }
+  await s.setTestMemberships([original]);
+  assert.equal((await detail()).canRequest, true);
+  ok(await s.submit({ evidenceIds: [proof.id] }));
+  const pending = await s.readPersistedState();
+  const notice = (await s.request("/api/notifications", { token: s.admin })).body.notifications.find(n => n.type === "new_customer_approval");
+  const reviewDetail = async () => (await s.request(`/api/notifications/detail?id=${notice.id}`, { token: s.admin })).body.notification.newCustomerReview;
+  assert.equal((await reviewDetail()).miniProgramBound, true);
+  await s.setTestMemberships([]);
+  const unbound = await reviewDetail();
+  assert.equal(unbound.miniProgramBound, false);
+  assert.equal(unbound.canApprove, true, "reviewer can still reject");
+  assert.match(unbound.approvalBlockedReason, /绑定小程序/);
+  assert.equal((await s.review()).response.status, 409);
+  await s.setTestMemberships([{ ...original, id: "different-member" }]);
+  const rebound = await reviewDetail();
+  assert.equal(rebound.miniProgramBound, true);
+  assert.match(rebound.approvalBlockedReason, /会员已变更/);
+  assert.doesNotMatch(JSON.stringify(rebound), /member-one|different-member/);
+  assert.equal((await s.review()).response.status, 409);
+  assert.deepEqual(await s.readPersistedState(), pending);
+  await s.setTestMemberships([]);
+  ok(await s.review({ decision: "reject", note: "请核对会员后重提" }));
+  assert.equal((await s.read()).newCustomerApproval.status, "rejected");
+});
+
+test("prior purchases under the same member block applications without leaking the former profile", async t => {
+  const data = fixture();
+  const old = { ...data.state.orders[0], id: "hidden-order", siteId: "jiangyin", orderNo: "PRIVATE-OLD", customerId: "former-id",
+    createdAt: "2026-10-01T08:00:00+08:00" };
+  data.state.orders.push(old);
+  const s = await setup(t, data);
+  const check = async member => {
+    await s.setTestMemberships([{ id: "anonymous-membership", customerId: "new-customer", ...member }]);
+    const res = await s.request("/api/orders/new-customer/detail?orderId=ORDER-PENDING", { token: s.owner });
+    ok(res);
+    assert.doesNotMatch(JSON.stringify(res.body), /PRIVATE-OLD|former-id|hidden-order|anonymous-membership/);
+    return res.body;
+  };
+  const prior = await check({ previousProfiles: { "former-id": "2026-10-01T08:30:00+08:00" } });
+  assert.equal(prior.hasPriorOrder, true);
+  assert.equal(prior.canRequest, false);
+  assert.match(prior.requestBlockedReason, /老客/);
+  assert.equal((await s.submit()).response.status, 409);
+  const later = await check({ previousProfiles: { "former-id": "2026-10-01T07:30:00+08:00" } });
+  assert.equal(later.hasPriorOrder, false);
+  assert.equal(later.canRequest, true);
+  assert.equal((await check({ existingCustomer: true })).canRequest, false);
+});

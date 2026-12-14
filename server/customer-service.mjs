@@ -232,7 +232,7 @@ async function review({ client, stateId, customers, actor, candidates, canReview
   return { request: requestView(row) };
 }
 
-export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson }) {
+export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder }) {
   const path = "/api/customers/service-owners";
   const reviewPath = /^\/api\/customers\/service-owners\/requests\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/review$/i;
   return async (req, res, url) => {
@@ -270,8 +270,9 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
           WHERE state_id=$1 AND customer_id=$2`, [stateId, customerId]);
         const bindings = rows.map(row => ({ customerId, ownerId: row.owner_id,
           ownerName: nameOf(people.get(row.owner_id)) || row.owner_name, isMine: row.owner_id === actor.id }));
+        const miniProgramBound = await isBoundForOrder(client, customerId);
         await client.query("COMMIT");
-        reply(200, { ok: true, bindings });
+        reply(200, { ok: true, bindings, miniProgramBound });
         return true;
       }
       const candidates = new Map();

@@ -16,7 +16,7 @@ before(async () => {
 after(async () => { await server?.close(); });
 
 const attachment = { id: "evidence-1", originalName: "客户聊天.png", mime: "image/jpeg", size: 1234, createdAt: "2026-11-02T03:00:00.000Z" };
-const detail = overrides => ({ orderId: "order-1", canRequest: true, canApprove: false, linkedCustomer: { id: "customer-1", name: "客户" }, approval: null, currentOrder: { id: "order-1", customerId: "customer-1", contactPerson: "负责人" }, customerEvidence: { identityKnown: true, otherOrderCount: 0, priorOrders: [] }, policyEffectiveDate: "2026-10-01", ...overrides });
+const detail = overrides => ({ orderId: "order-1", canRequest: true, canApprove: false, miniProgramBound: true, hasPriorOrder: false, linkedCustomer: { id: "customer-1", name: "客户" }, approval: null, currentOrder: { id: "order-1", customerId: "customer-1", contactPerson: "负责人" }, customerEvidence: { identityKnown: true, otherOrderCount: 0, priorOrders: [] }, policyEffectiveDate: "2026-10-01", ...overrides });
 const approval = { status: "pending", requestId: "request-1", version: 1, reason: "这是首次成交依据", requestedAt: attachment.createdAt, requestedBy: "sales-a", evidenceAttachments: [attachment] };
 const renderPanel = value => renderToStaticMarkup(createElement(Panel, { orderId: "order-1", initialDetail: detail(value) }));
 
@@ -110,6 +110,7 @@ test("private previews fetch authenticated blobs, reject unauthorized and unsafe
 
 test("new request requires WeChat proof with explicit clarity, format, size and draft limits", () => {
   const markup = renderPanel({});
+  assert.match(markup, /已绑定小程序会员/);
   assert.match(markup, /添加微信证明.*必填，至少1张/);
   assert.match(markup, /系统不会自动识别图片真伪/);
   assert.match(markup, /multiple=""/);
@@ -117,6 +118,60 @@ test("new request requires WeChat proof with explicit clarity, format, size and 
   assert.match(markup, /HEIC.*文字清晰/);
   assert.match(markup, /24 小时内可恢复/);
   assert.match(markup, /min-h-11/);
+});
+
+test("unbound and returning customers cannot prepare proof or apply, including a rejected notification", () => {
+  for (const blocked of [
+    { miniProgramBound: false },
+    { miniProgramBound: undefined },
+    { hasPriorOrder: true },
+    { hasPriorOrder: undefined },
+    { canViewEvidence: false },
+    { requestBlockedReason: "历史时间不明，暂时无法核实首单" },
+  ]) {
+    const value = detail({ ...blocked, draftEvidenceAttachments: [attachment] });
+    const markup = renderPanel(value);
+    assert.doesNotMatch(markup, /type="file"|添加图片凭证|申请新客首单审批|客户聊天.png|new-customer-request-reason/);
+    const notice = parser({ notification: { newCustomerReview: {
+      ...value, approval: { ...approval, status: "rejected" },
+    } } });
+    assert.deepEqual(notice.draftEvidenceAttachments, []);
+    const rejected = renderPanel(notice);
+    assert.doesNotMatch(rejected, /重新提交申请|type="file"|删除凭证/);
+    if (blocked.canViewEvidence !== false) {
+      assert.match(rejected, /上次申请图片凭证/);
+      assert.match(rejected, /重新核对/);
+    }
+  }
+  assert.match(renderPanel({ miniProgramBound: false }), /未绑定小程序会员.*客户管理.*小程序会员关联/);
+  const old = renderPanel({ hasPriorOrder: true, miniProgramBound: false, canRequest: false });
+  assert.match(old, /老客.*更早的有效订单/);
+  assert.doesNotMatch(old, /小程序会员关联|申请新客首单审批/);
+  const unknown = renderPanel({ canRequest: false, requestBlockedReason: "无法确认创建时间" });
+  assert.match(unknown, /无法确认创建时间/);
+  assert.doesNotMatch(unknown, /老客/);
+});
+
+test("later orders alone do not block the first order", () => {
+  const first = renderPanel({ customerEvidence: { identityKnown: true, otherOrderCount: 3, priorOrders: [] } });
+  assert.match(first, /申请新客首单审批/);
+  assert.doesNotMatch(first, /老客/);
+});
+
+test("pending applications still allow a reasoned rejection when the binding or first order check fails", () => {
+  for (const blocked of [{ miniProgramBound: false }, { hasPriorOrder: true }, { approvalBlockedReason: "未能核实订单时间" }]) {
+    const markup = renderPanel({ ...blocked, canRequest: false, canApprove: true, approval });
+    assert.match(markup, /暂不能批准/);
+    assert.match(markup, /驳回时必填/);
+    assert.match(markup, /驳回申请/);
+    const buttons = markup.match(/<button[^>]*>[^]*?<\/button>/g);
+    assert.match(buttons.find(button => button.includes("批准并采用")), /disabled=""/);
+    assert.doesNotMatch(buttons.find(button => button.includes("重新核对")), /disabled=""/);
+    assert.doesNotMatch(markup, /type="file"|申请新客首单审批/);
+  }
+  const historical = renderPanel({ miniProgramBound: false, hasPriorOrder: true, approval: { ...approval, status: "approved" } });
+  assert.match(historical, /历史已批准记录保留原审批结果/);
+  assert.doesNotMatch(historical, /重新核对|暂不能批准|老客|小程序会员关联|驳回申请|申请新客首单审批/);
 });
 
 test("submitted evidence is readonly in pending/approved states; rejected reapply starts with empty new drafts", () => {
@@ -166,8 +221,8 @@ test("components retain cancellation, objectURL cleanup, guarded store callbacks
   assert.match(gallery, /controller\.abort\(\)/); assert.match(gallery, /isNewCustomerSessionCurrent\(session\)/);
   assert.match(panel, /evidenceBusyRef\.current/);
   assert.match(panel, /evidenceIds: draftEvidenceRef\.current\.map/);
-  assert.match(panel, /notificationId && !fromOrderEndpoint && nextDetail.canRequest && nextDetail.draftEvidenceAttachments === undefined/);
-  assert.match(panel, /initialDetail.canRequest && initialDetail.draftEvidenceAttachments === undefined/);
+  assert.match(panel, /notificationId && !fromOrderEndpoint && newCustomerRequestAvailable\(nextDetail\) && nextDetail.draftEvidenceAttachments === undefined/);
+  assert.match(panel, /newCustomerRequestAvailable\(initialDetail\) && initialDetail.draftEvidenceAttachments === undefined/);
   assert.match(panel, /if \(!mutationCurrent\(session\)\) return/);
   assert.match(panel, /onOrderUpdated\?\.\(order, session\)/);
   assert.match(panel, /key=\{JSON\.stringify\(\[props.orderId, props.notificationId, props.approvalRequestId, sessionKey\]\)\}/);

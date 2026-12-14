@@ -7,7 +7,8 @@ const admin = { id: "admin", username: "admin", name: "管理员", accountEnable
 const order = { id: "o1", customerId: "c1", contactPersonnelId: "owner", createdAt: "2026-10-01T00:00:00", date: "2020-01-01", status: "pending" };
 const state = { orders: [order], personnel: [owner, admin], customers: [{ id: "c1", name: "客户", wechat: "customer1" }] };
 const attachment = { id: `nce_${"a".repeat(32)}`, originalName: "添加微信.jpg", mime: "image/jpeg", size: 128, createdAt: now };
-const evidence = { evidenceAttachments: [attachment] };
+const membership = { key: "member-proof" };
+const evidence = { membership, evidenceAttachments: [attachment] };
 const apply = (o = order, s = state, a = owner) => planNewCustomerRequest(s, o, a, { reason: "已核实客户身份和首次购买", evidenceIds: [attachment.id], expectedApprovalVersion: 0 }, { requestId: "r1", now, ...evidence }).order;
 const approve = (o, s = state, extra = {}) => planNewCustomerReview(s, o, admin, { requestId: "r1", decision: "approve", expectedApprovalVersion: 1, ...extra }, now, evidence).order;
 
@@ -29,6 +30,17 @@ test("first order follows createdAt, never mutable date, and missing historic ti
   assert.equal(newCustomerOrderEvidence({ ...state, orders: [order, earlier] }, order).firstOrderId, "old");
   assert.throws(() => apply(order, { ...state, orders: [order, earlier] }), { code: "NEW_CUSTOMER_REQUEST_BLOCKED" });
   assert.equal(newCustomerOrderEvidence({ ...state, orders: [order, { ...earlier, createdAt: undefined }] }, order).firstOrderId, "");
+});
+
+test("cancelled purchases do not count, but uncertain history or a second approved claim blocks approval", () => {
+  const pending = apply();
+  const withOther = other => ({ ...state, orders: [pending, { ...order, id: "other", ...other }] });
+  const earlier = { createdAt: "2026-09-20T10:00:00+08:00" };
+  assert.equal(approve(pending, withOther({ ...earlier, status: "cancelled" })).newCustomerApproval.status, "approved");
+  assert.throws(() => approve(pending, withOther(earlier)), { code: "NEW_CUSTOMER_NOT_FIRST_ORDER" });
+  assert.throws(() => approve(pending, withOther({ createdAt: undefined })), /缺少可靠创建时间/);
+  assert.throws(() => approve(pending, withOther({ createdAt: now, newCustomerApproval: { status: "approved" } })),
+    { code: "NEW_CUSTOMER_ALREADY_APPROVED" });
 });
 
 test("owner submits pending only, admin approves, legacy tag and identity changes cannot earn the approved status", () => {
@@ -57,8 +69,8 @@ test("unlinked customers cannot bypass required profiles by manual confirmation;
 
 test("verified proof is mandatory for new submissions and pending approvals but historical approved qualification is unchanged", () => {
   const request = { reason: "已核实客户身份和首次购买", expectedApprovalVersion: 0 };
-  assert.throws(() => planNewCustomerRequest(state, order, owner, request, { requestId: "r1", now }), { code: "NEW_CUSTOMER_EVIDENCE_REQUIRED" });
-  assert.throws(() => planNewCustomerRequest(state, order, owner, { ...request, evidenceIds: [attachment.id] }, { requestId: "r1", now }), { code: "NEW_CUSTOMER_EVIDENCE_UNVERIFIED" });
+  assert.throws(() => planNewCustomerRequest(state, order, owner, request, { requestId: "r1", now, membership }), { code: "NEW_CUSTOMER_EVIDENCE_REQUIRED" });
+  assert.throws(() => planNewCustomerRequest(state, order, owner, { ...request, evidenceIds: [attachment.id] }, { requestId: "r1", now, membership }), { code: "NEW_CUSTOMER_EVIDENCE_UNVERIFIED" });
   const pending = apply(); pending.newCustomerApproval.evidenceAttachments = [];
   assert.throws(() => approve(pending), { code: "NEW_CUSTOMER_EVIDENCE_REQUIRED" });
   assert.throws(() => planNewCustomerRequest(state, pending, owner, request, { requestId: "r2", now }), { code: "NEW_CUSTOMER_EVIDENCE_REQUIRED" });

@@ -69,16 +69,19 @@ export function assertNewCustomerCustomerUnchanged(currentOrder, nextOrder) {
   }
 }
 
+const compareOrders = (a, b) => commissionOrderCreatedAtMs(a) - commissionOrderCreatedAtMs(b)
+  || text(a.orderNo).localeCompare(text(b.orderNo)) || text(a.id).localeCompare(text(b.id));
+
 export function newCustomerOrderEvidence(state = {}, order = {}) {
   const customerId = text(order.customerId);
   const candidates = customerId ? list(state.orders).filter((item) => text(item?.customerId) === customerId && item?.status !== "cancelled")
-    .sort((a, b) => commissionOrderCreatedAtMs(a) - commissionOrderCreatedAtMs(b) || text(a.orderNo).localeCompare(text(b.orderNo)) || text(a.id).localeCompare(text(b.id))) : [];
+    .sort(compareOrders) : [];
   const creationTimesKnown = candidates.every((item) => Number.isFinite(commissionOrderCreatedAtMs(item)));
   const others = candidates.filter((item) => text(item.id) !== text(order.id));
   return {
     customerId, identityKnown: Boolean(customerId), creationTimesKnown, firstOrderId: creationTimesKnown ? text(candidates[0]?.id) : "", otherOrderCount: others.length,
     priorOrders: others.slice(0, 20).map(({ id, orderNo, date, status }) => ({ id, orderNo, date, status })),
-    warning: customerId ? !creationTimesKnown ? "同客户历史订单缺少可靠创建时间，无法认定首单，请先核对历史记录。" : "仅按现有客户档案核对；请同时确认没有重复客户档案或线下历史交易。"
+    warning: customerId ? !creationTimesKnown ? "同客户历史订单缺少可靠创建时间，无法认定首单，请先核对历史记录。" : "下方仅显示当前档案下有权查看的订单。请同时核实线下历史交易。"
       : "此订单没有关联客户档案，请先创建并关联真实客户档案；管理员确认不能替代客户档案。",
   };
 }
@@ -103,26 +106,64 @@ export function isApprovedNewCustomerOrder(state, order) {
   } catch { return false; }
 }
 
-function requestBlock(state, order, account) {
+// Membership is loaded from the server for a specific order, never from the
+// posted order or customer. Past profiles affect eligibility only: do not
+// expose their identifiers or orders, or recalculate historical commissions.
+function firstPurchaseCheck(state, order, membership) {
+  const customerId = text(order.customerId);
+  let hasPriorOrder = false, uncertain = false, alreadyApproved = false;
+  const previous = membership?.previousProfiles ?? {};
+  const currentTime = commissionOrderCreatedAtMs(order);
+  for (const other of list(state.orders)) {
+    const id = text(other?.customerId);
+    if (!id || other.status === "cancelled" || text(other.id) === text(order.id)) continue;
+    const former = id !== customerId;
+    if (former && !Object.hasOwn(previous, id)) continue;
+    const time = commissionOrderCreatedAtMs(other);
+    // Subsequent purchases under the former profile may belong to someone else.
+    if (former && time > Date.parse(previous[id])) continue;
+    if (!Number.isFinite(time)) uncertain = true;
+    else if (Number.isFinite(currentTime) && compareOrders(other, order) < 0) hasPriorOrder = true;
+    if (other.newCustomerApproval?.status === "approved") alreadyApproved = true;
+  }
+  let reason = "", code = "NEW_CUSTOMER_REQUEST_BLOCKED";
+  if (!membership?.key) reason = "该客户档案尚未绑定小程序，请在客户管理中完成小程序会员关联后重新核对。";
+  else if (hasPriorOrder) {
+    reason = "该客户已有更早的非取消订单，属于老客，不能重复申请新客提成。";
+    code = "NEW_CUSTOMER_NOT_FIRST_ORDER";
+  } else if (alreadyApproved) {
+    reason = "该会员已有其他获批的新客订单，不能重复申请。";
+    code = "NEW_CUSTOMER_ALREADY_APPROVED";
+  } else if (membership.declaredExisting) reason = "该会员已登记为老客，不能申请新客提成。";
+  else if (uncertain) reason = "历史订单缺少可靠创建时间，无法认定首单，请先核对历史记录。";
+  return { reason, hasPriorOrder, code };
+}
+
+function approvalMembershipBlock(check, approval, membership) {
+  if (check.reason) return check.reason;
+  return approval?.membershipKey && approval.membershipKey !== membership?.key
+    ? "申请时关联的小程序会员已变更，请驳回后重新核对。" : "";
+}
+
+function requestBlock(state, order, account, check) {
   if (!isCommissionEligibleOrder(order)) return "仅 2026 年 10 月 1 日起创建的订单适用；缺少可靠创建时间的历史订单请先核对";
   if (order?.status === "cancelled") return "已取消订单不能申请新客提成";
   const owner = resolveNewCustomerOrderOwner(state.personnel, order);
   if (!owner || !isPersonnelAccountEnabled(owner)) return "订单负责人未关联唯一启用账号，请先核对负责人";
   if (text(owner.id) !== text(account?.id) || text(owner.username) !== text(account?.username)) return "仅该订单负责人本人可以申请新客提成";
   try { requireCustomerProfile(state, order); } catch (error) { return error.message; }
-  const evidence = newCustomerOrderEvidence(state, order);
-  if (evidence.identityKnown && evidence.firstOrderId !== text(order.id)) return "该客户已有更早的非取消订单，本订单不能申请新客首单提成";
+  if (check.reason) return check.reason;
   if (order?.newCustomerApproval?.status === "pending") return "已有待处理申请，请等待管理员审批";
   if (isApprovedNewCustomerOrder(state, order)) return "新客提成申请已批准";
   return "";
 }
 
-export function assertCanUploadNewCustomerEvidence(state, order, account) {
+export function assertCanUploadNewCustomerEvidence(state, order, account, membership) {
   const owner = resolveNewCustomerOrderOwner(state.personnel, order);
   if (!owner || text(owner.id) !== text(account?.id) || text(owner.username) !== text(account?.username)) {
     fail(403, "NEW_CUSTOMER_OWNER_REQUIRED", "仅该订单负责人本人可以上传新客凭证");
   }
-  const blocked = requestBlock(state, order, account);
+  const blocked = requestBlock(state, order, account, firstPurchaseCheck(state, order, membership));
   if (blocked) fail(409, "NEW_CUSTOMER_REQUEST_BLOCKED", blocked);
 }
 
@@ -135,8 +176,9 @@ export function canViewNewCustomerEvidence(state, order, account, record = null)
       : text(order.newCustomerApproval?.requestedBy) === text(account.username))));
 }
 
-export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, { canUpdateOrder = true, canCreateCustomer = false } = {}) {
-  const requestBlockedReason = requestBlock(state, order, account);
+export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, { canUpdateOrder = true, canCreateCustomer = false, membership } = {}) {
+  const check = firstPurchaseCheck(state, order, membership);
+  const requestBlockedReason = requestBlock(state, order, account, check);
   const approval = order.newCustomerApproval ?? null;
   const customerEvidence = newCustomerOrderEvidence(state, order);
   const customerBlockedReason = newCustomerCustomerManagementBlock(state, order, account) || (!canUpdateOrder ? "当前账号没有订单修改权限，请联系管理员关联客户" : "");
@@ -148,6 +190,7 @@ export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, 
     try {
       requireCustomerProfile(state, order);
       if (!list(approval.evidenceAttachments).length) fail(400, "NEW_CUSTOMER_EVIDENCE_REQUIRED", "此申请缺少添加微信的证明图片，请驳回后补充重提");
+      approvalBlockedReason = approvalMembershipBlock(check, approval, membership);
     } catch (error) { approvalBlockedReason = error.message; }
   }
   if (account?.accessRole !== "admin") {
@@ -159,6 +202,8 @@ export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, 
   }
   return {
     orderId: text(order.id), approval, canRequest: !requestBlockedReason, requestBlockedReason,
+    miniProgramBound: Boolean(linkedCustomer && membership?.key),
+    hasPriorOrder: Boolean(linkedCustomer && check.hasPriorOrder),
     canViewEvidence: canViewNewCustomerEvidence(state, order, account),
     canApprove: approval?.status === "pending" && account?.accessRole === "admin" && isPersonnelAccountEnabled(account),
     linkedCustomer, canManageCustomer: !customerBlockedReason, canCreateCustomer: !customerBlockedReason && canCreateCustomer,
@@ -179,7 +224,7 @@ function requireVersion(order, body) {
   }
 }
 
-export function planNewCustomerRequest(state, order, account, body, { requestId, now = new Date().toISOString(), evidenceAttachments = [] }) {
+export function planNewCustomerRequest(state, order, account, body, { requestId, now = new Date().toISOString(), evidenceAttachments = [], membership }) {
   const reason = text(body.reason);
   const evidenceIds = normalizeNewCustomerEvidenceIds(body.evidenceIds);
   if (reason.length < 5 || reason.length > 1000) fail(400, "NEW_CUSTOMER_REASON_REQUIRED", "请填写新客身份识别依据和申请说明（5 至 1000 字）");
@@ -190,9 +235,14 @@ export function planNewCustomerRequest(state, order, account, body, { requestId,
   const previous = order.newCustomerApproval;
   // Validate before pending retry idempotency: legacy incomplete requests are not valid new submissions.
   requireCustomerProfile(state, order);
-  const blocked = requestBlock(state, order, account);
+  const check = firstPurchaseCheck(state, order, membership);
+  const blocked = requestBlock(state, order, account, check);
   if (blocked && previous?.status !== "pending") fail(409, "NEW_CUSTOMER_REQUEST_BLOCKED", blocked);
   requireVerifiedEvidence(evidenceIds, evidenceAttachments);
+  if (previous?.status === "pending") {
+    const conflict = approvalMembershipBlock(check, previous, membership);
+    if (conflict) fail(409, "NEW_CUSTOMER_REQUEST_BLOCKED", conflict);
+  }
   if (previous?.status === "pending" && identityMatches(state, order, previous) && previous.reason === reason &&
       JSON.stringify(list(previous.evidenceAttachments).map((item) => item.id)) === JSON.stringify(evidenceIds)) return { order, unchanged: true };
   requireVersion(order, body);
@@ -200,13 +250,13 @@ export function planNewCustomerRequest(state, order, account, body, { requestId,
   const approval = {
     status: "pending", requestId, requestedAt: now, requestedBy: text(account.username), requestedByName: text(account.name || account.username),
     reason, customerId: text(order.customerId), customerSnapshot: customerSnapshot(state, order), contactPersonnelId: text(owner.id),
-    evidenceAttachments: evidenceAttachments.map(newCustomerEvidenceMetadata),
+    membershipKey: membership.key, evidenceAttachments: evidenceAttachments.map(newCustomerEvidenceMetadata),
     version: newCustomerApprovalVersion(order) + 1,
   };
   return { order: { ...order, newCustomerApproval: approval }, unchanged: false };
 }
 
-export function planNewCustomerReview(state, order, account, body, now = new Date().toISOString(), { evidenceAttachments = [] } = {}) {
+export function planNewCustomerReview(state, order, account, body, now = new Date().toISOString(), { evidenceAttachments = [], membership } = {}) {
   if (account?.accessRole !== "admin" || !isPersonnelAccountEnabled(account)) fail(403, "NEW_CUSTOMER_ADMIN_REQUIRED", "仅启用中的管理员可以审批新客提成");
   if (!["approve", "reject"].includes(body.decision)) fail(400, "NEW_CUSTOMER_DECISION_INVALID", "请选择批准或驳回");
   const previous = order.newCustomerApproval;
@@ -223,12 +273,9 @@ export function planNewCustomerReview(state, order, account, body, now = new Dat
     requireCustomerProfile(state, order);
     requireVerifiedEvidence(normalizeNewCustomerEvidenceIds(list(previous.evidenceAttachments).map((item) => item.id)), evidenceAttachments);
     if (!identityMatches(state, order, previous)) fail(409, "NEW_CUSTOMER_IDENTITY_CONFLICT", "订单客户或负责人已变化，请驳回原申请后重新提交");
-    const evidence = newCustomerOrderEvidence(state, order);
-    if (evidence.identityKnown && evidence.firstOrderId !== text(order.id)) fail(409, "NEW_CUSTOMER_NOT_FIRST_ORDER", "客户已有更早的非取消订单，不能批准本订单为新客首单");
-    if (evidence.identityKnown && list(state.orders).some((other) => text(other.id) !== text(order.id) && other.status !== "cancelled" &&
-        text(other.customerId) === evidence.customerId && other.newCustomerApproval?.status === "approved")) {
-      fail(409, "NEW_CUSTOMER_ALREADY_APPROVED", "该客户已有其他获批的新客订单，不能重复批准");
-    }
+    const check = firstPurchaseCheck(state, order, membership);
+    const conflict = approvalMembershipBlock(check, previous, membership);
+    if (conflict) fail(409, check.code, conflict);
   }
   return { unchanged: false, order: { ...order, newCustomerApproval: {
     ...previous, status, reviewedAt: now, reviewedBy: text(account.username), reviewedByName: text(account.name || account.username), reviewNote: note,

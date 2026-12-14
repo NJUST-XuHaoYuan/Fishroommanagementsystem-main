@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
@@ -26,6 +27,61 @@ test("a successful empty lookup is the only way to establish that no customer ow
     [{ ...binding, ownerId: " " }], [{ ...binding, ownerName: null }], [{ ...binding, isMine: "true" }]]) {
     assert.throws(() => service.readCustomerService({ ok: true, bindings }, "customer"));
   }
+});
+
+test("new orders need an explicit top-level mini-program binding even for customers without an owner", () => {
+  for (const bindings of [[], [{ ...binding, miniProgramBound: true }]]) {
+    const read = fields => lookup(service.readOrderCustomerLookup({ ok: true, bindings, ...fields }, "customer"));
+    assert.equal(service.orderMembershipBlock(read({ miniProgramBound: true })), "");
+    assert.match(service.orderMembershipBlock(read({ miniProgramBound: false })), /尚未绑定小程序/);
+    for (const miniProgramBound of [undefined, null, 1, "true", {}, []]) {
+      const unverified = read({ miniProgramBound });
+      assert.match(service.orderMembershipBlock(unverified), /未能核实/);
+      assert.equal(service.customerServiceBlock(unverified, "link", "sales"), "");
+    }
+    assert.equal(service.customerServiceBlock(read({ miniProgramBound: false }), "link", "sales"), "");
+  }
+  const response = { ok: true, bindings: [binding], miniProgramBound: true };
+  assert.throws(() => service.readOrderCustomerLookup(response, "different"));
+  const confirmed = service.readOrderCustomerLookup(response, "customer");
+  assert.match(service.customerServiceBlock(lookup(confirmed), "create", "different"), /本人建单/);
+  assert.match(service.orderMembershipBlock(lookup({ ...confirmed, loading: true })), /正在核对/);
+  assert.match(service.orderMembershipBlock(lookup({ ...confirmed, error: "网络中断" })), /未能核实/);
+});
+
+test("only unbound customers offer the authorized membership dialog, with an in-place retry", () => {
+  const review = createElement("button", {}, "打开会员申请");
+  const render = (data, action) => renderToStaticMarkup(createElement(service.OrderCustomerMembership, { service: lookup(data), review: action }));
+  const ready = render({ miniProgramBound: true }, review);
+  assert.match(ready, /已绑定小程序/);
+  assert.doesNotMatch(ready, /<button/);
+  const unbound = render({ miniProgramBound: false }, review);
+  assert.match(unbound, /role="alert"/);
+  assert.match(unbound, /客户管理 → 小程序会员关联/);
+  assert.match(unbound, /打开会员申请/);
+  assert.match(unbound, /重新核对/);
+  const unauthorized = render({ miniProgramBound: false }, null);
+  assert.match(unauthorized, /客服或管理员/);
+  assert.doesNotMatch(unauthorized, /打开会员申请/);
+  const unknown = render({}, review);
+  assert.match(unknown, /未能核实/);
+  assert.match(unknown, /重新核对/);
+  assert.doesNotMatch(unknown, /尚未绑定|打开会员申请/);
+});
+
+test("desktop and mobile use the same guarded order form, with platform-only orders exempt", async () => {
+  const source = await readFile(new URL("./OrdersView.tsx", import.meta.url), "utf8");
+  const form = source.slice(source.indexOf("function NewOrderDialog("), source.indexOf("// ─── Main View"));
+  assert.equal(source.match(/<NewOrderDialog /g)?.length, 2);
+  assert.match(form, /const customerId = platformOrder \? "" : selectedCustomerId/);
+  assert.match(form, /customerId \? ownerBlock \|\| orderMembershipBlock\(service\) : ""/);
+  assert.match(form, /if \(customerBlock\) return customerBlock/);
+  assert.equal(form.match(/const error = basicError\(\)/g)?.length, 2);
+  assert.match(form, /Boolean\(customerBlock\)\} onClick=\{continueToShipping\}/);
+  assert.match(form, /Boolean\(customerBlock\)\} onClick=\{save\}/);
+  assert.match(form, /!ownerBlock && canManageMiniMemberships\(state.user\?\.role, permission.canCreate\)/);
+  assert.match(form, /setCustomerId\(createdCustomer.id\)/);
+  assert.match(form, /\[403, 409\].*\{\s*service.retry\(\);\s*goToStep\(2\)/);
 });
 
 test("both creation and linking fail closed during loading and lookup failures", () => {

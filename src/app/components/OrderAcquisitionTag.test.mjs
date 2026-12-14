@@ -37,6 +37,8 @@ function detail(overrides = {}) {
     approval: null,
     canRequest: true,
     canApprove: false,
+    miniProgramBound: true,
+    hasPriorOrder: false,
     linkedCustomer: { id: "customer-1", name: "核对客户", phone: "", wechat: "", douyin: "" },
     customerEvidence: {
       customerId: "customer-1",

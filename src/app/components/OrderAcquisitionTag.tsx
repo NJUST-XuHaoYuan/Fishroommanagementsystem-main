@@ -140,7 +140,7 @@ export function OrderAcquisitionTag({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold">新客首单提成</h3>
-          <p className="mt-1 text-xs text-muted-foreground">负责人发起申请，管理员核验后生效。</p>
+          <p className="mt-1 text-xs text-muted-foreground">客户绑定小程序后，订单负责人可为符合条件的首单申请提成，由管理员审核。</p>
         </div>
         <OrderAcquisitionBadge
           marked={order.isAcquisitionOrder}

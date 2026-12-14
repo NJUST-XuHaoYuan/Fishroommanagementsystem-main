@@ -40,6 +40,8 @@ export type NewCustomerApprovalDetail = {
   approval?: NewCustomerApprovalRecord | null;
   canRequest: boolean;
   canApprove: boolean;
+  miniProgramBound: boolean;
+  hasPriorOrder: boolean;
   canViewEvidence?: boolean;
   linkedCustomer?: { id: string; name: string; phone?: string; wechat?: string; douyin?: string } | null;
   canManageCustomer?: boolean;
@@ -81,6 +83,33 @@ function objectValue(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+type NewCustomerChecks = {
+  identityKnown?: boolean;
+  customerId?: string;
+  miniProgramBound?: boolean;
+  hasPriorOrder?: boolean;
+};
+
+export function newCustomerChecks(detail: NewCustomerApprovalDetail | null) {
+  const customerId = detail?.currentOrder.customerId;
+  const linkedCustomer = detail?.linkedCustomer;
+  const identityKnown = detail?.canViewEvidence !== false && detail?.customerEvidence.identityKnown === true &&
+    typeof customerId === "string" && Boolean(customerId.trim()) && linkedCustomer?.id === customerId &&
+    typeof linkedCustomer.name === "string" && Boolean(linkedCustomer.name.trim());
+  return { identityKnown, customerId, miniProgramBound: detail?.miniProgramBound, hasPriorOrder: detail?.hasPriorOrder };
+}
+
+function newCustomerChecksPassed(checks: NewCustomerChecks): boolean {
+  return checks.identityKnown === true && Boolean(checks.customerId?.trim()) &&
+    checks.miniProgramBound === true && checks.hasPriorOrder === false;
+}
+
+/** Reuse the same gate for private drafts, the uploader and the application form. */
+export function newCustomerRequestAvailable(detail: NewCustomerApprovalDetail | null): boolean {
+  return detail?.canRequest === true && !detail.requestBlockedReason && (!detail.approval || detail.approval.status === "rejected") &&
+    newCustomerChecksPassed(newCustomerChecks(detail));
+}
+
 /** Supports both the order endpoint and the nested notification-detail contract. */
 export function newCustomerApprovalDetailFromPayload(payload: unknown): NewCustomerApprovalDetail | null {
   const root = objectValue(payload);
@@ -96,7 +125,10 @@ export function newCustomerApprovalDetailFromPayload(payload: unknown): NewCusto
   return {
     ...candidate,
     ...(approval ? { approval: { ...approval, evidenceAttachments: normalizeNewCustomerEvidence(approval.evidenceAttachments) } } : {}),
-    ...(candidate.draftEvidenceAttachments !== undefined ? { draftEvidenceAttachments: candidate.canRequest === true ? normalizeNewCustomerEvidence(candidate.draftEvidenceAttachments) : [] } : {}),
+    ...(candidate.draftEvidenceAttachments !== undefined ? {
+      draftEvidenceAttachments: newCustomerRequestAvailable(candidate as NewCustomerApprovalDetail)
+        ? normalizeNewCustomerEvidence(candidate.draftEvidenceAttachments) : [],
+    } : {}),
   } as NewCustomerApprovalDetail;
 }
 
@@ -104,16 +136,13 @@ export function newCustomerRequestActionReady({
   orderId,
   canRequest,
   reason,
-  identityKnown,
-  customerId,
   evidenceCount,
   processing,
-}: {
+  ...checks
+}: NewCustomerChecks & {
   orderId?: unknown;
   canRequest?: boolean;
   reason?: unknown;
-  identityKnown?: boolean;
-  customerId?: string;
   evidenceCount?: number;
   processing?: boolean;
 }): boolean {
@@ -121,7 +150,7 @@ export function newCustomerRequestActionReady({
   return Boolean(
     String(orderId ?? "").trim() &&
     canRequest === true &&
-    identityKnown === true && Boolean(customerId?.trim()) && Number(evidenceCount) >= 1 && Number(evidenceCount) <= 6 &&
+    newCustomerChecksPassed(checks) && Number(evidenceCount) >= 1 && Number(evidenceCount) <= 6 &&
     normalizedReason.length >= 5 &&
     normalizedReason.length <= 1000 &&
     !processing
@@ -133,18 +162,15 @@ export function newCustomerReviewActionReady({
   decision,
   canApprove,
   note,
-  identityKnown,
-  customerId,
   evidenceCount,
   approvalBlockedReason,
   processing,
-}: {
+  ...checks
+}: NewCustomerChecks & {
   requestId?: unknown;
   decision?: unknown;
   canApprove?: boolean;
   note?: unknown;
-  identityKnown?: boolean;
-  customerId?: string;
   evidenceCount?: number;
   approvalBlockedReason?: string;
   processing?: boolean;
@@ -153,7 +179,7 @@ export function newCustomerReviewActionReady({
   if (!String(requestId ?? "").trim() || canApprove !== true || processing) return false;
   if (normalizedDecision === "reject") return Boolean(String(note ?? "").trim());
   if (normalizedDecision !== "approve") return false;
-  return identityKnown === true && Boolean(customerId?.trim()) && Number(evidenceCount) >= 1 && Number(evidenceCount) <= 6 && !approvalBlockedReason;
+  return newCustomerChecksPassed(checks) && Number(evidenceCount) >= 1 && Number(evidenceCount) <= 6 && !approvalBlockedReason;
 }
 
 export function createLatestRequestCoordinator(): LatestRequestCoordinator {

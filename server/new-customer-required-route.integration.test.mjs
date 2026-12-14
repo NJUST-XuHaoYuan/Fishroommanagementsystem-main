@@ -39,6 +39,11 @@ test("real customer and private proof are both required; create-and-link only ch
   let after = await s.readPersistedState();
   assert.deepEqual(after.stock, before.stock); assert.deepEqual(after.shipments, before.shipments); assert.deepEqual(after.commissionLedgerV1, before.commissionLedgerV1);
   assert.equal(after.customers.length, before.customers.length + 1); assert.deepEqual(after.customers.at(-1), customer);
+  const blocked = await s.submit([], { miniProgramBound: true, membership: { key: "forged" } });
+  assert.equal(blocked.response.status, 409);
+  assert.match(blocked.body.error, /绑定小程序/);
+  assert.deepEqual(await s.readPersistedState(), after);
+  await s.setTestMemberships([{ customerId: customer.id }]);
   assert.equal((await s.submit()).body.code, "NEW_CUSTOMER_EVIDENCE_REQUIRED");
   assert.equal((await s.submit([], { evidenceAttachments: [{ id: "fake" }], confirmCustomerIdentity: true })).body.code, "NEW_CUSTOMER_EVIDENCE_REQUIRED");
   const proof = await uploadRequiredProof(s, s.owner, orderId); ok(await s.submit([proof.id])); ok(await s.review());
@@ -174,5 +179,19 @@ test("customer lookup is authorized, bounded, allowlisted and does not expose or
   assert.deepEqual(Object.keys(exact.body.customers[0]).sort(), ["id", "name", "phone", "wechat", "douyin"].sort());
   assert.doesNotMatch(JSON.stringify(result.body), /PRIVATE_|payments|approval|items|notes/);
   assert.equal((await s.request(path, { token: s.other })).response.status, 403);
+  assert.deepEqual(await s.readPersistedState(), before);
+});
+
+test("a platform customer without an approved membership cannot upload private new-customer evidence", async t => {
+  const data = fixture({ linked: true });
+  data.miniMemberships = [];
+  const s = await setup(t, data);
+  const before = await s.readPersistedState();
+  const res = await fetch(`${s.baseUrl}/api/orders/new-customer/evidence?orderId=${orderId}`, {
+    method: "POST", headers: { Authorization: `Bearer ${s.owner}`, "Content-Type": "image/png" },
+    body: Buffer.from("do not process uploads until membership is checked"),
+  });
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /绑定小程序/);
   assert.deepEqual(await s.readPersistedState(), before);
 });

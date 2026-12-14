@@ -24,6 +24,8 @@ test("new-customer detail parser accepts direct and notification payloads but re
     approval: null,
     canRequest: true,
     canApprove: false,
+    miniProgramBound: true,
+    hasPriorOrder: false,
     customerEvidence: { identityKnown: true, otherOrderCount: 0, priorOrders: [] },
     currentOrder: { id: "order-a", orderNo: "SO-1" },
     policyEffectiveDate: "2026-10-01",
@@ -36,27 +38,30 @@ test("new-customer detail parser accepts direct and notification payloads but re
   assert.equal(newCustomerApprovalDetailFromPayload({ ok: true, orderId: "order-a" }), null);
 });
 
-test("new-customer request requires linked customer, proof, authority and a 5 to 1000 character reason", () => {
-  const base = { orderId: "order-a", canRequest: true, identityKnown: true, customerId: "customer-a", evidenceCount: 1 };
+test("new-customer request requires a bound first order, proof, authority and a 5 to 1000 character reason", () => {
+  const base = { orderId: "order-a", canRequest: true, identityKnown: true, miniProgramBound: true, hasPriorOrder: false, customerId: "customer-a", evidenceCount: 1 };
   assert.equal(newCustomerRequestActionReady({ ...base, reason: "首次成交订单" }), true);
   assert.equal(newCustomerRequestActionReady({ ...base, reason: "首单" }), false);
   assert.equal(newCustomerRequestActionReady({ ...base, reason: "a".repeat(1001) }), false);
   assert.equal(newCustomerRequestActionReady({ ...base, reason: "首次成交订单", canRequest: false }), false);
   assert.equal(newCustomerRequestActionReady({ ...base, reason: "首次成交订单", processing: true }), false);
-  for (const missing of [{ identityKnown: false }, { customerId: "" }, { evidenceCount: 0 }, { evidenceCount: 7 }]) {
+  for (const missing of [{ identityKnown: false }, { customerId: "" }, { evidenceCount: 0 }, { evidenceCount: 7 },
+    { miniProgramBound: false }, { miniProgramBound: undefined }, { hasPriorOrder: true }, { hasPriorOrder: undefined }]) {
     assert.equal(newCustomerRequestActionReady({ ...base, reason: "首次成交订单", ...missing }), false);
   }
 });
 
-test("new-customer review cannot bypass customer or proof; rejection remains possible", () => {
-  const base = { requestId: "request-a", canApprove: true, customerId: "customer-a", evidenceCount: 1 };
+test("new-customer review cannot bypass customer, membership, order history or proof; rejection remains possible", () => {
+  const base = { requestId: "request-a", canApprove: true, miniProgramBound: true, hasPriorOrder: false, customerId: "customer-a", evidenceCount: 1 };
   assert.equal(newCustomerReviewActionReady({
     ...base,
     decision: "approve",
     identityKnown: true,
   }), true);
-  for (const missing of [{ customerId: "" }, { evidenceCount: 0 }, { evidenceCount: 7 }, { approvalBlockedReason: "资料缺失" }]) {
+  for (const missing of [{ customerId: "" }, { evidenceCount: 0 }, { evidenceCount: 7 }, { approvalBlockedReason: "资料缺失" },
+    { miniProgramBound: false }, { miniProgramBound: undefined }, { hasPriorOrder: true }, { hasPriorOrder: undefined }]) {
     assert.equal(newCustomerReviewActionReady({ ...base, decision: "approve", identityKnown: true, ...missing }), false);
+    assert.equal(newCustomerReviewActionReady({ ...base, decision: "reject", note: "不符合申请条件", ...missing }), true);
   }
   assert.equal(newCustomerReviewActionReady({ requestId: "request-a", canApprove: true, decision: "reject", note: "请补齐材料", identityKnown: false, evidenceCount: 0, approvalBlockedReason: "资料缺失" }), true);
   assert.equal(newCustomerReviewActionReady({

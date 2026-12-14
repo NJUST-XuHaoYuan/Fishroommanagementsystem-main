@@ -15,7 +15,9 @@ import { toast } from "sonner";
 import { authJsonHeaders } from "../utils/authSession";
 import {
   newCustomerApprovalDetailFromPayload,
+  newCustomerChecks,
   newCustomerRequestActionReady,
+  newCustomerRequestAvailable,
   newCustomerReviewActionReady,
   type NewCustomerApprovalDetail,
   type NewCustomerApprovalStatus,
@@ -126,14 +128,14 @@ function NewCustomerApprovalPanelContent({
   const [reviewNote, setReviewNote] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [linkedTarget, setLinkedTarget] = useState<NewCustomerLinkedTarget | null>(null);
-  const [draftEvidence, setDraftEvidence] = useState<NewCustomerEvidenceAttachment[]>(() => initialMatches && initialDetail?.canRequest ? normalizeNewCustomerEvidence(initialDetail.draftEvidenceAttachments) : []);
+  const [draftEvidence, setDraftEvidence] = useState<NewCustomerEvidenceAttachment[]>(() => newCustomerRequestAvailable(detail) ? normalizeNewCustomerEvidence(detail?.draftEvidenceAttachments) : []);
   const [evidenceBusy, setEvidenceBusy] = useState(false);
   const [customerBusy, setCustomerBusy] = useState(false);
   const customerBusyRef = useRef(false);
   const onCustomerBusyChange = useCallback((busy: boolean) => { customerBusyRef.current = busy; setCustomerBusy(busy); }, []);
   const evidenceBusyRef = useRef(false);
   const draftEvidenceRef = useRef(draftEvidence);
-  const draftsRestoredRef = useRef(initialMatches && initialDetail?.canRequest && initialDetail?.draftEvidenceAttachments !== undefined);
+  const draftsRestoredRef = useRef(newCustomerRequestAvailable(detail) && detail?.draftEvidenceAttachments !== undefined);
   const mountedRef = useRef(true);
   const ownerSessionRef = useRef(captureNewCustomerSession());
   const mutationControllerRef = useRef<AbortController | null>(null);
@@ -173,7 +175,7 @@ function NewCustomerApprovalPanelContent({
       if (!nextDetail) throw new Error("服务端未返回可核对的新客首单申请详情");
       // Notification snapshots do not load the private draft registry. Recover the
       // current applicant's drafts from the order endpoint before enabling upload.
-      if (notificationId && !fromOrderEndpoint && nextDetail.canRequest && nextDetail.draftEvidenceAttachments === undefined) {
+      if (notificationId && !fromOrderEndpoint && newCustomerRequestAvailable(nextDetail) && nextDetail.draftEvidenceAttachments === undefined) {
         if (controller.signal.aborted || !isNewCustomerSessionCurrent(session)) return;
         const orderResponse = await fetch(`/api/orders/new-customer/detail?orderId=${encodeURIComponent(orderId)}`, { headers: authJsonHeaders(), signal: controller.signal, cache: "no-store" });
         const orderPayload = await orderResponse.json().catch(() => ({}));
@@ -187,7 +189,7 @@ function NewCustomerApprovalPanelContent({
         String(nextDetail.approval?.requestId ?? "") !== String(approvalRequestId)
       ) throw new Error("站内信与当前审批申请不匹配，请刷新后重试");
       if (requestRef.current.sequence !== sequence || controller.signal.aborted || !isNewCustomerSessionCurrent(session)) return;
-      if (!draftsRestoredRef.current && nextDetail.canRequest) {
+      if (!draftsRestoredRef.current && newCustomerRequestAvailable(nextDetail)) {
         draftsRestoredRef.current = true;
         onEvidenceChange(normalizeNewCustomerEvidence([...draftEvidenceRef.current, ...normalizeNewCustomerEvidence(nextDetail.draftEvidenceAttachments)]));
       }
@@ -215,7 +217,7 @@ function NewCustomerApprovalPanelContent({
       setDetail(initialDetail);
       setLoadError("");
       setLoading(false);
-      if (initialDetail.canRequest && initialDetail.draftEvidenceAttachments === undefined) void loadDetail(true);
+      if (newCustomerRequestAvailable(initialDetail) && initialDetail.draftEvidenceAttachments === undefined) void loadDetail(true);
     } else {
       setDetail(null);
       void loadDetail();
@@ -257,15 +259,7 @@ function NewCustomerApprovalPanelContent({
   };
 
   const submitRequest = async () => {
-    if (mutationPendingRef.current || evidenceBusyRef.current || customerBusyRef.current || !newCustomerRequestActionReady({
-      orderId,
-      canRequest: detail?.canRequest,
-      reason: requestReason,
-      identityKnown,
-      customerId: detail?.currentOrder.customerId,
-      evidenceCount: draftEvidenceRef.current.length,
-      processing: busyAction !== null || evidenceBusy || customerBusy || loading,
-    })) return;
+    if (mutationPendingRef.current || evidenceBusyRef.current || customerBusyRef.current || !requestReady(draftEvidenceRef.current.length)) return;
     const session = captureNewCustomerSession();
     if (!session || !mutationCurrent(session)) { setActionError("登录状态已变化，请重新打开申请后提交。"); return; }
     const controller = new AbortController();
@@ -310,17 +304,7 @@ function NewCustomerApprovalPanelContent({
   };
 
   const submitReview = async (decision: "approve" | "reject") => {
-    if (mutationPendingRef.current || customerBusyRef.current || !newCustomerReviewActionReady({
-      requestId: detail?.approval?.requestId,
-      decision,
-      canApprove: detail?.canApprove,
-      note: reviewNote,
-      identityKnown,
-      customerId: detail?.currentOrder.customerId,
-      evidenceCount: normalizeNewCustomerEvidence(detail?.approval?.evidenceAttachments).length,
-      approvalBlockedReason: detail?.approvalBlockedReason,
-      processing: busyAction !== null || customerBusy || loading,
-    })) return;
+    if (mutationPendingRef.current || customerBusyRef.current || !(decision === "approve" ? canApprove : canReject)) return;
     const session = captureNewCustomerSession();
     if (!session || !mutationCurrent(session)) { setActionError("登录状态已变化，请重新打开申请后审批。"); return; }
     const controller = new AbortController();
@@ -367,28 +351,38 @@ function NewCustomerApprovalPanelContent({
   const approval = detail?.approval;
   const statusCopy = approval ? STATUS_COPY[approval.status] : null;
   const StatusIcon = statusCopy?.icon;
-  const identityKnown = detail?.customerEvidence.identityKnown === true && Boolean(detail.currentOrder.customerId)
-    && detail.linkedCustomer?.id === detail.currentOrder.customerId && Boolean(detail.linkedCustomer.name?.trim());
+  const checks = newCustomerChecks(detail);
+  const { identityKnown, miniProgramBound } = checks;
   const customerIdentityRestricted = detail?.canViewEvidence === false && Boolean(detail.currentOrder.customerId);
+  const showEligibility = approval?.status !== "approved" && detail?.canViewEvidence !== false;
+  const showRequestSection = !approval || approval.status === "rejected";
+  const requestAvailable = newCustomerRequestAvailable(detail);
+  const hasPriorOrder = showEligibility && checks.hasPriorOrder === true;
+  const eligibilityBlock = hasPriorOrder ? "该客户是老客，已有更早的有效订单，本单不符合新客首单条件。"
+    : !identityKnown ? "未关联有效客户档案。"
+    : miniProgramBound === false ? "该客户档案尚未绑定小程序会员。"
+    : miniProgramBound !== true || checks.hasPriorOrder !== false ? "暂时无法确认小程序绑定或首单资格，请重新核对。"
+    : "";
+  const requestBlockedReason = hasPriorOrder ? eligibilityBlock
+    : detail?.requestBlockedReason || (showEligibility && eligibilityBlock) || "当前账号或订单不符合申请条件。";
   const submittedEvidenceCount = normalizeNewCustomerEvidence(approval?.evidenceAttachments).length;
-  const missingApprovalConditions = [!identityKnown && "未关联有效客户档案", submittedEvidenceCount < 1 && "未上传添加微信证明"].filter(Boolean);
-  const approvalBlockedReason = detail?.approvalBlockedReason || (missingApprovalConditions.length ? `${missingApprovalConditions.join("；")}。请驳回，由负责人补齐后重新申请。` : "");
-  const canSubmitRequest = newCustomerRequestActionReady({
+  const missingApprovalConditions = [eligibilityBlock, submittedEvidenceCount < 1 && "未上传添加微信证明"].filter(Boolean);
+  const approvalBlockedReason = hasPriorOrder ? eligibilityBlock : detail?.approvalBlockedReason || missingApprovalConditions.join(" ");
+  const requestReady = (evidenceCount: number) => newCustomerRequestActionReady({
     orderId,
-    canRequest: detail?.canRequest,
+    canRequest: requestAvailable,
     reason: requestReason,
-    identityKnown,
-    customerId: detail?.currentOrder.customerId,
-    evidenceCount: draftEvidence.length,
+    ...checks,
+    evidenceCount,
     processing: busyAction !== null || evidenceBusy || customerBusy || loading,
   });
+  const canSubmitRequest = requestReady(draftEvidence.length);
   const canApprove = newCustomerReviewActionReady({
     requestId: approval?.requestId,
     decision: "approve",
     canApprove: detail?.canApprove,
     note: reviewNote,
-    identityKnown,
-    customerId: detail?.currentOrder.customerId,
+    ...checks,
     evidenceCount: submittedEvidenceCount,
     approvalBlockedReason,
     processing: busyAction !== null || customerBusy || loading,
@@ -398,7 +392,6 @@ function NewCustomerApprovalPanelContent({
     decision: "reject",
     canApprove: detail?.canApprove,
     note: reviewNote,
-    identityKnown,
     processing: busyAction !== null || customerBusy || loading,
   });
 
@@ -471,21 +464,44 @@ function NewCustomerApprovalPanelContent({
           </div>
 
           <div className="rounded-md border bg-muted/20 px-3 py-3">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <ShieldCheck className="size-4 text-sky-700" aria-hidden="true" />客户与首单核验
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <ShieldCheck className="size-4 text-sky-700" aria-hidden="true" />客户与首单核验
+              </div>
+              {showEligibility && (
+                <Button type="button" variant="outline" size="sm" className="min-h-11"
+                  disabled={loading || busyAction !== null || customerBusy || evidenceBusy}
+                  onClick={() => { setActionError(""); void loadDetail(true); }}>
+                  <RefreshCw className={loading ? "size-4 animate-spin motion-reduce:animate-none" : "size-4"} aria-hidden="true" />
+                  {loading ? "核对中…" : "重新核对"}
+                </Button>
+              )}
             </div>
             <dl className="mt-2 grid gap-x-5 gap-y-2 text-sm sm:grid-cols-2">
               <div>
                 <dt className="text-xs text-muted-foreground">客户身份</dt>
                 <dd className="mt-0.5">{identityKnown ? `已关联客户档案${detail.linkedCustomer?.name ? `：${detail.linkedCustomer.name}` : ""}` : customerIdentityRestricted ? "已有关联，当前账号无权核对" : "未关联客户档案"}</dd>
+                {identityKnown && showEligibility && (
+                  <dd className={miniProgramBound === true ? "mt-1 text-xs text-emerald-800" : "mt-1 text-xs text-amber-800"}>
+                    {miniProgramBound === true ? "已绑定小程序会员" : miniProgramBound === false ? "未绑定小程序会员" : "小程序绑定状态待核实"}
+                  </dd>
+                )}
                 {identityKnown && (detail.linkedCustomer?.wechat || detail.linkedCustomer?.phone) && <dd className="mt-1 break-words text-xs text-muted-foreground">{[detail.linkedCustomer.wechat && `微信：${detail.linkedCustomer.wechat}`, detail.linkedCustomer.phone && `电话：${detail.linkedCustomer.phone}`].filter(Boolean).join(" · ")}</dd>}
               </div>
               <div>
-                <dt className="text-xs text-muted-foreground">同一客户其他订单</dt>
+                <dt className="text-xs text-muted-foreground">可查看的其他订单</dt>
                 <dd className="mt-0.5">{identityKnown ? `${Number(detail.customerEvidence.otherOrderCount ?? 0)} 笔` : "无法自动判定"}</dd>
               </div>
             </dl>
-            {detail.customerEvidence.warning && (
+            {showEligibility && !hasPriorOrder && !identityKnown && (
+              <p className="mt-2 text-sm leading-6">{approval?.status === "pending"
+                ? "申请驳回后，订单负责人可补充关联已绑定小程序会员的客户档案。"
+                : "请关联已绑定小程序会员的客户档案。抖音等平台订单只有平台单号时，也需先关联客户才能申请。"}</p>
+            )}
+            {showEligibility && !hasPriorOrder && identityKnown && miniProgramBound === false && (
+              <p className="mt-2 text-sm leading-6">请在「客户管理 → 小程序会员关联」核实会员申请编号，将会员关联到这份档案。完成后返回这里点「重新核对」。</p>
+            )}
+            {detail.customerEvidence.warning && !hasPriorOrder && identityKnown && (
               <p className="mt-2 text-xs leading-5 text-amber-800">{detail.customerEvidence.warning}</p>
             )}
             {Array.isArray(detail.customerEvidence.priorOrders) && detail.customerEvidence.priorOrders.length > 0 && (
@@ -507,7 +523,7 @@ function NewCustomerApprovalPanelContent({
             )}
           </div>
 
-          {!identityKnown && !customerIdentityRestricted && approval?.status !== "approved" && <NewCustomerAssociation
+          {showRequestSection && showEligibility && !identityKnown && !hasPriorOrder && <NewCustomerAssociation
             detail={detail}
             disabled={loading || busyAction !== null || evidenceBusy}
             onBusyChange={onCustomerBusyChange}
@@ -524,7 +540,7 @@ function NewCustomerApprovalPanelContent({
                 onCustomerLinked?.(change, session);
                 // Only reload server eligibility; entered reason and recovered image drafts stay intact.
                 await loadDetail(true);
-                if (mutationCurrent(session)) toast.success("客户档案已关联，请由订单负责人补充添加微信证明并提交申请");
+                if (mutationCurrent(session)) toast.success("客户档案已关联");
               } finally { if (mountedRef.current) onCustomerBusyChange(false); }
             }}
           />}
@@ -560,7 +576,7 @@ function NewCustomerApprovalPanelContent({
                   未核销不计提；已有核销的，批准当月补计新客提成差额，往月不改写。退款仍在核销月份扣回。
                 </p>
               )}
-              {approval.status === "approved" && detail.canViewEvidence !== false && (!identityKnown || submittedEvidenceCount < 1) && <p className="mt-2 text-xs leading-5 text-muted-foreground">历史已批准记录保留原审批结果，不按新增材料要求追溯修改。</p>}
+              {approval.status === "approved" && detail.canViewEvidence !== false && (!identityKnown || miniProgramBound !== true || submittedEvidenceCount < 1) && <p className="mt-2 text-xs leading-5 text-muted-foreground">历史已批准记录保留原审批结果，不按新增材料要求追溯修改。</p>}
             </div>
           )}
 
@@ -587,12 +603,12 @@ function NewCustomerApprovalPanelContent({
                     <div>
                       <div className="font-medium">暂不能批准</div>
                       <p className="mt-1 leading-6">{approvalBlockedReason}</p>
-                      <p className="mt-1 text-xs">可填写驳回说明，让负责人补齐后重新申请；不能用人工确认跳过客户档案或图片证明。</p>
+                      <p className="mt-1 text-xs">核实后可填写审批说明，驳回此申请。</p>
                     </div>
                   </div>
                 </div>
               )}
-              {!approvalBlockedReason && <p className="text-xs leading-5 text-muted-foreground">批准前请核对客户档案、历史订单及添加微信截图。系统不自动识别图片真伪。</p>}
+              {!approvalBlockedReason && <p className="text-xs leading-5 text-muted-foreground">批准前请核对客户档案、小程序会员绑定、历史订单及添加微信截图。系统不自动识别图片真伪。</p>}
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <Button
                   type="button"
@@ -619,7 +635,7 @@ function NewCustomerApprovalPanelContent({
             </div>
           )}
 
-          {(!approval || approval.status === "rejected") && detail.canRequest && (
+          {requestAvailable && (
             <div className="space-y-3 border-t pt-3">
               <div className="grid gap-1.5">
                 <label className="text-sm font-medium" htmlFor={`new-customer-request-reason-${orderId}`}>
@@ -641,7 +657,7 @@ function NewCustomerApprovalPanelContent({
                 </div>
               </div>
               <NewCustomerEvidenceUploader orderId={orderId} attachments={draftEvidence} disabled={busyAction !== null || customerBusy || loading} onChange={onEvidenceChange} onBusyChange={onEvidenceBusyChange} />
-              {!canSubmitRequest && !busyAction && <p className="text-xs leading-5 text-muted-foreground">{evidenceBusy ? "图片处理中，请稍候。" : [!identityKnown && "请先关联有效客户档案", draftEvidence.length < 1 && "请至少上传 1 张添加微信证明", requestReason.trim().length < 5 && "申请理由至少填写 5 个字"].filter(Boolean).join("；")}</p>}
+              {!canSubmitRequest && !busyAction && <p className="text-xs leading-5 text-muted-foreground">{evidenceBusy ? "图片处理中，请稍候。" : [draftEvidence.length < 1 && "请至少上传 1 张添加微信证明", requestReason.trim().length < 5 && "申请理由至少填写 5 个字"].filter(Boolean).join("；")}</p>}
               <div className="flex justify-end">
                 <Button
                   type="button"
@@ -657,15 +673,15 @@ function NewCustomerApprovalPanelContent({
             </div>
           )}
 
-          {!detail.canRequest && !detail.canApprove && (!approval || approval.status === "rejected") && (
-            <div className="rounded-md border bg-muted/20 px-3 py-3 text-sm leading-6 text-muted-foreground">
-              {detail.requestBlockedReason || "当前账号或订单不符合申请条件。"}
+          {showRequestSection && !requestAvailable && (
+            <div role="status" className="rounded-md border bg-muted/20 px-3 py-3 text-sm leading-6">
+              {requestBlockedReason}
             </div>
           )}
 
           {approval?.status === "pending" && !detail.canApprove && (
             <div className="rounded-md border bg-muted/20 px-3 py-3 text-sm text-muted-foreground">
-              申请已提交，管理员处理后会通过站内信通知结果。
+              {detail.canViewEvidence !== false && approvalBlockedReason ? `暂不能批准。 ${approvalBlockedReason}` : "申请已提交，管理员处理后会通过站内信通知结果。"}
             </div>
           )}
         </>

@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
-import { LockKeyhole } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { CheckCircle, LockKeyhole } from "lucide-react";
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { Button } from "./ui/button";
 
 type ServiceOwner = { ownerId: string; ownerName: string; isMine: boolean };
-type Snapshot = { key: string; owner: ServiceOwner | null; error: string };
-type Lookup = { loading: boolean; owner: ServiceOwner | null; error: string; retry: () => void };
+type CustomerService = { owner: ServiceOwner | null; miniProgramBound?: boolean };
+type Snapshot = CustomerService & { key: string; error: string };
+type Lookup = CustomerService & { loading: boolean; error: string; retry: () => void };
 
 export function readCustomerService(result: unknown, customerId: string): ServiceOwner | null {
   const data = result as { ok?: boolean; bindings?: (ServiceOwner & { customerId: string })[] } | null;
@@ -18,6 +19,13 @@ export function readCustomerService(result: unknown, customerId: string): Servic
     || typeof row.ownerId !== "string" || !row.ownerId.trim()
     || typeof row.ownerName !== "string" || !row.ownerName.trim() || typeof row.isMine !== "boolean") throw new Error(invalid);
   return { ownerId: row.ownerId, ownerName: row.ownerName, isMine: row.isMine };
+}
+
+// The membership belongs to the customer, including legacy customers without an owner.
+export function readOrderCustomerLookup(result: unknown, customerId: string): CustomerService {
+  const owner = readCustomerService(result, customerId);
+  const { miniProgramBound } = result as { miniProgramBound?: unknown };
+  return { owner, miniProgramBound: typeof miniProgramBound === "boolean" ? miniProgramBound : undefined };
 }
 
 /** Only fetch when selecting a customer. Unchanged historical links keep the order's original owner. */
@@ -45,7 +53,7 @@ export function useOrderCustomerService(customerId: string, scope: string): Look
         const result = await response.json().catch(() => null);
         if (!current()) return;
         if (!response.ok) throw new Error(result?.error || "无法核对客服，请重试。");
-        setSnapshot({ key, owner: readCustomerService(result, customerId), error: "" });
+        setSnapshot({ key, ...readOrderCustomerLookup(result, customerId), error: "" });
       } catch (error) {
         if (current()) setSnapshot({ key, owner: null, error: error instanceof Error && !(error instanceof TypeError)
           ? error.message : "无法核对客服，请检查网络后重试。" });
@@ -58,8 +66,35 @@ export function useOrderCustomerService(customerId: string, scope: string): Look
     loading: Boolean(customerId && sessionKey && !matching),
     error: customerId && !sessionKey ? "登录已过期，请重新登录。" : matching?.error || "",
     owner: matching?.owner ?? null,
+    miniProgramBound: matching?.miniProgramBound,
     retry: () => setRevision(value => value + 1),
   };
+}
+
+/** Called only for a selected customer on a new order. Existing order links use the owner check alone. */
+export function orderMembershipBlock(service: Lookup) {
+  if (service.loading) return "正在核对小程序绑定…";
+  if (service.error || typeof service.miniProgramBound !== "boolean") return "未能核实小程序绑定，暂不能建单。";
+  return service.miniProgramBound ? "" : "该客户尚未绑定小程序，暂不能建单。";
+}
+
+export function OrderCustomerMembership({ service, review }: { service: Lookup; review?: ReactNode }) {
+  const block = orderMembershipBlock(service);
+  if (!block) return <p role="status" className="flex items-center gap-1.5 text-xs text-emerald-700">
+    <CheckCircle aria-hidden="true" className="size-3.5" />已绑定小程序
+  </p>;
+  // A failed shared lookup already offers a retry next to the owner error.
+  if (service.loading || service.error) return <p role="status" className="text-xs leading-5 text-muted-foreground">{block}</p>;
+  return <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">
+    <p role="alert" className="font-medium">{block}</p>
+    {service.miniProgramBound === false && <p>{review
+      ? "请核实客户的会员申请编号，在下方或「客户管理 → 小程序会员关联」关联当前档案，再重新核对。"
+      : "请联系该客户的客服或管理员，在「客户管理 → 小程序会员关联」核实申请并关联当前档案。"}</p>}
+    <div className="flex flex-wrap items-center gap-2">
+      {service.miniProgramBound === false && review}
+      <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-0" onClick={service.retry}>重新核对</Button>
+    </div>
+  </div>;
 }
 
 export function customerServiceBlock(service: Lookup, mode: "create" | "link", personnelId?: string) {

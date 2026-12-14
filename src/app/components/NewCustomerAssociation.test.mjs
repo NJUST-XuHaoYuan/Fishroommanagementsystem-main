@@ -17,7 +17,7 @@ after(async () => { await server?.close(); });
 
 const customer = { id: "c1", name: "核对客户", phone: "", wechat: "wx-customer", douyin: "", addedDate: "2026-11-03", customerType: "", source: "微信", notes: "客户资料", address: "" };
 const evidence = { id: "e1", originalName: "添加微信.png", mime: "image/jpeg", size: 100, createdAt: "2026-11-03T00:00:00Z" };
-const detail = overrides => ({ orderId: "o1", currentOrder: { id: "o1", customerId: "", contactPerson: "销售甲" }, customerEvidence: { identityKnown: false, otherOrderCount: 0, priorOrders: [] }, linkedCustomer: null, canRequest: false, canApprove: false, canManageCustomer: true, canCreateCustomer: true, policyEffectiveDate: "2026-10-01", ...overrides });
+const detail = overrides => ({ orderId: "o1", currentOrder: { id: "o1", customerId: "", contactPerson: "销售甲" }, customerEvidence: { identityKnown: false, otherOrderCount: 0, priorOrders: [] }, linkedCustomer: null, miniProgramBound: false, hasPriorOrder: false, canRequest: false, canApprove: false, canManageCustomer: true, canCreateCustomer: true, policyEffectiveDate: "2026-10-01", ...overrides });
 const renderPanel = initialDetail => renderToStaticMarkup(createElement(Panel, { orderId: "o1", initialDetail }));
 
 async function withSession(run) {
@@ -34,6 +34,8 @@ async function withSession(run) {
 test("missing customer offers inline lookup and create without requiring optional contacts", () => {
   const markup = renderPanel(detail());
   assert.match(markup, /先关联客户档案|选择已有客户/);
+  assert.match(markup, /关联已绑定小程序会员的客户档案.*抖音.*平台单号/);
+  assert.doesNotMatch(markup, /申请新客首单审批|type="file"/);
   assert.match(markup, /新建客户并关联/);
   assert.doesNotMatch(markup, /人工核对客户身份.*确认可按新客首单批准/);
   assert.equal(helper.newCustomerLinkReady({ canManage: true, canCreate: true, mode: "create", name: "真实客户" }), true);
@@ -68,7 +70,7 @@ test("proof and customer are both required to approve; legacy approved record st
   const approval = { status: "pending", requestId: "r1", version: 1, reason: "首次添加微信成交", requestedBy: "sales", evidenceAttachments: [] };
   const missing = renderPanel(detail({ canApprove: true, approval }));
   assert.match(missing, /暂不能批准/); assert.match(missing, /驳回申请/); assert.match(missing, /未上传添加微信证明/);
-  const complete = renderPanel(detail({ canApprove: true, currentOrder: { id: "o1", customerId: "c1" }, customerEvidence: { identityKnown: true, otherOrderCount: 0, priorOrders: [] }, linkedCustomer: customer, approval: { ...approval, evidenceAttachments: [evidence] } }));
+  const complete = renderPanel(detail({ canApprove: true, miniProgramBound: true, currentOrder: { id: "o1", customerId: "c1" }, customerEvidence: { identityKnown: true, otherOrderCount: 0, priorOrders: [] }, linkedCustomer: customer, approval: { ...approval, evidenceAttachments: [evidence] } }));
   const approveButton = complete.match(/<button[^>]*>[^]*?<\/button>/g).find(button => button.includes("批准并采用"));
   assert.doesNotMatch(approveButton, /disabled=""/); assert.match(complete, /已关联客户档案：核对客户/);
   const historical = renderPanel(detail({ approval: { ...approval, status: "approved" } }));

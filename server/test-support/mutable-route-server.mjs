@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Real HTTP/router/domain code; PG adapter deliberately models only app_state transactions. */
+/** Real HTTP/router/domain code with an isolated PG adapter. Existing customer
+ * fixtures represent active accounts unless a test supplies miniMemberships
+ * explicitly. Creating a new profile never grants a binding. */
 export async function startMutableRouteServer(fixture, { port: requestedPort = 0, env = {} } = {}) {
   const socket = createServer();
   await new Promise((resolve, reject) => { socket.once("error", reject); socket.listen(requestedPort, "127.0.0.1", resolve); });
@@ -22,6 +24,7 @@ export async function startMutableRouteServer(fixture, { port: requestedPort = 0
     env: { ...process.env, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
       AUTH_SESSION_SECRET: "replace_with_stock_pricing_integration_secret", UPLOAD_DIR: uploadDir,
       TRANSCODE_VIDEO_UPLOADS: "false", FISHROOM_TEST_PERSIST_WRITES: "1",
+      WECHAT_MINIPROGRAM_APP_ID: "wx0000000000000001",
       FISHROOM_TEST_DATABASE_FIXTURE_JSON: JSON.stringify(fixture), ...env },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
@@ -84,5 +87,14 @@ export async function startMutableRouteServer(fixture, { port: requestedPort = 0
     };
     child.on("message", receive); child.send({ type: "fishroom-test-legacy-daily-insert", requestId, log, bioRecords });
   });
-  return { child, baseUrl, uploadDir, stop, request, login, readPersistedState, patchTestPersonnel, insertTestLegacyDailyLog, get output() { return output; } };
+  const setTestMemberships = (memberships) => new Promise((resolve, reject) => {
+    const requestId = ++readId;
+    const timer = setTimeout(() => { child.off("message", receive); reject(new Error("Test membership update timed out")); }, 2000);
+    const receive = message => {
+      if (message?.type !== "fishroom-test-memberships-updated" || message.requestId !== requestId) return;
+      clearTimeout(timer); child.off("message", receive); resolve();
+    };
+    child.on("message", receive); child.send({ type: "fishroom-test-memberships", requestId, memberships });
+  });
+  return { child, baseUrl, uploadDir, stop, request, login, readPersistedState, patchTestPersonnel, insertTestLegacyDailyLog, setTestMemberships, get output() { return output; } };
 }

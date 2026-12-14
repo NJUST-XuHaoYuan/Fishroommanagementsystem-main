@@ -105,10 +105,15 @@ export function NewCustomerAssociation({ detail, disabled, onBusyChange, onLinke
         <label className="grid gap-1.5 text-sm">选择客户<select className="min-h-11 w-full min-w-0 rounded-md border bg-background px-3 py-2 text-sm" value={customerId} disabled={busy || disabled} onChange={event => setCustomerId(event.target.value)}><option value="">{choices.length ? "请选择并核对客户" : "没有找到客户，请更换关键词或新建"}</option>{choices.map(customer => <option key={customer.id} value={customer.id}>{[customer.name, customer.wechat ? `微信 ${customer.wechat}` : "", customer.phone, !customer.wechat && !customer.phone ? `档案 ${customer.id.slice(-8)}` : ""].filter(Boolean).join(" · ")}</option>)}</select></label>
         {customerId && <FixedOrderOwner service={service} block={serviceBlock}
           hint={service.owner ? `当前客服为「${service.owner.ownerName}」，只能关联同一负责人名下的订单。` : "关联后仍由原订单负责人跟进。"} />}
+        {customerId && !serviceBlock && typeof service.miniProgramBound === "boolean" && (
+          <p className={service.miniProgramBound ? "text-xs text-emerald-700" : "text-xs text-amber-800"}>
+            {service.miniProgramBound ? "该档案已绑定小程序会员。" : "该档案尚未绑定小程序。可以先关联订单，完成会员绑定后才能申请新客审核。"}
+          </p>
+        )}
         {hasMore && <p className="text-xs text-muted-foreground">仅显示前 30 位，请输入更具体的关键词。</p>}
       </>}
     </div> : <div className="grid gap-3 sm:grid-cols-2">
-      <p className="text-xs text-muted-foreground sm:col-span-2">为这笔订单补建档案后，原订单负责人将成为该客户的专属客服。</p>
+      <p className="text-xs text-muted-foreground sm:col-span-2">为这笔订单补建档案后，原订单负责人将成为该客户的专属客服。档案还需绑定小程序会员，才能申请新客审核。</p>
       <label className="grid gap-1.5 text-sm sm:col-span-2">客户姓名（必填）<Input className="min-h-11" maxLength={100} value={name} disabled={busy || disabled} onChange={event => setName(event.target.value)} /></label>
       <label className="grid gap-1.5 text-sm">微信号（选填）<Input className="min-h-11" maxLength={100} value={wechat} disabled={busy || disabled} onChange={event => setWechat(event.target.value)} /></label>
       <label className="grid gap-1.5 text-sm">手机号（选填）<Input className="min-h-11" type="tel" maxLength={50} value={phone} disabled={busy || disabled} onChange={event => setPhone(event.target.value)} /></label>

@@ -6,11 +6,16 @@ let revision = String(fixture.revision ?? "1");
 const persistWrites = process.env.FISHROOM_TEST_PERSIST_WRITES === "1";
 let writeLock = Promise.resolve();
 let serviceOwners = new Map();
+let miniMemberships = fixture.miniMemberships ?? (state.customers ?? []).map(({ id }) => ({ customerId: id }));
 let failStatusHistoryWrite = fixture.failStatusHistoryWrite === true;
 let failNewCustomerEvidenceWrite = fixture.failNewCustomerEvidenceWrite === true;
 // Test-only IPC reads the committed backing store, bypassing response redaction
 // without inventing a debug HTTP route in the application.
 if (persistWrites && typeof process.send === "function") process.on("message", (message) => {
+  if (message?.type === "fishroom-test-memberships") {
+    miniMemberships = message.memberships;
+    process.send({ type: "fishroom-test-memberships-updated", requestId: message.requestId });
+  }
   if (message?.type === "fishroom-test-state-read") process.send({ type: "fishroom-test-state", requestId: message.requestId, state, revision });
   // Simulate account changes in another session without exposing a production debug API.
   if (message?.type === "fishroom-test-personnel-patch") {
@@ -328,6 +333,14 @@ function aggregatedSettlementRows(sql, values = []) {
 
 function runQuery(query, values = []) {
   const sql = String(query?.text ?? query ?? "");
+  if (/^\s*SELECT\b[\s\S]*FROM mini_memberships m JOIN mini_customers/i.test(sql)) {
+    const [scope, ids, app] = values;
+    const row = miniMemberships.find(member => (member.stateId ?? "main") === scope &&
+      (member.status ?? "active") === "active" && (app === null || (member.appId ?? "wx0000000000000001") === app) &&
+      (Array.isArray(ids) ? ids : [ids]).includes(member.customerId));
+    return result(row ? [{ mini_customer_id: row.id ?? row.customerId, existing_customer: row.existingCustomer,
+      previous_profiles: row.previousProfiles ?? {} }] : []);
+  }
 
   // These two small tables model the real statement import/link transaction in
   // payment-proof integration tests; they are not a production persistence path.
