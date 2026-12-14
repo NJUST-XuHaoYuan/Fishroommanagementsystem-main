@@ -406,18 +406,18 @@ type OrderStatusTag = {
 };
 
 const ORDER_STATUS_TAG_STYLE = {
-  pendingShip: "bg-amber-100 text-amber-700",
-  outNoTracking: "bg-blue-100 text-blue-700",
-  receiving: "bg-purple-100 text-purple-700",
-  completed: "bg-emerald-100 text-emerald-700",
-  cancelled: "bg-gray-100 text-gray-500",
+  pendingShip: "bg-amber-50 text-amber-800",
+  outNoTracking: "bg-sky-50 text-sky-800",
+  receiving: "bg-sky-50 text-sky-800",
+  completed: "bg-emerald-50 text-emerald-800",
+  cancelled: "bg-muted text-muted-foreground",
   damaged: "bg-red-100 text-red-700",
   outbound: "bg-sky-100 text-sky-700",
-  delivered: "bg-emerald-100 text-emerald-700",
-  paymentVerified: "bg-emerald-100 text-emerald-700",
-  paymentPending: "bg-amber-100 text-amber-700",
-  paymentCredit: "bg-violet-100 text-violet-700",
-  paymentExempt: "bg-cyan-100 text-cyan-700",
+  delivered: "bg-emerald-50 text-emerald-800",
+  paymentVerified: "bg-emerald-50 text-emerald-800",
+  paymentPending: "bg-amber-50 text-amber-800",
+  paymentCredit: "bg-amber-50 text-amber-900",
+  paymentExempt: "bg-muted text-muted-foreground",
 };
 
 function getOrderPaymentStatusTag(order: Order, shipments: Shipment[] = []): OrderStatusTag | null {
@@ -1294,7 +1294,7 @@ function OrderStatusTags({
   return (
     <span className={`inline-flex flex-wrap items-center gap-1 ${className}`}>
       {getAllOrderStatusTags(order, shipments).map((tag) => (
-        <span key={tag.label} className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${tag.className}`}>
+        <span key={tag.label} className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium leading-5 tabular-nums ${tag.className}`}>
           {tag.label}
         </span>
       ))}
@@ -6894,8 +6894,8 @@ function NewOrderDialog({
                 const number = (index + 1) as 1 | 2 | 3;
                 return <li key={label} className="flex min-w-0 items-center gap-1 sm:gap-3" aria-current={step === number ? "step" : undefined}>
                   {index > 0 && <ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />}
-                  <button type="button" disabled={creating || number > step} onClick={() => goToStep(number)} className={`new-order-step inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-xs sm:text-sm ${step === number ? "font-semibold text-foreground" : "text-muted-foreground"}`}>
-                    <span className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] ${step === number ? "bg-foreground text-background" : number < step ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>{number < step ? <Check className="size-3" aria-hidden="true" /> : number}</span>
+                  <button type="button" disabled={creating || number > step} onClick={() => goToStep(number)} className={`new-order-step inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-xs sm:text-sm ${step === number ? "font-semibold text-primary" : "text-muted-foreground"}`}>
+                    <span className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] ${step === number ? "bg-primary text-primary-foreground" : number < step ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>{number < step ? <Check className="size-3" aria-hidden="true" /> : number}</span>
                     <span>{label}</span>
                   </button>
                 </li>;
@@ -6907,7 +6907,7 @@ function NewOrderDialog({
           {step === 1 ? (
             <section aria-label="选择订单类型" className="px-4 py-5 sm:px-6 sm:py-6">
               <h3 className="text-base font-semibold">选择订单类型</h3>
-              <p className="mt-1 text-sm text-muted-foreground">{isMobile ? "先登记客户与商品，再选择发货方式。创建后请到电脑端收银、发货。" : "先登记客户与商品，再安排发货。收付款在订单创建后处理。"}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{source ? "更换订单类型后，需重新填写客户或平台单号，并重新设置发货信息和运费。" : "零售订单按来源选择，批发订单直接选“批发”。"}</p>
               <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {NEW_ORDER_SOURCE_CHOICES.map((choice) => {
                   const SourceIcon = choice.icon;
@@ -7761,7 +7761,7 @@ export function OrdersView({
 
   const renderPageSelection = (rows: OrderListRow[]) => {
     const count = rows.filter((order) => selectedOrderIds.has(order.id)).length;
-    return <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 whitespace-nowrap text-xs">
+    return <label className="inline-flex min-h-6 cursor-pointer items-center gap-2 whitespace-nowrap text-xs">
       <Checkbox
         checked={rows.length > 0 && count === rows.length ? true : count > 0 ? "indeterminate" : false}
         onCheckedChange={(checked) => selectOrderRows(rows, checked === true)}
@@ -7973,11 +7973,11 @@ export function OrdersView({
 
   if (isMobile) return (
     <div className="orders-management flex flex-col gap-4" data-mobile-orders="create-only">
-      <section className="space-y-3">
-        <div><h2 className="text-lg font-semibold">手机开单</h2><p className="mt-1 text-sm text-muted-foreground">填好商品和发货安排，即可创建订单。收银和发货请到电脑端办理。</p></div>
+      <section className="space-y-3 rounded-xl border bg-card p-4">
+        <div><h2 className="text-lg font-semibold">手机开单</h2><p className="mt-1 text-sm text-muted-foreground">在手机上新建和查看订单。收银和发货请到电脑端办理。</p></div>
         {permission.canCreate && <Button type="button" className="min-h-[44px] w-full gap-2" onClick={() => setNewOpen(true)}><Plus className="size-5" />新建订单</Button>}
       </section>
-      <section ref={mobileListRef} aria-label="查看订单" className="space-y-3 border-t pt-4">
+      <section ref={mobileListRef} aria-label="查看订单" className="space-y-3">
         <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">{personalWorkspace ? "我的订单" : "查看订单"}</h3><span className="text-xs text-muted-foreground">{matchingOrders.length} 单 · 仅查看</span></div>
         <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" /><Input aria-label="搜索订单" placeholder="订单号、鱼号、库存 ID、客户或商品" value={mobileSearch} onChange={event => setMobileSearch(event.target.value)} className="min-h-[44px] pl-9" /></div>
         {mobileVisibleOrders.length ? <div className="overflow-hidden rounded-xl border divide-y">
@@ -8056,7 +8056,7 @@ export function OrdersView({
       />
 
       {selectedOrders.length > 0 && (
-        <section aria-label="已选订单批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
+        <section aria-label="已选订单批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/20 bg-primary/5 px-4 py-3">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
             <span className="font-medium" role="status">已选 {selectedOrders.length} 个订单</span>
             {!allMatchingSelected && <button type="button" className="text-sm underline underline-offset-4" onClick={() => selectOrderRows(matchingOrders, true)}>
@@ -8129,19 +8129,20 @@ export function OrdersView({
         )}
       </div>
 
-	      <div className="hidden md:block">
+	      <div className="hidden md:block [&_td]:px-2.5 [&_th]:px-2.5 2xl:[&_td]:px-4 2xl:[&_th]:px-4">
 	      <DataTable
 	        key={orderTableFilterKey}
 	        data={matchingOrders}
         hideToolbar
         emptyMessage="没有符合条件的订单，请调整或清除筛选。"
         searchKeys={[]}
+        tableMinWidth="70rem"
         pageSize={20}
 	        columns={[
 	          {
 	            key: "select",
             title: renderPageSelection,
-            width: "84px",
+            width: "74px",
 	            render: (r) => (
 	              <Checkbox
 	                checked={selectedOrderIds.has(r.id)}
@@ -8159,19 +8160,19 @@ export function OrdersView({
               if (!customer) {
                 return isPlatformOrderSource(r.source) ? (
                   <div>
-                    <div className="font-semibold tabular-nums">{r.orderNo}</div>
+                    <div className="whitespace-nowrap font-semibold tabular-nums">{r.orderNo}</div>
                     <div className="text-sm font-medium text-foreground">{orderSourceLabel(r.source)}订单</div>
-                    <div className="text-xs text-muted-foreground">{platformOrderNoForOrder(r) || "未填写编号"}</div>
+                    <div className="max-w-40 break-all text-xs text-muted-foreground">{platformOrderNoForOrder(r) || "未填写编号"}</div>
                   </div>
-                ) : <div><div className="font-semibold tabular-nums">{r.orderNo}</div><span className="text-muted-foreground">未关联客户</span></div>;
+                ) : <div><div className="whitespace-nowrap font-semibold tabular-nums">{r.orderNo}</div><span className="text-muted-foreground">未关联客户</span></div>;
               }
               return (
                 <div className="space-y-0.5">
-                <div className="font-semibold tabular-nums">{r.orderNo}</div>
+                <div className="whitespace-nowrap font-semibold tabular-nums">{r.orderNo}</div>
                 <Button
                   type="button"
                   variant="link"
-                  className="h-auto p-0 text-left text-sm font-medium text-sky-700 hover:text-sky-800"
+                  className="h-auto max-w-44 justify-start whitespace-normal break-all p-0 text-left text-sm font-medium text-primary"
                   onClick={(event) => {
                     event.stopPropagation();
                     setViewCustomerId(customer.id);
@@ -8187,14 +8188,14 @@ export function OrdersView({
             key: "source",
             title: "来源",
             render: (r) => r.source ? (
-              <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${orderSourceBadgeClass(r.source)}`}>
+              <span className={`inline-flex whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-medium ${orderSourceBadgeClass(r.source)}`}>
                 {orderSourceLabel(r.source)}
               </span>
             ) : (
               <span className="text-muted-foreground">—</span>
             ),
           },
-          { key: "date", title: "下单日期" },
+          { key: "date", title: "下单日期", render: (r) => <span className="whitespace-nowrap tabular-nums">{r.date}</span> },
           {
             key: "plannedShipDate",
             title: "预计发货",
@@ -8204,24 +8205,24 @@ export function OrdersView({
                 (effectiveItemPlannedShipDate(r, item) || item.plannedShipDate) === today
               );
               if (todayItems.length > 0) {
-                return <span className="text-orange-600 font-medium">今日 {today} · {todayItems.length}件</span>;
+                return <span className="font-medium text-amber-800"><span className="block whitespace-nowrap tabular-nums">{today}</span>今日 · {todayItems.length} 件</span>;
               }
               const nextDate = r.plannedShipDate || activeItems
                 .map((item) => item.plannedShipDate)
                 .filter(Boolean)
                 .sort()[0];
               if (!nextDate) return <span className="text-muted-foreground">—</span>;
-              return <span>{nextDate}</span>;
+              return <span className="whitespace-nowrap tabular-nums">{nextDate}</span>;
             },
           },
           {
             key: "items",
-            title: "商品数",
+            title: <span className="whitespace-nowrap">商品数</span>,
             render: (r) => (
               <div title={r.fishDisplayCodes.length > 0 ? `鱼只编号：${r.fishDisplayCodes.join("、")}` : undefined}>
                 <div>{r.items.length} 条</div>
                 {r.fishDisplayCodes.length > 0 && (
-                  <div className="mt-0.5 max-w-36 truncate text-xs text-sky-700">
+                  <div className="mt-0.5 max-w-28 truncate text-xs text-muted-foreground">
                     鱼只编号 {r.fishDisplayCodes.slice(0, 3).join("、")}
                     {r.fishDisplayCodes.length > 3 ? "…" : ""}
                   </div>
@@ -8231,27 +8232,28 @@ export function OrdersView({
           },
           {
             key: "shippingFee",
-            title: "订单应收",
+            title: <span className="block whitespace-nowrap text-right">订单应收</span>,
             render: (r) => (
-              <span className="text-sky-700 font-medium">¥{calcAmountDue(r, state.shipments).toFixed(2)}</span>
+              <span className="block whitespace-nowrap text-right font-semibold tabular-nums">¥{calcAmountDue(r, state.shipments).toFixed(2)}</span>
             ),
           },
           {
             key: "status",
             title: "状态",
-            render: (r) => <OrderStatusTags order={r} shipments={state.shipments} />,
+            render: (r) => <OrderStatusTags order={r} shipments={state.shipments} className="min-w-40 gap-y-1.5" />,
           },
         ]}
         actions={(row) => (
-          <div className="flex justify-end gap-1.5">
-            <Button size="sm" variant="outline" onClick={() => setViewOrder(row)}>
-              <Eye className="size-3.5 mr-1" />详情
+          <div className="flex items-center justify-end gap-2">
+            <Button size="sm" variant="outline" aria-label={`查看订单 ${row.orderNo} 详情`} className="text-primary" onClick={() => setViewOrder(row)}>
+              <Eye className="size-3.5" />详情
             </Button>
 	            {permission.canDelete && canManageOrder(row) && (
 	              <Button
 		                size="sm"
 		                variant="ghost"
-		                className={hasPaymentRecords(row) ? "text-muted-foreground" : "text-red-500 hover:text-red-700 hover:bg-red-50"}
+		                aria-label={`删除订单 ${row.orderNo}`}
+		                className={hasPaymentRecords(row) ? "size-8 cursor-not-allowed p-0 text-muted-foreground/60" : "size-8 p-0 text-destructive hover:bg-destructive/10 hover:text-destructive"}
 		                title={hasPaymentRecords(row) ? "已有财务流水，不能删除" : "删除订单"}
 		                onClick={() => {
 		                  if (hasPaymentRecords(row)) {
@@ -8378,7 +8380,7 @@ export function OrdersView({
           <AlertDialogHeader>
             <AlertDialogTitle>删除订单</AlertDialogTitle>
             <AlertDialogDescription>
-              确认彻底删除「{getCustomer(deleteOrder?.customerId ?? "")?.name ?? ""}」的订单（{deleteOrder?.date}）？
+              确认彻底删除订单 {deleteOrder?.orderNo}（{deleteOrder?.date}，{getCustomer(deleteOrder?.customerId ?? "")?.name ?? "未关联客户"}）？
               {" 关联商品将恢复为在库状态，相关发货记录会一并删除。"}
               {deleteOrder && hasPaymentRecords(deleteOrder) && " 该订单已有财务流水，不能删除，请先在财务管理中处理。"}
               此操作无法撤销。

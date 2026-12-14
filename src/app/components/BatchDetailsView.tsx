@@ -270,12 +270,12 @@ export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIden
     return () => controller.abort();
   }, [query, queryKey, scope]);
   const filters = batchFishStatusFilters(summary);
-  return <section className="flex flex-col gap-5 pb-20">
+  return <section className="flex min-w-0 flex-col gap-4 pb-12">
     <div>
       <Button variant="ghost" size="sm" className="mb-3 -ml-2" onClick={onBack}><ArrowLeft className="size-4" aria-hidden="true" />返回采购批次</Button>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h2 className="text-xl font-semibold">批次详情{identity?.batchNo && <span className="ml-3 font-normal text-muted-foreground">{identity.batchNo}</span>}</h2>
-          {identity && <p className="mt-2 text-sm text-muted-foreground">{[batch?.siteName, identity.supplier, `实际到货 ${batchRecordDate(identity.arrivalDate)}`, `小程序展示 ${batchRecordDate(batchPublicArrivalDate(identity))}`].filter(Boolean).join(" · ")}</p>}
+          {identity && <p className="mt-1 text-sm text-muted-foreground">{[batch?.siteName, identity.supplier, `实际到货 ${batchRecordDate(identity.arrivalDate)}`, `小程序展示 ${batchRecordDate(batchPublicArrivalDate(identity))}`].filter(Boolean).join(" · ")}</p>}
         </div>
         <Button variant="outline" size="sm" disabled={loading} onClick={() => setRetry(value => value + 1)}><RefreshCw className="size-4" aria-hidden="true" />刷新记录</Button>
       </div>
@@ -284,25 +284,25 @@ export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIden
     <BatchStockValuationSection valuation={valuation} loading={loading} error={error} />
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h3 className="text-base font-semibold">鱼只记录</h3>
-        <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted-foreground">点订单号可在本页查看订单。历史缺失信息不做推断；单鱼订单行价未分摊整单优惠或退款。</p>
+        <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted-foreground">点击订单号查看订单。单鱼价格未分摊整单优惠和退款，历史缺失信息保留为空。</p>
       </div>
       <div role="group" aria-label="明细查看方式" className="inline-flex shrink-0 gap-1 rounded-lg border bg-card p-1">
         <Button size="sm" variant={viewMode === "fish" ? "default" : "ghost"} aria-pressed={viewMode === "fish"} onClick={() => changeView("fish")}><List aria-hidden="true" className="size-4" />按鱼只</Button>
         <Button size="sm" variant={viewMode === "tanks" ? "default" : "ghost"} aria-pressed={viewMode === "tanks"} onClick={() => changeView("tanks")}><LayoutGrid aria-hidden="true" className="size-4" />按缸位</Button>
       </div>
     </div>
-    <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:p-4">
-      <div role="group" aria-label="按鱼只状态筛选" className="flex flex-wrap gap-2">
-        <span className="flex items-center pr-1 text-xs text-muted-foreground">全批次状态</span>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-3">
+      <div role="group" aria-label="按鱼只状态筛选" className="flex flex-wrap items-center gap-1.5">
+        <span className="pr-1 text-sm text-muted-foreground">全批次状态</span>
         {filters.map(filter => <Button key={filter.value} size="sm" variant={status === filter.value ? "default" : "outline"}
           aria-pressed={status === filter.value} onClick={() => { setStatus(filter.value); setPage(1); }}>
           {filter.label}<span className="ml-1 tabular-nums">{filter.count ?? "—"}</span>
         </Button>)}
       </div>
-      <form className="flex gap-2" role="search" onSubmit={event => { event.preventDefault(); setSearch(searchInput.trim()); setPage(1); }}>
-        <Input aria-label="搜索鱼编号、商品或订单" placeholder="搜索鱼编号、商品或订单…" maxLength={100} value={searchInput} onChange={event => setSearchInput(event.target.value)} className="min-w-0 bg-background" />
+      <form className="flex w-full min-w-0 gap-2 sm:w-auto sm:flex-1 sm:basis-80 sm:max-w-md" role="search" onSubmit={event => { event.preventDefault(); setSearch(searchInput.trim()); setPage(1); }}>
+        <Input aria-label="搜索鱼编号、商品或订单" placeholder="搜索鱼编号、商品或订单…" maxLength={100} value={searchInput} onChange={event => setSearchInput(event.target.value)} className="min-w-0 bg-card" />
         <Button type="submit" variant="outline"><Search aria-hidden="true" className="size-4" />搜索</Button>
-        {search && <Button type="button" variant="ghost" onClick={() => { setSearchInput(""); setSearch(""); setPage(1); }}>清除</Button>}
+        {search && <Button type="button" variant="ghost" onClick={() => { setSearchInput(""); setSearch(""); setPage(1); }}>清除搜索</Button>}
       </form>
     </div>
     {error && <LoadError error={error} onRetry={() => setRetry(value => value + 1)} />}

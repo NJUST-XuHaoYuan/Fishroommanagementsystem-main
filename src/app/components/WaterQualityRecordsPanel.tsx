@@ -302,7 +302,7 @@ export function WaterQualityRecordsPanel({
   return (
     <div className="flex flex-col gap-4">
       {isTankView ? (
-        <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="text-sm font-medium">共 {filteredRecords.length} 条{tankRecordLabel}</div>
             <div className="mt-0.5 text-xs text-muted-foreground">按时间从新到旧排列</div>
@@ -323,8 +323,8 @@ export function WaterQualityRecordsPanel({
           )}
         </div>
       ) : (
-        <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
-          <div className="grid grid-cols-2 gap-3 sm:flex sm:flex-wrap sm:items-end">
+        <div className="flex flex-col items-stretch gap-3 rounded-xl border bg-card p-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
+          <div className="grid min-w-0 grid-cols-[repeat(2,minmax(0,1fr))] gap-3 sm:flex sm:flex-wrap sm:items-end">
             <div className="col-span-2 grid gap-1.5 sm:col-span-1">
               <Label className="text-xs">缸组</Label>
               <SearchableSelect
@@ -340,7 +340,7 @@ export function WaterQualityRecordsPanel({
             <div className="col-span-2 grid gap-1.5 sm:col-span-1">
               <Label className="text-xs">记录类型</Label>
               <Select value={recordTypeFilter} onValueChange={(value: "all" | "maintenance" | "water") => setRecordTypeFilter(value)}>
-                <SelectTrigger className="w-full sm:w-40"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="记录类型" className="w-full sm:w-40"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">全部记录</SelectItem>
                   <SelectItem value="maintenance">养护日志</SelectItem>
@@ -352,6 +352,7 @@ export function WaterQualityRecordsPanel({
               <Label className="text-xs">开始日期</Label>
               <Input
                 type="date"
+                aria-label="开始日期"
                 value={startDate}
                 max={endDate || today}
                 onChange={(event) => {
@@ -366,6 +367,7 @@ export function WaterQualityRecordsPanel({
               <Label className="text-xs">结束日期</Label>
               <Input
                 type="date"
+                aria-label="结束日期"
                 value={endDate}
                 min={startDate || undefined}
                 max={today}
@@ -389,7 +391,10 @@ export function WaterQualityRecordsPanel({
             )}
           </div>
           {permission.canCreate && (
-            <div className="grid grid-cols-2 gap-2 sm:flex">
+            <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:flex sm:flex-wrap sm:items-center">
+              {onCreateMaintenance && groupFilter === "all" && state.tankGroups.length > 0 && (
+                <span className="col-span-2 text-xs text-muted-foreground">新增养护前，请先选择缸组。</span>
+              )}
               {onCreateMaintenance && (
                 <Button variant="outline" onClick={createMaintenance} disabled={state.tankGroups.length === 0}>
                   <ClipboardList className="size-4" />
@@ -523,7 +528,7 @@ export function WaterQualityRecordsPanel({
                 <td className="px-4 py-3 text-sm text-muted-foreground">{item.kind === "water" ? item.record.notes || "—" : item.log.notes || "—"}</td>
                 {canManage && (
                   <td className="px-4 py-3">
-                    <div className="flex justify-end gap-1">
+                    <div className="flex justify-end gap-2">
                       {!isInheritedMaintenanceHistory(item.kind === "water" ? item.record : item.log) && permission.canUpdate && (item.kind === "water" || onEditMaintenance) && (
                         <Button
                           type="button"
@@ -531,7 +536,7 @@ export function WaterQualityRecordsPanel({
                           variant="ghost"
                           onClick={() => item.kind === "water" ? openEditRecord(item.record) : onEditMaintenance?.(item.log)}
                           disabled={isRecordSaving}
-                          title={item.kind === "water" ? "编辑水质记录" : "编辑养护日志"}
+                          title={item.kind === "water" ? "编辑水质记录" : "编辑养护日志"} aria-label={item.kind === "water" ? "编辑水质记录" : "编辑养护日志"}
                         >
                           <Pencil className="size-4" />
                         </Button>
@@ -541,10 +546,10 @@ export function WaterQualityRecordsPanel({
                           type="button"
                           size="icon"
                           variant="ghost"
-                          className="text-red-600"
+                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
                           onClick={() => item.kind === "water" ? void deleteRecord(item.record) : onDeleteMaintenance?.(item.log)}
                           disabled={isRecordSaving}
-                          title={item.kind === "water" ? "删除水质记录" : "删除养护日志"}
+                          title={item.kind === "water" ? "删除水质记录" : "删除养护日志"} aria-label={item.kind === "water" ? "删除水质记录" : "删除养护日志"}
                         >
                           <Trash2 className="size-4" />
                         </Button>
@@ -577,14 +582,14 @@ export function WaterQualityRecordsPanel({
                 </div>
               </div>
               {canManage && (
-                <div className="flex shrink-0 gap-1">
+                <div className="flex shrink-0 gap-2">
                   {!isInheritedMaintenanceHistory(item.kind === "water" ? item.record : item.log) && permission.canUpdate && (item.kind === "water" || onEditMaintenance) && (
-                    <Button type="button" size="icon" variant="ghost" onClick={() => item.kind === "water" ? openEditRecord(item.record) : onEditMaintenance?.(item.log)} disabled={isRecordSaving} title={item.kind === "water" ? "编辑水质记录" : "编辑养护日志"}>
+                    <Button type="button" size="icon" variant="ghost" onClick={() => item.kind === "water" ? openEditRecord(item.record) : onEditMaintenance?.(item.log)} disabled={isRecordSaving} title={item.kind === "water" ? "编辑水质记录" : "编辑养护日志"} aria-label={item.kind === "water" ? "编辑水质记录" : "编辑养护日志"}>
                       <Pencil className="size-4" />
                     </Button>
                   )}
                   {!isInheritedMaintenanceHistory(item.kind === "water" ? item.record : item.log) && permission.canDelete && (item.kind === "water" || onDeleteMaintenance) && (
-                    <Button type="button" size="icon" variant="ghost" className="text-red-600" onClick={() => item.kind === "water" ? void deleteRecord(item.record) : onDeleteMaintenance?.(item.log)} disabled={isRecordSaving} title={item.kind === "water" ? "删除水质记录" : "删除养护日志"}>
+                    <Button type="button" size="icon" variant="ghost" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => item.kind === "water" ? void deleteRecord(item.record) : onDeleteMaintenance?.(item.log)} disabled={isRecordSaving} title={item.kind === "water" ? "删除水质记录" : "删除养护日志"} aria-label={item.kind === "water" ? "删除水质记录" : "删除养护日志"}>
                       <Trash2 className="size-4" />
                     </Button>
                   )}
@@ -697,7 +702,7 @@ export function WaterQualityRecordsPanel({
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>取消</Button>
             <Button onClick={() => void saveRecord()} disabled={saving || !draft?.tankGroupId || draftParameters.length === 0}>
-              {saving ? "保存中…" : "保存"}
+              {saving ? "保存中…" : "保存水质记录"}
             </Button>
           </DialogFooter>
         </DialogContent>

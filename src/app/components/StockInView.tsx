@@ -17,7 +17,7 @@ import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { StatusBadge, StatusLegend, statusRingClass, statusFrameClass } from "./StatusIcon";
 import {
-  Search, ChevronDown, Trash2, Check, ArrowRightLeft, MapPin, List,
+  Search, ChevronDown, Trash2, Check, ListChecks, MapPin, List, Plus,
   ExternalLink, Pencil, ReceiptText,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -781,16 +781,10 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
   return (
     <div className="flex flex-col gap-4">
       {receiving && <BatchReceivingDialog key={`${activeSiteId}:${state.user?.username}:${receiving.subTankId}`} initialSubTankId={receiving.subTankId} onClose={() => setReceiving(null)} />}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
           <h2>库存明细</h2>
-          <p className="text-sm text-muted-foreground">按缸位或品种查看和管理在缸库存</p>
-        </div>
-	        <div className="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
-	          <StockTransferPoolButton refreshKey={state.stock} />
-              {permission.canCreate && <Button size="sm" onClick={() => setReceiving({ subTankId: "" })}>从批次入库</Button>}
-	          {(permission.canCreate || permission.canDelete) && <InventoryAdjustmentDialog />}
-	          <ToggleGroup
+          <ToggleGroup
             type="single"
             value={viewMode}
             onValueChange={(value) => {
@@ -809,20 +803,44 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
               品种视图
             </ToggleGroupItem>
           </ToggleGroup>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <StockTransferPoolButton refreshKey={state.stock} />
+          {(permission.canCreate || permission.canDelete) && <InventoryAdjustmentDialog />}
+          {permission.canCreate && <Button onClick={() => setReceiving({ subTankId: "" })}><Plus aria-hidden="true" />从批次入库</Button>}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3">
+        <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-2 sm:basis-80">
+          <div className="relative w-full sm:min-w-64 sm:flex-1 sm:max-w-lg">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder={viewMode === "tank" ? "搜索在缸鱼、缸位、编号或库存 ID" : "搜索品种、商品或缸位"}
+              aria-label="搜索当前库存"
+              className="w-full pl-9"
+            />
+          </div>
+          <FishArchiveSearch initialQuery={q} orders={allOrders} onOpenOrder={onOpenOrder} />
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <StatusLegend />
           {permission.canDelete && (
             <>
               <Button
                 type="button"
                 size="sm"
                 variant={selectMode ? "default" : "outline"}
+                aria-pressed={selectMode}
                 onClick={enterSelectMode}
               >
-                <ArrowRightLeft className="size-3.5 mr-1" />
-                批量操作
+                <ListChecks aria-hidden="true" />
+                {selectMode ? "退出批量操作" : "批量操作"}
               </Button>
               {selectMode && (
                 <>
-                <span className="text-xs text-muted-foreground">已选 {selectedIds.size} 条</span>
+                <span className="text-sm font-medium text-primary tabular-nums">已选 {selectedIds.size} 条</span>
                 <Button
                   type="button"
                   size="sm"
@@ -831,35 +849,28 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                   disabled={selectedIds.size === 0 || saving}
                   onClick={openBulkDelete}
                 >
-                  <Trash2 className="size-3.5 mr-1" />
+                  <Trash2 className="size-4" />
                   批量删除
                 </Button>
                 </>
               )}
             </>
           )}
-          <div className="relative w-full sm:w-auto">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-            <Input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder={viewMode === "tank" ? "搜索在缸鱼 / 缸位 / 编号 / 库存 ID" : "搜索品种 / 商品 / 缸位..."}
-              aria-label="搜索当前库存"
-              className="w-full pl-9 sm:w-64"
-            />
-          </div>
-          <FishArchiveSearch initialQuery={q} orders={allOrders} onOpenOrder={onOpenOrder} />
         </div>
       </div>
-      <StatusLegend />
 
       {viewMode === "tank" ? (
         /* 缸组列表：每个缸组独占一行 */
         <div className="flex flex-col gap-4">
+          {filteredGroups.length === 0 && (
+            <div role="status" className="py-12 text-center text-sm text-muted-foreground">
+              {q.trim() ? "没有匹配的在缸库存，请调整搜索词。" : "当前场地暂无缸组。"}
+            </div>
+          )}
           {filteredGroups.map((g) => (
-          <Card key={g.id} className="border-2 border-sky-200 bg-sky-50/30 p-3 sm:p-5">
-            <div className="mb-3">
-              <h3>{g.name}</h3>
+          <Card key={g.id} className="gap-3 p-3 sm:p-4">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h3 className="text-base">{g.name}</h3>
               <div className="text-xs text-muted-foreground">{g.location}</div>
             </div>
             {/* 子缸横向排列，溢出滚动 */}
@@ -873,11 +884,11 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                 return (
                   <div key={t.id} className="bg-white rounded-md border flex flex-col min-w-[220px] flex-shrink-0">
                     {/* 子缸标题行 */}
-                    <div className="flex items-center justify-between px-3 py-2 border-b">
+                    <div className="flex items-center justify-between rounded-t-md border-b bg-muted/50 px-3 py-2">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium">{t.name}</span>
                         {total > 0 && (
-                          <span className="text-xs bg-sky-100 text-sky-700 px-1.5 py-0.5 rounded-full font-medium">
+                          <span className="shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-xs font-medium text-accent-foreground tabular-nums">
                             {total} 条
                           </span>
                         )}
@@ -886,7 +897,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                         {selectMode && permission.canDelete && total > 0 && (
                           <button
                             type="button"
-                            className="text-xs text-red-600 hover:text-red-800 font-medium disabled:text-muted-foreground"
+                            className="min-h-8 rounded px-1 text-sm font-medium text-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:text-muted-foreground"
                             disabled={selectableIds.length === 0}
                             onClick={() => toggleSubTankSelection(items)}
                           >
@@ -895,7 +906,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                         )}
 	                      {permission.canCreate && (
 	                        <button
-	                          className="text-xs text-sky-600 hover:text-sky-800 font-medium"
+	                          className="min-h-8 rounded px-1 text-sm font-medium text-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
 	                          onClick={() => openDialog(empty(t.id), true)}
 	                        >
 	                          + 入库
@@ -927,7 +938,8 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                             <div
                               role="button"
                               tabIndex={0}
-                              className="w-full flex items-center gap-2 px-3 py-2 hover:bg-slate-50 text-left"
+                              aria-expanded={isExpanded}
+                              className="flex min-h-12 w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                               onClick={() => toggleExpand(key)}
                               onKeyDown={(e) => {
                                 if (e.target !== e.currentTarget) return;
@@ -948,15 +960,15 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                               </div>
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <span className="text-sm truncate max-w-[7.5rem]">{p?.name ?? productId}</span>
-                                  <span className="rounded-md bg-sky-600 px-2 py-1 text-center text-sm font-bold leading-none text-white shadow-sm shrink-0">
-                                    X{stockItems.length}
+                                  <span className="max-w-[7.5rem] truncate text-sm font-medium" title={p?.name ?? productId}>{p?.name ?? productId}</span>
+                                  <span className="shrink-0 text-sm font-semibold text-primary tabular-nums">
+                                    ×{stockItems.length}
                                   </span>
                                 </div>
                                 {(p?.size || p?.origin) && (
                                   <div className="flex items-center gap-1 mt-0.5">
-                                    {p?.size && <span className="text-[10px] bg-slate-100 text-slate-500 px-1 rounded leading-tight">{p.size}</span>}
-                                    {p?.origin && <span className="text-[10px] text-muted-foreground">{p.origin}</span>}
+                                    {p?.size && <span className="rounded bg-muted px-1 text-xs leading-tight text-muted-foreground">{p.size}</span>}
+                                    {p?.origin && <span className="truncate text-xs text-muted-foreground" title={p.origin}>{p.origin}</span>}
                                   </div>
                                 )}
                               </div>

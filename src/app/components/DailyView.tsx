@@ -17,7 +17,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { StatusBadge, statusRingClass, statusFrameClass } from "./StatusIcon";
-import { Search, Fish, Camera, Clock, PackageCheck, ShoppingBag, X, Plus, ChevronDown, ChevronRight, Video, Download, ArrowRightLeft, AlertTriangle, Check, ClipboardList, FlaskConical, Truck, ExternalLink, Pencil, Trash2, Loader2, UploadCloud } from "lucide-react";
+import { Search, Fish, Camera, Clock, PackageCheck, ShoppingBag, X, Plus, ChevronDown, ChevronRight, Video, Download, ArrowRightLeft, AlertTriangle, Check, ClipboardList, FlaskConical, Truck, ExternalLink, Pencil, Trash2, Loader2, UploadCloud, ListChecks } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./ui/tabs";
 import { toast } from "sonner";
 import { getInventoryOutStockIds, isPhysicallyInTank } from "../utils/inventory";
@@ -1242,7 +1242,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   };
 
   const statusFilterMeta: Record<StockStatus, { label: string; active: string; inactive: string }> = {
-    healthy: { label: "正常", active: "bg-white border-slate-300 text-slate-800", inactive: "border-border text-muted-foreground hover:border-slate-300 hover:text-slate-700" },
+    healthy: { label: "正常", active: "bg-slate-100 border-slate-600 text-slate-900", inactive: "border-border text-muted-foreground hover:border-slate-300 hover:text-slate-700" },
     feeding: { label: "开口", active: "bg-sky-100 border-sky-400 text-sky-800",     inactive: "border-border text-muted-foreground hover:border-sky-300 hover:text-sky-700" },
     sick:    { label: "疾病", active: "bg-red-100 border-red-500 text-red-800",       inactive: "border-border text-muted-foreground hover:border-red-300 hover:text-red-700" },
   };
@@ -1252,31 +1252,66 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   return (
     <div ref={dailyViewRef} className="flex flex-col gap-3">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
-          <div className="min-w-0">
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-              <h2 className="leading-tight">日常管理</h2>
-              <TabsList className="h-8 w-full rounded-full sm:w-auto">
-                <TabsTrigger value="visual" className="flex-1 rounded-full px-3 text-sm sm:flex-none">缸位视图</TabsTrigger>
-                <TabsTrigger value="records" className="flex-1 rounded-full px-3 text-sm sm:flex-none">养护与水质</TabsTrigger>
-              </TabsList>
-            </div>
-            <p className="mt-1 text-sm text-muted-foreground">巡缸、生物维护与水质测量记录</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <h2>日常管理</h2>
+            <TabsList>
+              <TabsTrigger value="visual">缸位视图</TabsTrigger>
+              <TabsTrigger value="records">养护与水质</TabsTrigger>
+            </TabsList>
           </div>
+          {activeTab === "visual" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <StockTransferPoolButton />
+              {canBatchSelect && (
+                <Button
+                  type="button"
+                  aria-pressed={selectMode}
+                  variant={selectMode ? "default" : "outline"}
+                  onClick={enterSelectMode}
+                >
+                  <ListChecks aria-hidden="true" />
+                  {selectMode ? "退出批量操作" : "批量操作"}
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
         <TabsContent value="visual" className="flex flex-col gap-3">
-          {/* 过滤栏：状态按钮 + 搜索框 */}
-          <div className="sticky top-0 z-20 -mx-3 flex flex-col items-stretch gap-2 border-b bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:-mx-1 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end sm:px-1 sm:py-1.5">
-            <div className="flex min-w-0 flex-wrap items-center justify-start gap-1.5 sm:justify-end">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 sm:sticky sm:top-0 sm:z-20">
+            <div className="grid w-full min-w-0 grid-cols-[repeat(2,minmax(0,1fr))] items-center gap-2 sm:flex sm:w-auto sm:flex-1 sm:flex-wrap">
+              <div className="relative col-span-2 min-w-0 sm:min-w-64 sm:flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+                <Input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="搜索在缸鱼、缸位、编号或库存 ID"
+                  aria-label="搜索在缸鱼、缸位、编号、库存 ID 或备注"
+                  className="w-full pl-9"
+                />
+              </div>
+              <FishArchiveSearch initialQuery={q} orders={allOrders} shipments={allShipments} onOpenOrder={onOpenOrder} />
+              <Select value={filterPriceMode} onValueChange={(value: "product" | "manual" | "all") => setFilterPriceMode(value)}>
+                <SelectTrigger className="w-full sm:w-40" aria-label="筛选价格来源"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">价格来源：全部</SelectItem>
+                  <SelectItem value="product">跟随商品价</SelectItem>
+                  <SelectItem value="manual">单独定价</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div role="group" aria-label="按鱼只状态筛选" className="flex min-w-0 flex-wrap items-center gap-1.5">
               {STATUS_ORDER.map((st) => {
                 const meta = statusFilterMeta[st];
                 const active = filterStatuses.has(st);
                 return (
                   <button
                     key={st}
+                    type="button"
+                    aria-pressed={active}
                     onClick={() => toggleStatusFilter(st)}
-                    className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all select-none
+                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 text-sm font-medium transition-colors select-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-[2.65rem]
                       ${active ? meta.active : meta.inactive}`}
                   >
                     <span className={`size-3 rounded border-2 shrink-0 ${statusFrameClass(st)}`} />
@@ -1286,8 +1321,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               })}
               {/* 已售独立过滤按钮 */}
               <button
+                type="button"
+                aria-pressed={filterSoldOnly}
                 onClick={() => setFilterSoldOnly((v) => !v)}
-                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all select-none
+                className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 text-sm font-medium transition-colors select-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-[2.65rem]
                   ${filterSoldOnly
                     ? "bg-amber-100 border-amber-400 text-amber-800"
                     : "border-border text-muted-foreground hover:border-amber-300 hover:text-amber-700"}`}
@@ -1301,101 +1338,68 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               {(filterStatuses.size > 0 || filterSoldOnly) && (
                 <button
                   onClick={() => { setFilterStatuses(new Set()); setFilterSoldOnly(false); }}
-                  className="flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="flex min-h-10 items-center gap-1 rounded px-1.5 text-sm text-primary hover:underline"
                 >
-                  <X className="size-3" /> 清除
+                  <X className="size-3" /> 清除状态
                 </button>
               )}
             </div>
-            <div className="flex min-w-0 flex-wrap items-center justify-start gap-2 sm:justify-end">
-              {canBatchSelect && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={selectMode ? "default" : "outline"}
-                  onClick={enterSelectMode}
-                >
-                  <ArrowRightLeft className="size-3.5 mr-1" />
-                  批量操作
-                </Button>
-              )}
-              {selectMode && (
-                <>
-                  <span className="text-xs text-muted-foreground">已选 {selectedItems.length} 条</span>
-                  {permission.canCreate && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={selectedItems.length === 0}
-                      onClick={() => openBatchRecordDialog(Array.from(selectedIds))}
-                    >
-                      批量维护
-                    </Button>
-                  )}
-                  {permission.canUpdate && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={selectedItems.length === 0}
-                      onClick={() => openBatchStatusDialog(Array.from(selectedIds))}
-                    >
-                      <Check className="size-3.5 mr-1" />
-                      批量状态
-                    </Button>
-                  )}
-                  {permission.canUpdate && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={selectedItems.length === 0}
-                      onClick={() => openMoveDialog(Array.from(selectedIds))}
-                    >
-                      签发移缸
-                    </Button>
-                  )}
-                  {canRegisterLoss && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700"
-                      disabled={selectedItems.length === 0}
-                      onClick={() => openLossDialog(Array.from(selectedIds))}
-                    >
-                      批量报损
-                    </Button>
-                  )}
-                </>
-              )}
-              <StockTransferPoolButton className="min-h-10" />
-              <div className="relative min-w-0 flex-1 basis-full sm:min-w-[13rem] sm:basis-auto sm:flex-none">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-                <Input
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  placeholder="搜索在缸鱼 / 缸位 / 编号 / 库存 ID…"
-                  aria-label="搜索在缸鱼、缸位、编号、库存 ID 或备注"
-                  className="h-8 w-full pl-9 sm:w-72"
-                />
+            {selectMode && (
+              <div className="flex w-full flex-wrap items-center gap-2 border-t pt-3">
+                <span className="text-sm font-medium text-primary tabular-nums">已选 {selectedItems.length} 条</span>
+                {permission.canCreate && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={selectedItems.length === 0}
+                    onClick={() => openBatchRecordDialog(Array.from(selectedIds))}
+                  >
+                    批量维护
+                  </Button>
+                )}
+                {permission.canUpdate && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={selectedItems.length === 0}
+                    onClick={() => openBatchStatusDialog(Array.from(selectedIds))}
+                  >
+                    <Check className="size-4" />
+                    批量改状态
+                  </Button>
+                )}
+                {permission.canUpdate && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={selectedItems.length === 0}
+                    onClick={() => openMoveDialog(Array.from(selectedIds))}
+                  >
+                    签发移缸
+                  </Button>
+                )}
+                {canRegisterLoss && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700"
+                    disabled={selectedItems.length === 0}
+                    onClick={() => openLossDialog(Array.from(selectedIds))}
+                  >
+                    批量报损
+                  </Button>
+                )}
               </div>
-              <FishArchiveSearch initialQuery={q} orders={allOrders} shipments={allShipments} onOpenOrder={onOpenOrder} />
-              <Select value={filterPriceMode} onValueChange={(value: "product" | "manual" | "all") => setFilterPriceMode(value)}>
-                <SelectTrigger className="h-8 w-full sm:w-44" aria-label="筛选价格来源"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">价格来源：全部</SelectItem>
-                  <SelectItem value="product">跟随商品价</SelectItem>
-                  <SelectItem value="manual">单独定价</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-3">
             {visibleGroups.length === 0 && anyFilter && (
-              <div className="py-12 text-center text-sm text-muted-foreground">没有符合条件的结果</div>
+              <div className="py-12 text-center text-sm text-muted-foreground">没有符合条件的鱼只或缸位，请调整搜索词或筛选条件。</div>
             )}
             {visibleGroups.map((g) => {
               const groupLogs = logsByGroup.get(g.id) ?? [];
@@ -1406,23 +1410,23 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               const visibleStockItems = subTanks.flatMap(t => stockBySub(t.id));
               const visibleStockCount = visibleStockItems.length;
               return (
-              <Card key={g.id} className="p-3 border border-sky-200 bg-sky-50/30">
-                <div className={isGroupExpanded ? "mb-2.5 grid gap-2.5" : "grid gap-2.5"}>
+              <Card key={g.id} className="gap-3 p-3 sm:p-4">
+                <div className="grid gap-2.5">
                   <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-start md:justify-between">
                     <button
                       type="button"
                       aria-expanded={isGroupExpanded}
                       aria-controls={`daily-group-${g.id}`}
-                      className="flex min-w-0 items-start gap-2 rounded-lg px-1 py-0.5 text-left transition-colors hover:bg-white/70 md:max-w-[28%] md:shrink-0"
+                      className="flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring md:max-w-[28%] md:shrink-0"
                       onClick={() => toggleGroupExpand(g.id)}
                     >
                       <ChevronDown
-                        className={`mt-1 size-4 shrink-0 text-sky-600 transition-transform ${isGroupExpanded ? "rotate-180" : "-rotate-90"}`}
+                        className={`size-4 shrink-0 text-primary transition-transform ${isGroupExpanded ? "rotate-180" : "-rotate-90"}`}
                       />
                       <div className="min-w-0">
                         <div className="flex min-w-0 items-center gap-2">
                           <h3 className="truncate text-base">{g.name}</h3>
-                          <span className="shrink-0 rounded-full bg-white/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                          <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground tabular-nums">
                             {visibleStockCount} 条
                           </span>
                         </div>
@@ -1431,40 +1435,47 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                     </button>
                     <TankFishSummary items={visibleStockItems} products={state.products} filtered={anyFilter} groupName={g.name} />
                   </div>
-                  <div className="grid gap-1.5 border-t border-sky-100 pt-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-3">
+                  <div className="grid gap-2 border-t pt-2.5 lg:grid-cols-[minmax(21rem,1fr)_minmax(0,2fr)] lg:gap-3">
                     <button
                       type="button"
                       aria-label={`${g.name}最新养护，查看养护记录${permission.canCreate ? "或录入" : ""}`}
                       aria-haspopup="dialog"
-                      className="flex min-h-11 min-w-0 items-start gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+                      className="group flex min-h-11 min-w-0 items-start gap-2 rounded-lg bg-muted/50 p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={(event) => openGroupRecords(g.id, "maintenance", event.currentTarget)}
                     >
-                      <Clock className="mt-1 size-3.5 shrink-0 text-sky-700" />
+                      <Clock className="mt-0.5 size-4 shrink-0 text-primary" />
                       <span className="grid min-w-0 flex-1 gap-1.5 text-xs">
                         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="font-semibold text-slate-700">最新养护</span>
+                          <span className="text-sm font-semibold text-foreground">最新养护</span>
                           {latestLog && <MaintenanceSummaryTime value={latestLog.date} now={summaryNow} />}
+                          <span className="ml-auto inline-flex items-center gap-0.5 whitespace-nowrap font-medium text-primary group-hover:underline">
+                            {permission.canCreate ? "查看 / 录入" : "查看记录"}
+                            <ChevronRight className="size-4" aria-hidden="true" />
+                          </span>
                         </span>
                         {latestLog ? (
-                          <span className="break-words leading-relaxed text-slate-700 [overflow-wrap:anywhere]">{latestLog.action?.trim() || latestLog.notes?.trim() || "未填写操作"}</span>
+                          <span className="break-words text-sm leading-relaxed text-foreground [overflow-wrap:anywhere]">{latestLog.action?.trim() || latestLog.notes?.trim() || "未填写操作"}</span>
                         ) : (
                           <span className="text-muted-foreground">暂无记录</span>
                         )}
                       </span>
-                      <ChevronRight className="mt-0.5 size-4 shrink-0 text-sky-700" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       aria-label={`${g.name}最新水质，查看水质记录${permission.canCreate ? "或录入" : ""}`}
                       aria-haspopup="dialog"
-                      className="flex min-h-11 min-w-0 items-start gap-2 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+                      className="group flex min-h-11 min-w-0 items-start gap-2 rounded-lg bg-muted/50 p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={(event) => openGroupRecords(g.id, "water", event.currentTarget)}
                     >
-                      <FlaskConical className="mt-1 size-3.5 shrink-0 text-cyan-700" />
+                      <FlaskConical className="mt-0.5 size-4 shrink-0 text-cyan-700" />
                       <span className="grid min-w-0 flex-1 gap-1.5 text-xs">
                         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="font-semibold text-slate-700">最新水质</span>
+                          <span className="text-sm font-semibold text-foreground">最新水质</span>
                           {latestWaterValues.length > 0 && <span className="text-slate-500">各参数最近一次</span>}
+                          <span className="ml-auto inline-flex items-center gap-0.5 whitespace-nowrap font-medium text-primary group-hover:underline">
+                            {permission.canCreate ? "查看 / 录入" : "查看记录"}
+                            <ChevronRight className="size-4" aria-hidden="true" />
+                          </span>
                         </span>
                         {latestWaterValues.length > 0 ? (
                           <span className="grid gap-x-3 gap-y-2.5 leading-relaxed text-slate-700 [grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))]">
@@ -1472,7 +1483,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                               <span key={measurement.parameterId} className="grid min-w-0 content-start gap-0.5 break-words [overflow-wrap:anywhere]">
                                 <span>
                                   {measurement.parameterName || measurement.parameterId}{" "}
-                                  <span className="font-medium tabular-nums">{formatWaterQualityValue(measurement.value, measurement.precision)}</span>
+                                  <span className="text-sm font-semibold text-foreground tabular-nums">{formatWaterQualityValue(measurement.value, measurement.precision)}</span>
                                   {measurement.unit ? ` ${measurement.unit}` : ""}
                                 </span>
                                 <MaintenanceSummaryTime value={measuredAt} now={summaryNow} />
@@ -1483,7 +1494,6 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                           <span className="text-muted-foreground">暂无记录</span>
                         )}
                       </span>
-                      <ChevronRight className="mt-0.5 size-4 shrink-0 text-cyan-700" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -1507,7 +1517,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                           <div className="flex items-center gap-2">
                             <span className="text-sm font-medium">{t.name}</span>
                             {allItems.length > 0 && (
-                              <span className="text-xs bg-sky-100 text-sky-700 px-1.5 py-0.5 rounded-full font-medium">
+                              <span className="shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-xs font-medium text-accent-foreground tabular-nums">
                                 {anyFilter && total !== allItems.length
                                   ? `${total}/${allItems.length}`
                                   : `${allItems.length}`} 条
@@ -1515,11 +1525,11 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                             )}
                           </div>
                           <div className="ml-2 flex items-center gap-2">
-                          {permission.canUpdate && <Button type="button" size="sm" variant="ghost" className="min-h-10 px-2 text-xs text-sky-700" onClick={() => setReceiveTarget({ subTankId: t.id, tankName: `${siteName(state, g.siteId)} / ${g.name} / ${t.name}` })}>签收入缸</Button>}
+                          {permission.canUpdate && <Button type="button" size="sm" variant="ghost" className="min-h-10 px-2 text-sm text-primary" onClick={() => setReceiveTarget({ subTankId: t.id, tankName: `${siteName(state, g.siteId)} / ${g.name} / ${t.name}` })}>签收入缸</Button>}
                           {selectMode && canBatchSelect && total > 0 && (
                             <button
                               type="button"
-                              className="text-xs text-sky-600 hover:text-sky-800 font-medium"
+                              className="min-h-8 rounded px-1 text-sm font-medium text-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                               onClick={() => toggleVisibleSelection(items, "该子缸没有可选择的鱼")}
                             >
                               {allSelected ? "取消" : "全选"}
@@ -1552,7 +1562,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                 <div
                                   role="button"
                                   tabIndex={0}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 hover:bg-slate-50 text-left"
+                                  aria-expanded={isExpanded}
+                                  className="flex min-h-12 w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                                   onClick={() => toggleExpand(key)}
                                   onKeyDown={(e) => {
                                     if (e.target !== e.currentTarget) return;
@@ -1573,15 +1584,15 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                   </div>
                                   <div className="flex-1 min-w-0">
                                     <div className="flex items-center gap-2 min-w-0">
-                                      <span className="text-sm truncate max-w-[7.5rem]">{p?.name ?? productId}</span>
-                                      <span className="rounded-md bg-sky-600 px-2 py-1 text-center text-sm font-bold leading-none text-white shadow-sm shrink-0">
-                                        X{stockItems.length}
+                                      <span className="max-w-[7.5rem] truncate text-sm font-medium" title={p?.name ?? productId}>{p?.name ?? productId}</span>
+                                      <span className="shrink-0 text-sm font-semibold text-primary tabular-nums">
+                                        ×{stockItems.length}
                                       </span>
                                     </div>
                                     {(p?.size || p?.origin) && (
                                       <div className="flex items-center gap-1 mt-0.5">
-                                        {p?.size && <span className="text-[10px] bg-slate-100 text-slate-500 px-1 rounded leading-tight">{p.size}</span>}
-                                        {p?.origin && <span className="text-[10px] text-muted-foreground">{p.origin}</span>}
+                                        {p?.size && <span className="rounded bg-muted px-1 text-xs leading-tight text-muted-foreground">{p.size}</span>}
+                                        {p?.origin && <span className="truncate text-xs text-muted-foreground" title={p.origin}>{p.origin}</span>}
                                       </div>
                                     )}
                                   </div>

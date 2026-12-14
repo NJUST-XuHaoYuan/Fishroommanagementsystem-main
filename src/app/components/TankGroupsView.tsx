@@ -116,15 +116,15 @@ export function TankGroupsView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-end justify-between gap-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2>缸组管理</h2>
-          <p className="text-sm text-muted-foreground">管理鱼房中的缸组及子缸结构</p>
+          <p className="text-sm text-muted-foreground">缸组代表独立水体，子缸用于定位鱼只</p>
         </div>
         <div className="flex gap-2">
-          <div className="relative">
+          <div className="relative min-w-0 flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索缸组..." className="pl-9 w-64" />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} aria-label="搜索缸组名称或位置" placeholder="搜索缸组名称或位置" className="w-full pl-9 sm:w-64" />
           </div>
           {permission.canCreate && (
             <Button onClick={() => { setEditGroup({ id: "", name: "", location: "", subTanks: [] }); setGroupOpen(true); }}>
@@ -135,60 +135,62 @@ export function TankGroupsView() {
       </div>
 
       {filtered.length === 0 ? (
-        <Card className="p-12 text-center text-muted-foreground text-sm">暂无缸组</Card>
+        <Card className="p-12 text-center text-muted-foreground text-sm">{q ? "没有匹配的缸组，请检查名称或位置" : "暂无缸组"}</Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {filtered.map((g) => (
-            <Card key={g.id} className="p-5 border-2 border-sky-200 bg-sky-50/40">
-              <div className="flex items-start justify-between mb-4">
-                <div>
-                  <h3>{g.name}</h3>
-                  <div className="text-xs text-muted-foreground mt-1">
-                    {g.location || "未填写位置"} · {g.subTanks.length}个子缸
+            <Card key={g.id} className="min-w-0 gap-3 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="break-words text-base font-semibold">{g.name}</h3>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    {g.location || "未填写位置"} · {g.subTanks.length} 个子缸
                   </div>
                 </div>
-	                <div className="flex gap-1">
-	                  {permission.canUpdate && (
-	                    <Button size="icon" variant="ghost" onClick={() => { setEditGroup({ ...g }); setGroupOpen(true); }}>
-	                      <Pencil className="size-4" />
-	                    </Button>
-	                  )}
-		                  {permission.canDelete && (
-		                    <Button size="icon" variant="ghost" className="text-red-600" onClick={() => requestDeleteGroup(g)}>
-		                      <Trash2 className="size-4" />
-		                    </Button>
-		                  )}
-	                </div>
+                <div className="flex items-center gap-1">
+                  {permission.canUpdate && (
+                    <Button size="sm" variant="outline" aria-label={`编辑缸组 ${g.name}`} onClick={() => { setEditGroup({ ...g }); setGroupOpen(true); }}>
+                      <Pencil className="size-4" />编辑缸组
+                    </Button>
+                  )}
+                  {permission.canDelete && (
+                    <Button size="sm" variant="ghost" className="text-destructive hover:bg-red-50 hover:text-destructive" aria-label={`删除缸组 ${g.name}`} onClick={() => requestDeleteGroup(g)}>
+                      删除缸组
+                    </Button>
+                  )}
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+              <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                 {g.subTanks.map((t) => (
-                  <div key={t.id} className="bg-white border rounded-md p-3 flex flex-col gap-1 group relative">
-                    <div className="text-sm">{t.name}</div>
-                    <div className="text-xs text-muted-foreground">在缸 {stockCount(t.id)}</div>
-	                    {(permission.canUpdate || permission.canDelete) && (
-	                      <div className="absolute top-1 right-1 hidden group-hover:flex gap-0.5 bg-white/95 rounded">
-	                        {permission.canUpdate && (
-	                          <button className="p-1 hover:bg-muted rounded" onClick={() => { setEditSub({ groupId: g.id, sub: { ...t } }); setSubOpen(true); }}>
-	                            <Pencil className="size-3" />
-	                          </button>
-	                        )}
-		                        {permission.canDelete && (
-		                          <button className="p-1 hover:bg-muted rounded text-red-600" onClick={() => requestDeleteSub(g.id, t)}>
-		                            <Trash2 className="size-3" />
-		                          </button>
-		                        )}
-	                      </div>
-	                    )}
-	                  </div>
-	                ))}
-	                {permission.canCreate && (
-	                  <button
-	                    onClick={() => { setEditSub({ groupId: g.id, sub: { id: "", name: "" } }); setSubOpen(true); }}
-	                    className="border-2 border-dashed rounded-md p-3 text-sm text-muted-foreground hover:bg-white hover:border-sky-300 hover:text-sky-700 flex items-center justify-center gap-1"
-	                  >
-	                    <Plus className="size-4" /> 子缸
-	                  </button>
-	                )}
+                  <div key={t.id} className="flex min-w-0 flex-col justify-between gap-1 rounded-lg bg-muted/60 px-3 py-2">
+                    <div className="break-words text-sm font-medium">{t.name}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-xs text-muted-foreground">在缸 {stockCount(t.id)}</span>
+                      {(permission.canUpdate || permission.canDelete) && (
+                        <div className="-mr-1.5 flex gap-1">
+                          {permission.canUpdate && (
+                            <button type="button" title={`编辑子缸 ${t.name}`} className="grid size-9 place-items-center rounded-md text-primary hover:bg-accent md:size-8" onClick={() => { setEditSub({ groupId: g.id, sub: { ...t } }); setSubOpen(true); }}>
+                              <Pencil className="size-3.5" />
+                            </button>
+                          )}
+                          {permission.canDelete && (
+                            <button type="button" title={`删除子缸 ${t.name}`} className="grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-red-50 hover:text-destructive md:size-8" onClick={() => requestDeleteSub(g.id, t)}>
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {permission.canCreate && (
+                  <button
+                    onClick={() => { setEditSub({ groupId: g.id, sub: { id: "", name: "" } }); setSubOpen(true); }}
+                    className="flex min-h-16 items-center justify-center gap-1 rounded-lg border border-dashed border-input p-3 text-sm text-primary hover:border-primary hover:bg-accent"
+                  >
+                    <Plus className="size-4" /> 新增子缸
+                  </button>
+                )}
               </div>
             </Card>
           ))}

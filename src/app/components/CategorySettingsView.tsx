@@ -143,27 +143,28 @@ export function CategorySettingsView() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto p-3 sm:p-6">
+    <div className="flex h-full min-h-0 flex-col p-0">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-background sm:sticky sm:top-0 sm:z-10 sm:py-2">
           <div>
             <div className="flex items-center gap-2">
               <Layers3 className="size-5 text-teal-700" />
-              <h1 className="text-xl font-semibold">分类管理</h1>
+              <h1 className="fishroom-page-title">分类管理</h1>
             </div>
-            <p className="mt-1 text-sm text-muted-foreground">四个大类固定维护；原有分类作为小类，可调整名称和所属大类</p>
+            <p className="mt-1 text-sm text-muted-foreground">选择大类后，可新增小类、修改名称或调整归属</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={addCategory} disabled={saving}>
               <Plus className="size-4" />新增小类
             </Button>
+            {changed && !saving && <span role="status" className="order-last text-xs font-medium text-amber-800 sm:order-first">有修改未保存</span>}
             <Button onClick={() => void save()} disabled={!changed || saving}>
               <Save className="size-4" />{saving ? "保存中..." : "保存配置"}
             </Button>
           </div>
         </div>
 
-        <div role="tablist" aria-label="商品大类" className="grid grid-cols-2 overflow-hidden rounded-md border bg-card sm:grid-cols-4">
+        <div role="tablist" aria-label="商品大类" className="grid grid-cols-[repeat(2,minmax(0,1fr))] overflow-hidden rounded-xl border bg-card sm:grid-cols-4">
           {SPECIES_MAJOR_CATEGORIES.map((category) => {
             const selected = selectedMajor === category.key;
             const smallCategoryCount = drafts.filter((draft) => draft.majorCategory === category.key).length;
@@ -176,11 +177,11 @@ export function CategorySettingsView() {
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                className={`min-h-20 border-b px-4 py-3 text-left transition-colors sm:border-b-0 sm:border-r last:border-r-0 ${selected ? "bg-slate-900 text-white" : "hover:bg-muted/60"}`}
+                className={`min-h-20 border-b px-4 py-3 text-left transition-colors sm:border-b-0 sm:border-r last:border-r-0 ${selected ? "bg-primary text-primary-foreground" : "hover:bg-muted/60"}`}
                 onClick={() => setSelectedMajor(category.key)}
               >
                 <span className="block text-base font-semibold">{category.label}</span>
-                <span className={`mt-1 block text-xs ${selected ? "text-white/70" : "text-muted-foreground"}`}>
+                <span className={`mt-1 block text-xs ${selected ? "text-white/90" : "text-muted-foreground"}`}>
                   {smallCategoryCount} 个小类 · {speciesCount} 个物种
                 </span>
               </button>
@@ -188,7 +189,7 @@ export function CategorySettingsView() {
           })}
         </div>
 
-        <section className="overflow-hidden rounded-md border bg-card">
+        <section className="overflow-hidden rounded-xl border bg-card">
           <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
             <div>
               <h2 className="text-base font-semibold">{speciesMajorCategoryLabel(selectedMajor)}的小类</h2>

@@ -57,9 +57,12 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
   const missingProofPayments = order.payments.filter(payment => receiptPaymentProofState(proofOrder, payment) === "missing");
   const requestPayment = () => setOpenRequest({ key: Date.now(), purpose: "order" });
 
-  return <section aria-label="订单收银台" className="min-w-0 space-y-5">
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0"><h3 className="flex items-center gap-2 text-base font-semibold"><Wallet className="size-4" aria-hidden="true" />收银台</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">按每笔实际收付登记金额、账户和凭证，财务事后核验；完成订单前需核验结清。</p></div>
+  return <section aria-label="订单收银台" className="min-w-0 space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <h3 className="flex items-center gap-2 text-base font-semibold"><Wallet className="size-4 text-primary" aria-hidden="true" />收付登记</h3>
+        <p className="text-sm leading-5 text-muted-foreground">按实际收付逐笔登记，财务核验并结清后才能完成订单。</p>
+      </div>
       <OrderAfterSalesRefundAction order={{ ...order, paymentClaims: proofDetail?.claims ?? order.paymentClaims }} shipments={shipments}
         amountDue={amountDue} canUpdate={canUpdate} refundAvailable={refundAvailable} saving={refundSaving} onRefund={onRefund} />
     </div>
@@ -71,21 +74,21 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
     <MissingReceiptProofNotice payments={missingProofPayments} canUpload={canRecord}
       onUpload={paymentId => setOpenRequest({ key: Date.now(), purpose: "order", paymentId })} />
 
-    <dl className="grid grid-cols-1 gap-3 border-y py-4 sm:grid-cols-3 sm:gap-6">
+    <dl className="grid grid-cols-1 gap-3 border-b pb-4 sm:grid-cols-3 sm:gap-0 sm:divide-x sm:[&>div]:px-5 sm:[&>div:first-child]:pl-1">
       <div><dt className="text-xs text-muted-foreground">已登记收款</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{currency(totals.received)}</dd><p className="mt-1 text-xs text-muted-foreground">财务已确认 {currency(totals.confirmedReceived)}</p></div>
       <div><dt className="text-xs text-muted-foreground">已登记退款</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{currency(totals.refunded)}</dd><p className="mt-1 text-xs text-muted-foreground">出账已核验 {currency(totals.confirmedRefunded)}</p></div>
-      <div><dt className="text-xs text-muted-foreground">登记净额</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{currency(totals.netRecorded)}</dd><p className="mt-1 text-xs text-muted-foreground">已登记收款减退款，含待核验记录</p></div>
+      <div><dt className="text-xs text-muted-foreground">登记净额</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{currency(totals.netRecorded)}</dd><p className="mt-1 text-xs text-muted-foreground">登记收款减去登记退款</p></div>
     </dl>
 
     <div className="min-w-0">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><h4 className="text-sm font-semibold">收支记录 <span className="font-normal text-muted-foreground">{entries.length} 笔</span></h4><Button type="button" variant="ghost" size="sm" className="min-h-[44px] min-w-[44px]" aria-label="刷新收支记录与凭证" onClick={() => setRefreshRequest(current => current + 1)}><RefreshCw className="size-4" /><span className="sr-only">刷新</span></Button></div><div className="flex gap-1" role="group" aria-label="收支记录方向">{([["all", "全部"], ["in", "入账"], ["out", "出账"]] as const).map(([value, label]) => <Button key={value} type="button" size="sm" variant={direction === value ? "secondary" : "ghost"} className="min-h-[44px]" aria-pressed={direction === value} onClick={() => { setDirection(value); setSelectedId(""); }}>{label}</Button>)}</div></div>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><h4 className="text-base font-semibold">收支记录 <span className="text-sm font-normal text-muted-foreground">{entries.length} 笔</span></h4><Button type="button" variant="ghost" size="sm" className="min-h-[44px] min-w-[44px]" aria-label="刷新收支记录与凭证" onClick={() => setRefreshRequest(current => current + 1)}><RefreshCw className="size-4" /><span className="sr-only">刷新</span></Button></div><div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1" role="group" aria-label="收支记录方向">{([["all", "全部"], ["in", "入账"], ["out", "出账"]] as const).map(([value, label]) => <Button key={value} type="button" size="sm" variant={direction === value ? "default" : "ghost"} className="min-h-9 px-4" aria-pressed={direction === value} onClick={() => { setDirection(value); setSelectedId(""); }}>{label}</Button>)}</div></div>
       {visibleEntries.length === 0 ? <p className="border-y py-6 text-center text-sm text-muted-foreground">{entries.length ? "暂无此类收支记录" : "尚无收支记录。"}</p> : <div className="divide-y border-y">
         {visibleEntries.map(entry => {
           const evidenceCount = cashierEntryEvidenceCount(entry, proofDetail?.claims, shippingDetail?.refunds, proofDetail !== null);
           return <div key={entry.id}>
-          <button type="button" aria-expanded={selectedId === entry.id} aria-label={`查看${entry.label} ${currency(entry.amount)} ${timeLabel(entry.time)}`} onClick={() => setSelectedId(current => current === entry.id ? "" : entry.id)} className="flex min-h-16 w-full min-w-0 items-start gap-3 rounded-sm px-1 py-3 text-left transition-colors hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <button type="button" aria-expanded={selectedId === entry.id} aria-label={`查看${entry.label} ${currency(entry.amount)} ${timeLabel(entry.time)}`} onClick={() => setSelectedId(current => current === entry.id ? "" : entry.id)} className="flex min-h-16 w-full min-w-0 items-start gap-3 rounded-md px-2 py-3 text-left transition-colors hover:bg-muted/50 aria-expanded:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <span className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full ${entry.direction === "in" ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"}`}>{entry.direction === "in" ? <ArrowDownLeft className="size-4" /> : <ArrowUpRight className="size-4" />}</span>
-            <span className="min-w-0 flex-1"><span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span className="text-sm font-medium">{entry.label}</span><strong className="whitespace-nowrap text-sm tabular-nums">{entry.direction === "in" ? "+" : "−"}{currency(entry.amount)}</strong></span><span className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"><span className="break-words text-xs text-muted-foreground">{timeLabel(entry.time)} · {entry.method}{evidenceCount > 0 && <span className="ml-2">凭证 {evidenceCount} 张</span>}</span><Badge variant="outline" className={entry.status === "rejected" || entry.status === "unmatched" ? "border-rose-200 text-rose-800" : entry.status === "pending" ? "border-amber-200 text-amber-800" : "border-emerald-200 text-emerald-800"}>{entry.statusLabel}</Badge></span></span>
+            <span className="min-w-0 flex-1"><span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span className="text-sm font-medium">{entry.label}</span><strong className="whitespace-nowrap text-sm tabular-nums">{entry.direction === "in" ? "+" : "−"}{currency(entry.amount)}</strong></span><span className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"><span className="break-words text-xs text-muted-foreground">{timeLabel(entry.time)} · {entry.method}{evidenceCount > 0 && <span className="ml-2 inline-flex items-center gap-1 font-medium text-primary">查看凭证 {evidenceCount} 张</span>}</span><Badge variant="outline" className={entry.status === "rejected" || entry.status === "unmatched" ? "border-rose-200 text-rose-800" : entry.status === "pending" ? "border-amber-200 text-amber-800" : "border-emerald-200 text-emerald-800"}>{entry.statusLabel}</Badge></span></span>
             {selectedId === entry.id ? <ChevronDown className="mt-1 size-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="mt-1 size-4 shrink-0 text-muted-foreground" />}
           </button>
           {selectedId === entry.id && <CashierEntryDetail orderId={order.id} entry={entry} authorizedClaims={proofDetail?.claims} authorizedRefunds={shippingDetail?.refunds} canViewStoredProof={proofDetail !== null}
@@ -195,26 +198,26 @@ export function OrderCashierBalanceSummary({ order, shipments, amountDue, netRec
   const balance = (Math.round(amountDue * 100) - Math.round(netRecorded * 100)) / 100;
   const goodsAndPackaging = Math.round((amountDue - (freight.enabled ? freight.shippingDue : 0)) * 100) / 100;
   const freightLabel = freight.finalized ? "实际运费" : freight.timing === "before_shipping" ? "预收运费" : "已确定运费";
-  return <section aria-label="订单应收应付" className="min-w-0 rounded-lg border bg-card p-4 sm:p-5">
-    <div className="flex flex-wrap items-center justify-between gap-4">
+  return <section aria-label="订单应收应付" className="min-w-0 rounded-xl border bg-muted/30 p-4 sm:px-5">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
       <div role="status" aria-live="polite" aria-atomic="true" className="min-w-0">
-        {balance === 0 ? <p className="flex items-center gap-2 text-lg font-semibold"><CheckCircle2 className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />无应收应付</p> : <>
+        {balance === 0 ? <p className="flex items-center gap-2 text-lg font-semibold"><CheckCircle2 className="size-5 shrink-0 text-primary" aria-hidden="true" />无应收应付</p> : <>
           <p className="text-sm font-medium">{balance > 0 ? "应收金额" : "应付金额（退款）"}</p>
           <p className={`mt-1 break-all text-3xl font-semibold tabular-nums ${balance > 0 ? "text-amber-800 dark:text-amber-300" : "text-rose-800 dark:text-rose-300"}`}>{currency(Math.abs(balance))}</p>
         </>}
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">余额包含待核验款项，财务核验进度见下方记录。</p>
       </div>
-      {balance > 0 && onRecordPayment && <Button type="button" className="min-h-11" disabled={!canRecordPayment} onClick={onRecordPayment}><ArrowDownLeft className="size-4" aria-hidden="true" />登记收款</Button>}
-      {balance < 0 && onRecordRefund && <Button type="button" className="min-h-11" disabled={refundSaving} onClick={onRecordRefund}><ArrowUpRight className="size-4" aria-hidden="true" />登记退款</Button>}
+      {balance > 0 && onRecordPayment && <Button type="button" className="min-h-11 min-w-32" disabled={!canRecordPayment} onClick={onRecordPayment}><ArrowDownLeft className="size-4" aria-hidden="true" />登记收款</Button>}
+      {balance < 0 && onRecordRefund && <Button type="button" className="min-h-11 min-w-32" disabled={refundSaving} onClick={onRecordRefund}><ArrowUpRight className="size-4" aria-hidden="true" />登记退款</Button>}
     </div>
-    <div className="mt-4 min-w-0 border-t pt-3">
-      <p className="text-sm">订单应收合计 <strong className="ml-2 font-semibold tabular-nums">{currency(amountDue)}</strong></p>
-      {freight.enabled && <>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">商品及包装（优惠调整后）{currency(goodsAndPackaging)} + {freightLabel} {currency(freight.shippingDue)}</p>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{freight.timing === "before_shipping"
-          ? "预收运费已合并到订单应收，统一登记收款；全部发货并补录实际运费后，多退少补。"
-          : "运费随发货逐笔计入订单应收，全部发货并补录后确认最终金额，统一补收或退差。"}</p>
-      </>}
-      <p className="mt-1 text-xs leading-5 text-muted-foreground">余额按已登记收退款计算，包含待核验款项；财务核验进度见下方记录。</p>
+    <div className="mt-3 min-w-0 border-t pt-3">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 tabular-nums">
+        <p className="text-sm">订单应收合计 <strong className="ml-2 font-semibold">{currency(amountDue)}</strong></p>
+        {freight.enabled && <p className="text-sm text-muted-foreground">商品及包装（优惠调整后）{currency(goodsAndPackaging)} + {freightLabel} {currency(freight.shippingDue)}</p>}
+      </div>
+      {freight.enabled && <p className="mt-1 text-xs leading-5 text-muted-foreground">{freight.timing === "before_shipping"
+        ? "预收运费与货款统一登记收款，全部发货并补录实际运费后多退少补。"
+        : "运费随发货逐笔计入，全部发货并补录实际运费后多退少补。"}</p>}
     </div>
   </section>;
 }
@@ -226,7 +229,7 @@ export function MissingReceiptProofNotice({ payments, canUpload, onUpload }: {
   if (!payments.length) return null;
   return <section aria-label="待补传付款凭证" className="rounded-lg border border-amber-300 bg-amber-50/50 p-4">
     <h4 className="text-sm font-semibold">还有 {payments.length} 笔收款缺少付款图片</h4>
-    <p className="mt-1 text-xs leading-5 text-muted-foreground">请点下方“补传付款凭证”，只补图片、不增加金额。不要重新登记同一笔收款；补齐并核验后才能完成订单。</p>
+    <p className="mt-1 text-xs leading-5 text-muted-foreground">只补图片、不增加金额。不要重新登记同一笔收款，补齐并核验后才能完成订单。</p>
     <ul className="mt-2 divide-y">{payments.map(payment => <li key={payment.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
       <div className="min-w-0 text-sm"><strong className="tabular-nums">{currency(payment.amount)}</strong><span className="ml-2">{payment.paymentMethodName || payment.channel || "原收款"}</span><p className="mt-1 break-words text-xs text-muted-foreground">{timeLabel(payment.time)} · {payment.account || "原账户未记录"}{payment.externalTransactionNo ? ` · 流水 ${payment.externalTransactionNo}` : ""}</p></div>
       {canUpload ? <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => onUpload(payment.id)}>补传付款凭证</Button> : <span className="text-xs text-muted-foreground">由订单负责人或管理员补传</span>}

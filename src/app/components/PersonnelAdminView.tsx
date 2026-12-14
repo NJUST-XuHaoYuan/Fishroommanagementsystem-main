@@ -9,14 +9,14 @@ export function PersonnelAdminView() {
       <div>
         <h2>人员与权限</h2>
         <p className="text-sm text-muted-foreground">
-          先维护完整人员档案，再按需开通登录账号并配置访问权限
+          在人员档案中开通账号，在账号与权限中设置可访问的功能
         </p>
       </div>
 
       <Tabs defaultValue="profiles" className="gap-4">
         <TabsList
           aria-label="人员与权限管理"
-          className="grid h-auto w-full grid-cols-2 rounded-md border bg-muted/40 p-1 sm:w-[22rem]"
+          className="grid h-auto w-full grid-cols-[repeat(2,minmax(0,1fr))] rounded-lg bg-secondary p-1 sm:w-[22rem]"
         >
           <TabsTrigger value="profiles" className="min-h-11 rounded-md">
             <UsersRound className="size-4" aria-hidden="true" />

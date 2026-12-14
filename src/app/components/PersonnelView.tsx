@@ -533,7 +533,7 @@ export function PersonnelView({ embedded = false }: { embedded?: boolean } = {})
       return <Badge variant="outline" className="text-xs">未开通</Badge>;
     }
     if (isPersonnelAccountEnabled(person)) {
-      return <Badge variant="secondary" className="text-xs">已启用</Badge>;
+      return <Badge variant="secondary" className="bg-emerald-50 text-xs text-emerald-800">已启用</Badge>;
     }
     return <Badge variant="outline" className="border-amber-300 text-xs text-amber-700">已停用</Badge>;
   };
@@ -559,12 +559,12 @@ export function PersonnelView({ embedded = false }: { embedded?: boolean } = {})
 
       <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <div className="text-sm font-medium">档案筛选</div>
+          <div className="text-sm font-semibold">人员档案</div>
           <div className="mt-0.5 text-xs text-muted-foreground">
-            当前显示 {rows.length} / {(state.personnel ?? []).length} 人
+            符合状态筛选 {rows.length} 人，共 {(state.personnel ?? []).length} 人
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:w-auto">
+        <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:flex sm:w-auto">
           <div className="grid gap-1">
             <Label htmlFor="personnel-employment-filter" className="text-xs text-muted-foreground">任职状态</Label>
             <Select value={employmentFilter} onValueChange={(value) => setEmploymentFilter(value as EmploymentFilter)}>
@@ -658,20 +658,21 @@ export function PersonnelView({ embedded = false }: { embedded?: boolean } = {})
             ),
           },
         ]}
+        actionWidth="20rem"
         actions={(row) => (
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-1.5">
             <Button size="sm" variant="outline" onClick={() => void editPerson(row)}>
               查看 / 编辑
             </Button>
             {!isPersonnelResigned(row) && (
-              <Button size="sm" variant="outline" className="text-orange-700" onClick={() => setResign(row)}>
+              <Button size="sm" variant="outline" className="text-orange-800 hover:bg-orange-50 hover:text-orange-900" onClick={() => setResign(row)}>
                 办理离职
               </Button>
             )}
             <Button
               size="sm"
               variant="ghost"
-              className="text-red-600"
+              className="text-destructive hover:bg-red-50 hover:text-destructive"
               title="仅删除没有业务关联的误录档案"
               onClick={() => setDel(row)}
             >

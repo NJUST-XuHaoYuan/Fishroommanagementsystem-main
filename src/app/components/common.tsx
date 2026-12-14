@@ -27,6 +27,7 @@ type Props<T> = {
   onAdd?: () => void;
   addLabel?: string;
   actions?: (row: T) => ReactNode;
+  actionWidth?: string;
   searchPlaceholder?: string;
   searchValue?: string;
   onSearchChange?: (value: string) => void;
@@ -46,7 +47,8 @@ export function DataTable<T extends { id: string }>({
   onAdd,
   addLabel = "新增",
   actions,
-  searchPlaceholder = "搜索...",
+  actionWidth,
+  searchPlaceholder = "搜索记录",
   searchValue,
   onSearchChange,
   searchRank,
@@ -107,6 +109,10 @@ export function DataTable<T extends { id: string }>({
     return tokens;
   }, [current, totalPages]);
 
+  const emptyText = emptyMessage ?? (q.trim()
+    ? "没有匹配的记录，请尝试其他关键词"
+    : !hideToolbar && onAdd ? `暂无记录，点击“${addLabel}”添加` : "暂无记录");
+
   const scrollTableToTop = () => {
     window.requestAnimationFrame(() => {
       const root = tableRootRef.current;
@@ -131,9 +137,9 @@ export function DataTable<T extends { id: string }>({
 
   return (
     <div ref={tableRootRef} className="flex flex-col gap-4">
-      {!hideToolbar && <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="relative flex-1 sm:max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+      {!hideToolbar && <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative min-w-0 flex-1 sm:max-w-lg">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
           <Input
             value={q}
             onChange={(e) => {
@@ -141,6 +147,7 @@ export function DataTable<T extends { id: string }>({
               onSearchChange?.(e.target.value);
               changePage(1);
             }}
+            aria-label={searchPlaceholder}
             placeholder={searchPlaceholder}
             className="fishroom-control pl-9"
           />
@@ -158,13 +165,14 @@ export function DataTable<T extends { id: string }>({
               {columns.map((c) => (
                 <th
                   key={c.key}
-                  className="px-4 py-3 text-left text-xs font-semibold text-muted-foreground"
+                  scope="col"
+                  className="px-3 py-3 text-left text-xs font-semibold whitespace-nowrap first:pl-4"
                   style={c.width ? { width: c.width } : undefined}
                 >
                   {typeof c.title === "function" ? c.title(slice) : c.title}
                 </th>
               ))}
-              {actions && <th className="w-40 px-4 py-3 text-right text-xs font-semibold text-muted-foreground">操作</th>}
+              {actions && <th scope="col" style={{ width: actionWidth }} className="w-40 px-4 py-3 text-right text-xs font-semibold">操作</th>}
             </tr>
           </thead>
           <tbody>
@@ -174,7 +182,7 @@ export function DataTable<T extends { id: string }>({
                   colSpan={columns.length + (actions ? 1 : 0)}
                   className="px-4 py-14 text-center text-sm text-muted-foreground"
                 >
-                  {emptyMessage ?? (q.trim() ? "没有符合搜索条件的记录。" : "暂无数据，使用上方操作新增记录。")}
+                  {emptyText}
                 </td>
               </tr>
             ) : (
@@ -185,11 +193,11 @@ export function DataTable<T extends { id: string }>({
                   onDoubleClick={() => onRowDoubleClick?.(row)}
                 >
                   {columns.map((c, index) => (
-                    <td key={c.key} className={`px-4 py-3 text-sm ${index === 0 ? "font-medium text-foreground" : ""}`}>
+                    <td key={c.key} className={`px-3 py-2.5 text-sm first:pl-4 ${index === 0 ? "font-medium text-foreground" : ""}`}>
                       {c.render ? c.render(row) : String((row as any)[c.key] ?? "")}
                     </td>
                   ))}
-                  {actions && <td className="px-4 py-3 text-right">{actions(row)}</td>}
+                  {actions && <td className="px-4 py-2.5 text-right">{actions(row)}</td>}
                 </tr>
               ))
             )}
@@ -200,7 +208,7 @@ export function DataTable<T extends { id: string }>({
       <div className="flex flex-col gap-3 md:hidden">
         {slice.length === 0 ? (
           <div className="fishroom-card rounded-xl px-4 py-10 text-center text-sm text-muted-foreground">
-            {emptyMessage ?? (q.trim() ? "没有符合搜索条件的记录。" : "暂无数据，使用上方操作新增记录。")}
+            {emptyText}
           </div>
         ) : (
           slice.map((row) => (
@@ -215,8 +223,8 @@ export function DataTable<T extends { id: string }>({
                       key={c.key}
                       className={
                         index === 0
-                          ? "text-sm font-medium text-foreground"
-                          : "grid grid-cols-[5.5rem_1fr] gap-3 text-sm"
+                          ? "break-words text-base font-semibold text-foreground"
+                          : "grid grid-cols-[6.25rem_minmax(0,1fr)] gap-2 text-sm"
                       }
                     >
                       {index === 0 ? (
@@ -242,12 +250,12 @@ export function DataTable<T extends { id: string }>({
         )}
       </div>
 
-      <div className="flex flex-col gap-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-        <span>
+      <div className="flex flex-col gap-3 text-sm text-muted-foreground md:flex-row md:items-center md:justify-between">
+        <span className="shrink-0 text-xs" aria-live="polite">
           共 {filtered.length} 条 · 第 {current}/{totalPages} 页
         </span>
         {totalPages > 1 && (
-          <div className="grid w-full grid-cols-[2.5rem_minmax(0,1fr)_2.5rem] items-center gap-2 sm:hidden">
+          <div className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 md:hidden">
             <Button
               type="button"
               size="icon"
@@ -287,15 +295,18 @@ export function DataTable<T extends { id: string }>({
             </Button>
           </div>
         )}
-        <div className="hidden sm:block">
+        <div className="hidden md:block">
           <Pagination className="mx-0 w-auto">
             <PaginationContent>
               <PaginationItem>
                 <PaginationPrevious
+                  aria-disabled={current <= 1}
+                  tabIndex={current <= 1 ? -1 : undefined}
+                  className="aria-disabled:cursor-default aria-disabled:opacity-50"
                   href="#"
                   onClick={(e) => {
                     e.preventDefault();
-                    changePage(current - 1);
+                    if (current > 1) changePage(current - 1);
                   }}
                 />
               </PaginationItem>
@@ -309,6 +320,7 @@ export function DataTable<T extends { id: string }>({
                     <PaginationLink
                       href="#"
                       isActive={current === token}
+                      aria-label={`第 ${token} 页`}
                       onClick={(e) => {
                         e.preventDefault();
                         changePage(token);
@@ -321,10 +333,13 @@ export function DataTable<T extends { id: string }>({
               ))}
               <PaginationItem>
                 <PaginationNext
+                  aria-disabled={current >= totalPages}
+                  tabIndex={current >= totalPages ? -1 : undefined}
+                  className="aria-disabled:cursor-default aria-disabled:opacity-50"
                   href="#"
                   onClick={(e) => {
                     e.preventDefault();
-                    changePage(current + 1);
+                    if (current < totalPages) changePage(current + 1);
                   }}
                 />
               </PaginationItem>

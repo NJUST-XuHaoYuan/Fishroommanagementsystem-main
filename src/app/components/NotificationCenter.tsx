@@ -555,7 +555,7 @@ export function NotificationNavBadge({ unreadCount }: { unreadCount: number }) {
   if (unreadCount <= 0) return null;
   return (
     <span
-      className="ml-auto flex min-w-5 shrink-0 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-semibold leading-5 text-white"
+      className="ml-auto flex min-w-5 shrink-0 items-center justify-center rounded-full bg-red-600 px-1.5 text-xs font-semibold leading-5 text-white"
       aria-label={`${unreadCount} 条未读站内信`}
     >
       {unreadCount > 99 ? "99+" : unreadCount}
@@ -1138,118 +1138,112 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
   return (
     <>
       <div ref={reading.rootRef} tabIndex={-1} onClickCapture={event => reading.rememberAction(event.target)} className="mx-auto flex w-full max-w-6xl flex-col gap-4 outline-none">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md border bg-card text-sky-700">
-              <Inbox className="size-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold">站内信中心</h1>
-              <p className="mt-1 text-sm text-muted-foreground">集中查看系统提醒、审批事项和处理结果</p>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="fishroom-page-title">站内信中心</h1>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void loadNotifications()} disabled={loading}>
+              <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
+              刷新
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void markAllRead()}
+              disabled={unreadCount === 0}
+              title="将所有站内信标为已读，包括筛选外的消息"
+            >
+              <CheckCheck className="size-4" />
+              全部标为已读
+            </Button>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void loadNotifications()} disabled={loading}>
-            <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
-            刷新
-          </Button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-          <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-md border bg-muted/40 p-1">
+        <div className="fishroom-card overflow-hidden">
+          <div role="group" aria-label="消息状态" className="flex gap-1 overflow-x-auto border-b px-2 sm:gap-4 sm:px-4">
             {filters.map((item) => (
               <Button
                 key={item.value}
                 type="button"
-                variant={filter === item.value ? "default" : "ghost"}
-                size="sm"
-                className="h-8 shrink-0"
+                variant="ghost"
+                aria-pressed={filter === item.value}
+                className="h-13 shrink-0 gap-1.5 rounded-none border-b-2 border-transparent px-2 text-muted-foreground aria-pressed:border-primary aria-pressed:font-semibold aria-pressed:text-primary"
                 onClick={() => { reading.clearPosition(); setFilter(item.value); }}
               >
                 {item.label}
-                <span className={filter === item.value ? "text-primary-foreground/75" : "text-muted-foreground"}>
+                <span className="text-xs tabular-nums">
                   {item.count}
                 </span>
               </Button>
             ))}
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void markAllRead()}
-            disabled={unreadCount === 0}
-          >
-            <CheckCheck className="size-4" />
-            全部已读
-          </Button>
+          <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_auto] lg:items-end">
+            <div className="grid gap-1.5">
+              <label className="text-xs font-medium text-muted-foreground" htmlFor="notification-start-date">
+                开始日期
+              </label>
+              <Input
+                id="notification-start-date"
+                type="date"
+                value={startDate}
+                max={endDate || undefined}
+                onChange={(event) => { reading.clearPosition(); setStartDate(event.target.value); }}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <label className="text-xs font-medium text-muted-foreground" htmlFor="notification-end-date">
+                结束日期
+              </label>
+              <Input
+                id="notification-end-date"
+                type="date"
+                value={endDate}
+                min={startDate || undefined}
+                onChange={(event) => { reading.clearPosition(); setEndDate(event.target.value); }}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <label className="text-xs font-medium text-muted-foreground">消息类型</label>
+              <Select value={typeFilter} onValueChange={value => { reading.clearPosition(); setTypeFilter(value); }}>
+                <SelectTrigger className="w-full" aria-label="消息类型"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部类型</SelectItem>
+                  {typeOptions.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <label className="text-xs font-medium text-muted-foreground">发件人</label>
+              <Select value={senderFilter} onValueChange={value => { reading.clearPosition(); setSenderFilter(value); }}>
+                <SelectTrigger className="w-full" aria-label="发件人"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部发件人</SelectItem>
+                  {senderOptions.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              className="col-span-2 w-full lg:col-span-1 lg:w-auto"
+              disabled={!hasFacetFilters}
+              onClick={() => {
+                reading.clearPosition();
+                setStartDate("");
+                setEndDate("");
+                setTypeFilter("all");
+                setSenderFilter("all");
+              }}
+            >
+              <FilterX className="size-4" />清除筛选
+            </Button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 border-b pb-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_auto] lg:items-end">
-          <div className="grid gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground" htmlFor="notification-start-date">
-              开始日期
-            </label>
-            <Input
-              id="notification-start-date"
-              type="date"
-              value={startDate}
-              max={endDate || undefined}
-              onChange={(event) => { reading.clearPosition(); setStartDate(event.target.value); }}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground" htmlFor="notification-end-date">
-              结束日期
-            </label>
-            <Input
-              id="notification-end-date"
-              type="date"
-              value={endDate}
-              min={startDate || undefined}
-              onChange={(event) => { reading.clearPosition(); setEndDate(event.target.value); }}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground">消息类型</label>
-            <Select value={typeFilter} onValueChange={value => { reading.clearPosition(); setTypeFilter(value); }}>
-              <SelectTrigger className="w-full" aria-label="消息类型"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部类型</SelectItem>
-                {typeOptions.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground">发件人</label>
-            <Select value={senderFilter} onValueChange={value => { reading.clearPosition(); setSenderFilter(value); }}>
-              <SelectTrigger className="w-full" aria-label="发件人"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部发件人</SelectItem>
-                {senderOptions.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            className="col-span-2 w-full lg:col-span-1 lg:w-auto"
-            disabled={!hasFacetFilters}
-            onClick={() => {
-              reading.clearPosition();
-              setStartDate("");
-              setEndDate("");
-              setTypeFilter("all");
-              setSenderFilter("all");
-            }}
-          >
-            <FilterX className="size-4" />清除筛选
-          </Button>
-        </div>
-
-        <div className="overflow-hidden rounded-md border bg-card">
+        <div className="fishroom-card overflow-hidden">
           <div className="flex min-h-11 items-center justify-between gap-3 border-b bg-muted/30 px-4 py-2">
             <div className="text-sm font-semibold">
               {filters.find((item) => item.value === filter)?.label}消息
@@ -1287,7 +1281,8 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
           ) : notificationLoadError && notifications.length === 0 ? null : filteredNotifications.length === 0 ? (
             <div className="flex min-h-56 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
               <Inbox className="size-6" />
-              当前筛选下暂无站内信
+              <span className="font-medium text-foreground">{hasFacetFilters ? "没有符合筛选条件的消息" : filter === "unread" ? "没有未读消息" : filter === "pending" ? "没有待处理的消息" : filter === "completed" ? "暂无已处理消息" : "暂无站内信"}</span>
+              {hasFacetFilters && <span>调整日期、消息类型或发件人后再试</span>}
             </div>
           ) : (
             <div className="divide-y">
@@ -1302,7 +1297,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          {!notification.readAt && <span className="size-2 shrink-0 rounded-full bg-sky-500" />}
+                          {!notification.readAt && <span className="size-2 shrink-0 rounded-full bg-sky-500"><span className="sr-only">未读</span></span>}
                           <div className="text-sm font-semibold text-foreground">{notification.title}</div>
                           <Badge variant="secondary" className="font-normal">
                             {notificationTypeLabel(notification)}
