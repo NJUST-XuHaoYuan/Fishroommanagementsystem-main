@@ -1298,7 +1298,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                 <Input
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
-                  placeholder="搜索在缸鱼、缸位、编号或库存 ID"
+                  placeholder="鱼名、缸位、编号、库存 ID"
                   aria-label="搜索在缸鱼、缸位、编号、库存 ID 或备注"
                   className="w-full pl-9"
                 />
