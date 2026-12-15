@@ -1,6 +1,7 @@
 import type { Order, PaymentChannel, PaymentRecord } from "../store";
 import { isPaymentVerified } from "../store";
 import { authHeaders } from "./authSession";
+import { getRegisteredOrderCashSummary } from "./shippingSettlement";
 import { normalizeNewCustomerEvidence, type NewCustomerEvidenceAttachment } from "./newCustomerEvidence";
 
 export type PaymentProofClaim = {
@@ -21,11 +22,33 @@ export type PaymentProofDetail = {
   shippingSettlement?: import("./shippingSettlement").ShippingSettlementSummary;
 };
 
+// Collapse a supplemental proof only when both records explicitly identify
+// one another. Equal amounts, channels or timestamps alone are insufficient.
+export function linkedReceiptSupplements(payments: PaymentRecord[], claims: PaymentProofClaim[]) {
+  const result = new Map<string, PaymentProofClaim>();
+  for (const claim of claims) {
+    if (!claim.id || claim.status !== "approved" || !claim.paymentId || claim.matchingPaymentId !== claim.paymentId ||
+        !claim.evidenceAttachments?.length || claims.filter(row => row.id === claim.id).length !== 1) continue;
+    const matches = payments.filter(row => row.id === claim.paymentId);
+    const payment = matches[0];
+    if (matches.length !== 1 || payment.type === "refund" || !isPaymentVerified(payment) || payment.paymentProofClaimId !== claim.id ||
+        payment.amount !== claim.amount || payment.channel !== claim.channel || payment.account !== claim.account) continue;
+    result.set(payment.id, claim);
+  }
+  return result;
+}
+
 export function orderPaymentProofSummary(order: Pick<Order, "payments" | "paymentClaims">, amountDue: number): PaymentProofSummary {
   const money = (value: number) => Math.round(Math.max(0, value) * 100) / 100;
-  const verifiedAmount = money((order.payments ?? []).filter(isPaymentVerified).reduce((sum, payment) => sum + (payment.type === "refund" ? -1 : 1) * Number(payment.amount || 0), 0));
+  const verifiedPayments = (order.payments ?? []).filter(isPaymentVerified);
+  const verifiedAmount = money(verifiedPayments.reduce((sum, payment) => sum + (payment.type === "refund" ? -1 : 1) * Number(payment.amount || 0), 0));
   const due = money(amountDue);
-  const pendingProofAmount = money(Math.min(Math.max(0, due - verifiedAmount), (order.paymentClaims ?? []).filter(claim => claim.status === "pending" && claim.evidenceAttachments?.length > 0).reduce((sum, claim) => sum + Number(claim.amount || 0), 0)));
+  // Match the API: exclude supplements only for receipts already counted above.
+  const { pendingProofAmount: submitted } = getRegisteredOrderCashSummary({
+    payments: verifiedPayments,
+    paymentClaims: (order.paymentClaims ?? []).filter(claim => claim.evidenceAttachments?.length > 0),
+  });
+  const pendingProofAmount = money(Math.min(Math.max(0, due - verifiedAmount), submitted));
   return { amountDue: due, verifiedAmount, pendingProofAmount, creditAmount: money(due - verifiedAmount - pendingProofAmount) };
 }
 

@@ -9,15 +9,26 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const fail = (message, code = 'PAYMENT_CORRECTION_INVALID', statusCode = 409) => { throw Object.assign(new Error(message), { code, statusCode }); };
 const linkedClaims = (order, payment) => list(order.paymentClaims).filter(claim => claim.status !== 'rejected' &&
   (text(claim.paymentId) === text(payment.id) || text(claim.matchingPaymentId) === text(payment.id) || text(payment.paymentProofClaimId) && text(claim.id) === text(payment.paymentProofClaimId)));
+const refundBalanceError = 'PAYMENT_CORRECTION_REFUND_BALANCE';
+const refundBalanceMessage = '撤销这笔收款后，已登记退款将超过收款，无法撤销。请核对原收款和退款记录。';
 export function paymentCorrectionToken(order, amountDue) {
   return hash({ order, amountDue });
 }
 export function paymentCorrectionCapabilities(order, payment, amountDue) {
   const blocked = payment.statementId || payment.recordSource === 'statement' || payment.recordSource === 'platform';
   const verified = isPaymentVerified(payment);
-  return { canVoid: !blocked && !verified, canCorrect: !blocked && verified,
-    correctionMode: blocked ? 'blocked' : verified ? linkedClaims(order, payment).length ? 'proof_resubmit' : 'replace' : 'void',
-    correctionBlockReason: blocked ? '账单或平台流水请先通过对账入口解除关联，不能在此改写' : '',
+  const claims = !blocked && verified ? linkedClaims(order, payment) : [];
+  // Linked proof corrections necessarily remove the receipt. Check the
+  // same remaining balance here and on submission, including pending refunds.
+  const refundBlocked = claims.length > 0 && payment.type !== 'refund' &&
+    registeredOrderCashSummary({
+      payments: list(order.payments).filter(item => item.id !== payment.id),
+      paymentClaims: list(order.paymentClaims).filter(item => !claims.includes(item)),
+    }).netRecorded < 0;
+  return { canVoid: !blocked && !verified, canCorrect: !blocked && verified && !refundBlocked,
+    correctionMode: blocked || refundBlocked ? 'blocked' : !verified ? 'void' : claims.length ? 'proof_resubmit' : 'replace',
+    correctionBlockReason: blocked ? '账单或平台流水请先通过对账入口解除关联，不能在此改写' : refundBlocked ? refundBalanceMessage : '',
+    ...(refundBlocked ? { correctionBlockCode: refundBalanceError } : {}),
     correctionToken: paymentCorrectionToken(order, amountDue) };
 }
 export function assertPaymentCorrectionsUnchanged(before, after) {
@@ -25,7 +36,7 @@ export function assertPaymentCorrectionsUnchanged(before, after) {
     fail('资金更正记录由系统留存，只能通过撤销或更正入口追加', 'PAYMENT_CORRECTION_SERVER_OWNED');
 }
 /** All snapshots and identity fields originate from the locked order, never the request. */
-export function planPaymentCorrection(state, order, body, { amountDue, operator, now, createId, normalizePayment }) {
+export function planPaymentCorrection(state, order, body, { amountDue, amountDueForOrder, operator, now, createId, normalizePayment }) {
   const mutationId = text(body.clientMutationId);
   const reason = text(body.reason);
   if (!mutationId || mutationId.length > 160) fail('请刷新后重试资金更正', 'PAYMENT_CORRECTION_MUTATION_ID', 400);
@@ -42,7 +53,7 @@ export function planPaymentCorrection(state, order, body, { amountDue, operator,
   if (list(order.payments).filter(item => text(item.id) === text(body.paymentId)).length !== 1) fail('资金记录编号不唯一，请先核对数据', 'PAYMENT_CORRECTION_AMBIGUOUS');
   const capability = paymentCorrectionCapabilities(order, original, amountDue);
   if (body.action === 'void' ? !capability.canVoid : body.action === 'correct' ? !capability.canCorrect : true)
-    fail(capability.correctionBlockReason || '当前记录状态不支持此操作，请刷新后选择撤销或更正', 'PAYMENT_CORRECTION_ACTION');
+    fail(capability.correctionBlockReason || '当前记录状态不支持此操作，请刷新后选择撤销或更正', capability.correctionBlockCode || 'PAYMENT_CORRECTION_ACTION');
   const claims = linkedClaims(order, original);
   const mode = body.action === 'void' || claims.length ? 'retract' : body.mode;
   if (!['replace', 'retract'].includes(mode)) fail('请选择更正信息或撤销错误登记', 'PAYMENT_CORRECTION_MODE', 400);
@@ -90,8 +101,9 @@ export function planPaymentCorrection(state, order, body, { amountDue, operator,
   }
   const cash = registeredOrderCashSummary(context);
   if (cash.invalidRecordCount || cash.recordedRefunded - cash.recordedReceived > 0.005)
-    fail('更正后已登记退款会超过收款，请先核对相关退款记录', 'PAYMENT_CORRECTION_REFUND_BALANCE');
-  const reopened = order.status === 'completed' && !orderCompletionFinancialCheck(context, amountDue).canComplete;
+    fail('更正后已登记退款会超过收款，请先核对相关退款记录', refundBalanceError);
+  const reopened = order.status === 'completed' &&
+    !orderCompletionFinancialCheck(context, amountDueForOrder ? amountDueForOrder(context) : amountDue).canComplete;
   if (reopened) context.status = list(state.shipments).some(shipment => shipment.orderId === order.id && ['outbound', 'shipped', 'delivered', 'damaged'].includes(shipment.status)) ? 'shipped' : 'pending';
   const correction = { id: createId('paycorr'), action: body.action, mode, paymentId: original.id, reason, operator, operatedAt: now,
     clientMutationId: mutationId, requestHash, originalPayment: structuredClone(original),

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { startMutableRouteServer } from './test-support/mutable-route-server.mjs';
 import { paymentProofFixture, PRICING_TEST_PASSWORD, EVIDENCE_TEST_KEYRING, evidencePng } from './test-support/payment-proof-fixture.mjs';
 import { registeredOrderCashSummary } from './shipping-settlement.mjs';
+import { paymentCorrectionCapabilities, planPaymentCorrection } from './payment-correction-rules.mjs';
 const ok = r => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const denied = r => assert.ok(r.response.status >= 400 && r.response.status < 500, JSON.stringify(r.body));
 const payment = (id, amount = 1000, verificationStatus = 'verified', extra = {}) => ({ id, amount, verificationStatus, type: 'balance',
@@ -90,6 +91,84 @@ test('approved proof correction rejects claim for resubmission, preserves prior 
   assert.deepEqual(order.paymentClaims[0].evidenceAttachments, before.orders[0].paymentClaims[0].evidenceAttachments);
   assert.equal(after.notifications[0].recipientUsername, 'pricing-editor'); assert.equal(after.notifications[0].claimId, 'claim');
   const detail = await s.request('/api/orders/payment-proof/detail?orderId=proof-order', undefined, 'pricing-editor'); ok(detail); assert.equal(detail.body.canSubmit, true);
+});
+
+test('a linked receipt cannot be removed under a full refund and correcting the refund restores the paid receivable', async t => {
+  const s = await setup(t, state => {
+    const order = state.orders[0];
+    order.status = 'completed';
+    order.items[0].price = 450;
+    order.discount = 45;
+    order.payments = [
+      payment('receipt', 405, 'verified', { time: '2026-11-25T21:08:00', verifiedAt: '2026-11-25T21:08:35', paymentProofClaimId: 'c' }),
+      payment('refund', 405, 'verified', { type: 'refund', recordSource: 'order', refundStage: 'after_shipment', refundItems: order.items, proof: [] }),
+    ];
+    order.paymentClaims = [{ id: 'c', version: 1, status: 'approved', amount: 405, paymentId: 'receipt', matchingPaymentId: 'receipt',
+      account: order.payments[0].account, channel: 'wechat', time: '2026-11-26T10:00:00',
+      evidenceAttachments: [{ id: 'ppe_' + 'a'.repeat(32), mime: 'image/jpeg', size: 100 }] }];
+    state.shipments = [{ id: 'delivered', orderId: order.id, status: 'delivered', siteId: order.siteId, itemStockIds: ['proof-fish'] }];
+  });
+  const before = await s.readPersistedState();
+  const row = await s.overview();
+  assert.equal(row.received, 405);
+  assert.equal(row.refunded, 405);
+  assert.equal(row.receivable, 0);
+  assert.equal(row.balance, 0);
+  const receipt = row.payments.find(item => item.id === 'receipt');
+  assert.equal(receipt.canCorrect, false);
+  assert.equal(receipt.correctionMode, 'blocked');
+  assert.match(receipt.correctionBlockReason, /退款/);
+  const blocked = await s.request('/api/orders/payment-correction', await s.correctionBody());
+  assert.equal(blocked.body.code, 'PAYMENT_CORRECTION_REFUND_BALANCE');
+  assert.deepEqual(await s.readPersistedState(), before);
+  const withdrawn = await s.request('/api/orders/payment-correction', await s.correctionBody('refund'));
+  ok(withdrawn);
+  assert.equal(withdrawn.body.reopened, false);
+  const restored = await s.overview();
+  assert.equal(restored.balance, 0);
+  assert.equal(restored.receivable, 405);
+  const after = await s.readPersistedState();
+  assert.equal(after.orders[0].status, 'completed');
+  assert.deepEqual(after.orders[0].payments, [before.orders[0].payments[0]]);
+  assert.deepEqual(after.orders[0].paymentClaims, before.orders[0].paymentClaims);
+  assert.deepEqual(after.stock, before.stock);
+  assert.deepEqual(after.shipments, before.shipments);
+});
+
+test('a receipt created from proof cannot be retracted while it supports a verified or pending refund', async t => {
+  const s = await setup(t, state => {
+    const order = state.orders[0];
+    order.payments[0].paymentProofClaimId = 'claim';
+    order.payments[0].proof = [];
+    order.paymentClaims = [{ id: 'claim', status: 'approved', version: 1, paymentId: 'receipt', amount: 1000 }];
+    order.payments.push(payment('refund', 50, 'verified', { type: 'refund' }));
+  });
+  const before = await s.readPersistedState();
+  const receipt = (await s.overview()).payments.find(item => item.id === 'receipt');
+  assert.equal(receipt.canCorrect, false);
+  assert.equal(receipt.correctionMode, 'blocked');
+  assert.match(receipt.correctionBlockReason, /退款/);
+  const blocked = await s.request('/api/orders/payment-correction', await s.correctionBody());
+  assert.equal(blocked.body.code, 'PAYMENT_CORRECTION_REFUND_BALANCE');
+  assert.deepEqual(await s.readPersistedState(), before);
+  const [order] = before.orders;
+  order.payments[1].verificationStatus = 'pending';
+  assert.equal(paymentCorrectionCapabilities(order, order.payments[0], 1000).canCorrect, false);
+  order.payments.push(payment('other', 50));
+  assert.equal(paymentCorrectionCapabilities(order, order.payments[0], 1000).canCorrect, true);
+});
+
+test('a withdrawn refund checks completion against the recalculated receivable', () => {
+  const order = { id: 'o', status: 'completed', payments: [payment('receipt', 405), payment('refund', 405, 'verified', { type: 'refund', refundStage: 'after_shipment' })] };
+  const body = { clientMutationId: 'm', paymentId: 'refund', reason: '误记', action: 'correct', mode: 'retract',
+    expectedToken: paymentCorrectionCapabilities(order, order.payments[1], 0).correctionToken };
+  const result = planPaymentCorrection({}, order, body, { amountDue: 0, operator: 'finance', createId: () => 'corr',
+    amountDueForOrder: corrected => {
+      assert.deepEqual(corrected.payments, [order.payments[0]]);
+      return 405;
+    } });
+  assert.equal(result.reopened, false);
+  assert.equal(result.order.status, 'completed');
 });
 
 test('refund balance prevents removal of supporting receipt; refunds can be corrected or withdrawn first', async t => {

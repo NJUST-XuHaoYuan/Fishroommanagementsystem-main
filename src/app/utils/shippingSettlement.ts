@@ -1,6 +1,8 @@
 import type { Order, PaymentRecord, Shipment } from "../store";
 import { allocateShippingProof, registeredOrderCashSummary, shippingSettlementSummary } from "../../../server/shipping-settlement.mjs";
 
+export { afterSalesRefundAdjustment } from "../../../server/shipping-settlement.mjs";
+
 export type RegisteredOrderCashSummary = {
   recordedReceived: number; recordedRefunded: number; netRecorded: number; availableRefund: number;
   verifiedReceived: number; verifiedRefunded: number; pendingReceiptAmount: number; pendingProofAmount: number;

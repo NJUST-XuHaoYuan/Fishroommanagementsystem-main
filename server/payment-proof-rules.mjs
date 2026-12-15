@@ -17,8 +17,12 @@ export function paymentProofSummary(order = {}, amountDue = 0) {
   const totals = verifiedPaymentTotals(order.payments);
   const verifiedAmount = Math.max(0, money(totals.received - totals.refunded));
   const due = Math.max(0, money(amountDue));
-  const submitted = paymentClaims(order).filter(claim => claim.status === "pending" && list(claim.evidenceAttachments).length > 0)
-    .reduce((sum, claim) => sum + Math.max(0, Number(claim.amount || 0)), 0);
+  // Only verified receipts are already in verifiedAmount. Proof against an
+  // unverified receipt still covers credit while finance checks the payment.
+  const { pendingProofAmount: submitted } = registeredOrderCashSummary({
+    payments: list(order.payments).filter(isPaymentVerified),
+    paymentClaims: paymentClaims(order).filter(claim => list(claim.evidenceAttachments).length > 0),
+  });
   const pendingProofAmount = money(Math.min(Math.max(0, due - verifiedAmount), submitted));
   const creditAmount = money(Math.max(0, due - verifiedAmount - pendingProofAmount));
   const status = creditAmount > 0.005 ? "credit_sale" : pendingProofAmount > 0.005 ? "proof_pending" : "verified";

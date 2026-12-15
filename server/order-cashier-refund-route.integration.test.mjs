@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
-import { paymentProofFixture, PRICING_TEST_PASSWORD } from "./test-support/payment-proof-fixture.mjs";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { paymentProofFixture, PRICING_TEST_PASSWORD, evidencePng } from "./test-support/payment-proof-fixture.mjs";
 import { captureOrderSalesAmount, effectiveOrderSalesAmount } from "./order-sales-snapshots.mjs";
 import { registeredOrderCashSummary } from "./shipping-settlement.mjs";
 
@@ -40,6 +42,74 @@ for (const [shipMethod, status] of [["pickup", "delivered"], ["express", "shippe
     assert.equal(after.stockStatusHistory, before.stockStatusHistory);
   });
 }
+
+test("completed order with a linked receipt proof and full after-sales refund has no outstanding balance", async t => {
+  const s = await setup(t, state => {
+    const order = state.orders[0];
+    const paidAt = "2026-11-19T21:08:00+08:00";
+    const payment = { ...receipt("original", 405), time: paidAt, verifiedAt: paidAt, recordSource: "finance",
+      proof: ["/uploads/original.png"], paymentProofClaimId: "linked" };
+    Object.assign(order, {
+      status: "completed", loyaltyCompletedAt: "2026-11-20T11:30:00+08:00", orderFormSchemaVersion: 4,
+      shippingFeeMode: "free", discount: 45, items: [{ ...order.items[0], price: 450 }], payments: [payment],
+      paymentClaims: [{ id: "linked", time, amount: 405, channel: payment.channel, account: payment.account,
+        version: 1, status: "approved", paymentId: payment.id, matchingPaymentId: payment.id,
+        evidenceAttachments: [{ id: "ppe_" + "a".repeat(32), mime: "image/jpeg", size: 1024 }] }],
+    });
+    state.orders[0] = captureOrderSalesAmount(order, order.createdAt, "created");
+    state.shipments = [{ id: "delivered", orderId: order.id, siteId: order.siteId, shipMethod: "express", status: "delivered",
+      itemStockIds: ["proof-fish"], shippedAt: "2026-11-20T10:00:00+08:00", deliveredAt: "2026-11-20T11:00:00+08:00",
+      actualShippingFee: 0, packingProof: ["one", "two"] }];
+  });
+  const before = await s.readPersistedState();
+  const token = await s.login("finance-reviewer", PRICING_TEST_PASSWORD);
+  const refund = await s.write({ id: "after-sales", amount: 405, paymentMethodId: "pm-wechat" });
+  ok(refund);
+  assert.equal(refund.body.order.payments.at(-1).refundStage, "after_shipment");
+  assert.equal(refund.body.order.payments.at(-1).verificationStatus, "pending");
+  await writeFile(join(s.uploadDir, "original.png"), evidencePng());
+  const rejectDuplicate = async () => {
+    const duplicate = await s.request("/api/orders/payment", { token, body: {
+      orderId: "proof-order", action: "add", payment: { ...receipt("duplicate", 405), proof: ["/uploads/original.png"] },
+    } });
+    assert.equal(duplicate.body.code, "PAYMENT_PROOF_PAYMENT_OVERLAP");
+  };
+  await rejectDuplicate();
+  const pending = await s.request("/api/finance/overview?siteId=nanjing", { token });
+  ok(pending);
+  const pendingRow = pending.body.orders.find(item => item.id === "proof-order");
+  assert.equal(pendingRow.balance, 0);
+  assert.equal(pendingRow.financeStatus, "待核对");
+  assert.equal(pendingRow.pendingRefunded, 405);
+  const verify = await s.request("/api/orders/payment", { token, body: {
+    orderId: "proof-order", action: "verify", paymentId: "after-sales",
+  } });
+  ok(verify);
+  const overview = await s.request("/api/finance/overview?siteId=nanjing", { token });
+  ok(overview);
+  const row = overview.body.orders.find(item => item.id === "proof-order");
+  assert.equal(row.received, 405);
+  assert.equal(row.refunded, 405);
+  assert.equal(row.balance, 0);
+  assert.equal(row.financeStatus, "已核销");
+  assert.equal(row.receivable, 0);
+  assert.equal(row.afterSalesRefundAdjustment, 405);
+  await rejectDuplicate();
+  const detail = await s.request("/api/orders/payment-proof/detail?orderId=proof-order", { token });
+  ok(detail);
+  assert.equal(detail.body.summary.creditAmount, 0);
+  const after = await s.readPersistedState();
+  const order = after.orders[0];
+  assert.equal(order.status, "completed");
+  assert.deepEqual(order.payments.map(p => [p.id, p.verificationStatus]), [["original", "verified"], ["after-sales", "verified"]]);
+  assert.equal(registeredOrderCashSummary(order).availableRefund, 0);
+  assert.equal(effectiveOrderSalesAmount(order).amount, 405);
+  for (const key of ["salesAmountSnapshot", "salesAmountCurrent", "salesAmountRevisions", "paymentClaims", "loyaltyCompletedAt"]) {
+    assert.deepEqual(order[key], before.orders[0][key], key);
+  }
+  assert.deepEqual(after.stock, before.stock);
+  assert.deepEqual(after.shipments, before.shipments);
+});
 
 for (const shipMethod of ["express", "pickup"]) {
   for (const orderStatus of ["shipped", "completed"]) {

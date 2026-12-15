@@ -18,7 +18,7 @@ import { OrderProofUploader as ProofUploader } from "./OrderProofUploader";
 import { ShipmentWorkflowHeader } from "./ShipmentWorkflowHeader";
 import { OrderCompletionActions, type OrderCompletionCheck } from "./OrderCompletionActions";
 import { orderCompletionFinancialCheck } from "../../../server/order-completion-finance.mjs";
-import { getRegisteredOrderCashSummary, getShippingSettlementSummary, shippingSettlementFilterStatus, shippingSettlementStatusLabel, type RegisteredOrderCashSummary } from "../utils/shippingSettlement";
+import { afterSalesRefundAdjustment, getRegisteredOrderCashSummary, getShippingSettlementSummary, shippingSettlementFilterStatus, shippingSettlementStatusLabel, type RegisteredOrderCashSummary } from "../utils/shippingSettlement";
 import { orderPaymentProofSummary } from "../utils/orderPaymentProof";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
@@ -373,12 +373,17 @@ function calcDamageRefundAdjustment(order: Order, shipments: Shipment[] = []): n
   return hasLegacyDamageRefund ? calcAmountRefunded(order) : 0;
 }
 
-function calcAmountDue(order: Order, shipments: Shipment[] = []): number {
+function calcOriginalAmountDue(order: Order, shipments: Shipment[] = []): number {
   const items = order.items.reduce((s, i) => s + i.price, 0);
   const customerShippingFee = orderShippingFeeMode(order) === "prepaid"
     ? getBillableShippingFee(order, shipments)
     : 0;
   return items + customerShippingFee + (order.packagingFee ?? 0) - (order.discount ?? 0) - calcDamageRefundAdjustment(order, shipments);
+}
+
+function calcAmountDue(order: Order, shipments: Shipment[] = []): number {
+  const original = calcOriginalAmountDue(order, shipments);
+  return Math.round((original - afterSalesRefundAdjustment(order, original, true)) * 100) / 100;
 }
 
 function calcAmountRefunded(order: Order): number {
@@ -4794,6 +4799,7 @@ function OrderDetailDialog({
   const damageRefundOrder = !!order && isDamageRefundOrder(order, state.shipments);
   const amountDue = order ? calcAmountDue(order, state.shipments) : 0;
   const damageRefundAdjustment = order ? calcDamageRefundAdjustment(order, state.shipments) : 0;
+  const afterSalesAdjustment = order ? Math.round((calcOriginalAmountDue(order, state.shipments) - amountDue) * 100) / 100 : 0;
   const billableShipping = order ? getBillableShippingFee(order, state.shipments) : displayShipping;
   const shippingDiscount = order && orderShippingFeeMode(order) === "free" ? billableShipping : draftShippingDiscount;
   const hasActualShipping = order ? hasActualShippingFee(order, state.shipments) : false;
@@ -5295,8 +5301,13 @@ function OrderDetailDialog({
                     <span>− ¥{damageRefundAdjustment.toFixed(2)}</span>
                   </div>
                 )}
+                {afterSalesAdjustment > 0 && (
+                  <div className="flex justify-between text-red-600">
+                    <span>售后退款调减</span><span>− ¥{afterSalesAdjustment.toFixed(2)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between border-t pt-2 font-semibold text-base">
-                  <span>{damageRefundOrder ? "调整后订单应收" : "订单应收"}</span><span className="text-sky-700">¥{displayAmountDue.toFixed(2)}</span>
+                  <span>{afterSalesAdjustment > 0 ? "退款后应收" : damageRefundOrder ? "调整后订单应收" : "订单应收"}</span><span className="text-sky-700">¥{displayAmountDue.toFixed(2)}</span>
                 </div>
               </div>
             )}
@@ -5672,7 +5683,7 @@ function OrderDetailDialog({
 </div></details>}
               </TabsContent>
               <TabsContent value="cashier" forceMount hidden={detailTab !== "cashier"} style={detailTab !== "cashier" ? { display: "none" } : undefined} className="m-0 space-y-5">
-                <OrderCashierPanel key={`cashier:${businessContextKey}`} order={order} shipments={state.shipments} amountDue={amountDue} canUpdate={canUpdateBusiness} refundAvailable={canRegisterOrderRefund(order, hasActuallyShipped, canUpdateBusiness)} refundSaving={refundSaving} onRefund={() => setRefundOpen(true)}
+                <OrderCashierPanel key={`cashier:${businessContextKey}`} afterSalesAdjustment={afterSalesAdjustment} order={order} shipments={state.shipments} amountDue={amountDue} canUpdate={canUpdateBusiness} refundAvailable={canRegisterOrderRefund(order, hasActuallyShipped, canUpdateBusiness)} refundSaving={refundSaving} onRefund={() => setRefundOpen(true)}
                   onApplied={(result, session) => applyOrderApiResult(setState, result, { session })}
                   onRecordActualFee={permission.canUpdate && orderShipments.some((shipment) => shipmentHasPendingActualShippingFee(order, shipment)) && !["completed", "cancelled"].includes(order.status) ? () => { setDetailTab("logistics"); openShipmentFee(orderShipments.find((shipment) => shipmentHasPendingActualShippingFee(order, shipment))!); } : undefined}>
                   {!editMode && feeContent}

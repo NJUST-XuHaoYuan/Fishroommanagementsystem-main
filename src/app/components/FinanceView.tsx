@@ -20,7 +20,7 @@ import { NewCustomerEvidenceGallery } from "./NewCustomerEvidence";
 import { PaymentCorrectionDialog, PaymentCorrectionHistory } from "./PaymentCorrectionDialog";
 import type { CorrectablePayment, PaymentCorrection } from "../utils/paymentCorrection";
 import { PaymentProofQueue } from "./PaymentProofQueue";
-import type { PaymentProofDetail } from "../utils/orderPaymentProof";
+import { linkedReceiptSupplements, type PaymentProofDetail } from "../utils/orderPaymentProof";
 import { paymentProofReviewChoice } from "../utils/paymentProofReviewChoice";
 import { getRegisteredOrderCashSummary } from "../utils/shippingSettlement";
 import { uploadOriginalMedia } from "../utils/media";
@@ -89,6 +89,17 @@ type FinancePayment = CorrectablePayment & {
   account?: string;
 };
 
+function ReceiptSupplement({ orderId, claim }: { orderId: string; claim: PaymentProofDetail["claims"][number] }) {
+  return <div className="mt-2 space-y-1.5 break-words border-t pt-2 text-xs leading-5 text-muted-foreground">
+    <p className="font-medium text-foreground">补传凭证 · 核验通过</p>
+    <NewCustomerEvidenceGallery compact payment orderId={orderId} attachments={claim.evidenceAttachments} />
+    <p>补传人 {claim.submittedBy} · {String(claim.submittedAt || "").replace("T", " ").slice(0, 16)}</p>
+    {claim.reviewedBy && <p>核验人 {claim.reviewedBy} · {String(claim.reviewedAt || "").replace("T", " ").slice(0, 16)}</p>}
+    {claim.externalTransactionNo && <p>凭证流水号 {claim.externalTransactionNo}</p>}
+    {claim.notes && <p>{claim.notes}</p>}
+  </div>;
+}
+
 type FinanceOrderItem = {
   stockItemId: string;
   fishCode: string;
@@ -132,6 +143,7 @@ type FinanceOrderRow = {
   totalDiscount: number;
   packagingFee: number;
   damageRefundAdjustment: number;
+  afterSalesRefundAdjustment?: number;
   calculatedReceivable: number;
   cancellationAdjustment: number;
   received: number;
@@ -601,6 +613,7 @@ function OrderFinanceDialog({
   const refundPaymentsKey = JSON.stringify(order?.payments.filter(payment => payment.type === "refund").map(payment => [payment.id, payment.verificationStatus]));
   const hasRefundPayments = Boolean(order?.payments.some(payment => payment.type === "refund"));
   const proofPanelRef = useRef<HTMLDivElement>(null);
+  const supplements = linkedReceiptSupplements(order?.payments || [], order && proofDetail?.orderId === order.id ? proofDetail.claims : []);
   const pendingProofCount = proofDetail?.claims.filter(claim => claim.status === "pending").length || 0;
   const hasPendingProofForPayment = (payment: FinancePayment) => Boolean(proofDetail?.claims.some(claim => claim.status === "pending" && paymentProofReviewChoice(claim, [payment]).eligible.length > 0));
   const receiptProofState = (payment: FinancePayment) => receiptPaymentProofState({ paymentClaims: proofDetail?.claims || [] }, payment);
@@ -828,7 +841,7 @@ function OrderFinanceDialog({
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
             <div className="grid shrink-0 grid-cols-2 border-b bg-muted/40 lg:grid-cols-4">
               {[
-                ["订单应收", money(order.receivable)],
+                [order.afterSalesRefundAdjustment ? "退款后应收" : "订单应收", money(order.receivable)],
                 ["已收", money(order.received)],
                 ["已退", money(order.refunded)],
                 ["余额", money(order.balance)],
@@ -842,7 +855,7 @@ function OrderFinanceDialog({
 
             <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1.35fr)_minmax(390px,0.65fr)]">
               <div className="min-w-0 lg:overflow-y-auto">
-                <div ref={proofPanelRef} tabIndex={-1} aria-label="待核验付款凭证" className="border-b px-4 py-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6"><OrderPaymentProofPanel key={`finance-proof:${order.id}:${state.user?.username}:${proofRefreshKey}`} orderId={order.id} presentation="finance" reviewOnly onDetailChange={setProofDetail} onApplied={() => onRefresh()} /></div>
+                <div ref={proofPanelRef} tabIndex={-1} aria-label="待核验付款凭证" className="border-b px-4 py-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:px-6"><OrderPaymentProofPanel key={`finance-proof:${order.id}:${state.user?.username}:${proofRefreshKey}`} orderId={order.id} presentation="finance" reviewOnly supplements={supplements} onDetailChange={setProofDetail} onApplied={() => onRefresh()} /></div>
                 <section className="border-b px-4 py-4 sm:px-6">
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <div>
@@ -971,6 +984,12 @@ function OrderFinanceDialog({
                         <span className="tabular-nums text-rose-700">−{money(order.damageRefundAdjustment)}</span>
                       </div>
                     )}
+                    {!!order.afterSalesRefundAdjustment && (
+                      <div className="flex items-center justify-between gap-4 border-t px-3 py-2.5 text-sm">
+                        <span>售后退款调减</span>
+                        <span className="tabular-nums text-rose-700">−{money(order.afterSalesRefundAdjustment)}</span>
+                      </div>
+                    )}
                     {order.cancellationAdjustment < -0.005 && (
                       <div className="flex items-center justify-between gap-4 border-t px-3 py-2.5 text-sm">
                         <span>取消订单冲销</span>
@@ -978,7 +997,7 @@ function OrderFinanceDialog({
                       </div>
                     )}
                     <div className="flex items-center justify-between gap-4 border-t bg-foreground px-3 py-3 text-background">
-                      <span className="font-semibold">订单应收</span>
+                      <span className="font-semibold">{order.afterSalesRefundAdjustment ? "退款后应收" : "订单应收"}</span>
                       <span className="text-lg font-semibold tabular-nums">{money(order.receivable)}</span>
                     </div>
                   </div>
@@ -1202,7 +1221,9 @@ function OrderFinanceDialog({
                                 <Button type="button" size="sm" variant="outline" className="mt-1 min-h-11" onClick={() => setRefundEvidenceAttempt(attempt => attempt + 1)}>重试退款凭证</Button>
                               </div>}
                               {permission.canUpdate && payment.correctionBlockReason && !payment.canVoid && !payment.canCorrect && <p className="mt-2 text-xs leading-5 text-muted-foreground">{payment.correctionBlockReason}</p>}
-                              {payment.paymentProofClaimId && <p className="mt-2 text-xs leading-5 text-muted-foreground">图片与核验记录见付款凭证区。核验有误可更正并退回负责人；实际退款请单独登记。</p>}
+                              {supplements.has(payment.id)
+                                ? <ReceiptSupplement orderId={order.id} claim={supplements.get(payment.id)!} />
+                                : payment.paymentProofClaimId && <p className="mt-2 text-xs leading-5 text-muted-foreground">图片与核验记录见付款凭证区。</p>}
                             </div>
                             <div className="flex shrink-0 items-center gap-1 self-end">
                               {payment.verificationStatus === "pending" && permission.canUpdate && hasPendingProofForPayment(payment) && <Button size="sm" variant="outline" className="min-h-11" onClick={focusPaymentProofs}>核验对应凭证</Button>}

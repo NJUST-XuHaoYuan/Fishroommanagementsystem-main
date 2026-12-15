@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shippingSettlementSummary, registeredOrderCashSummary, allocateShippingProof, validateShippingReceipt, planShippingRefund } from './shipping-settlement.mjs';
+import { afterSalesRefundAdjustment, shippingSettlementSummary, registeredOrderCashSummary, allocateShippingProof, validateShippingReceipt, planShippingRefund } from './shipping-settlement.mjs';
 import { paymentProofDetail, planPaymentProofSubmission, planPaymentProofReview, paymentProofReviewToken } from './payment-proof-rules.mjs';
 
 const now = '2026-11-25T12:00:00+08:00';
@@ -151,4 +151,32 @@ test('final refund cap includes discount packaging and explicit or legacy damage
  }
  const unchangedFreight=shippingSettlementSummary(o,[shipment({status:'damaged',damageResolution:'refund',damageRefundAmount:100,actualShippingFee:50})]);
  assert.equal(unchangedFreight.toRefund,0,'merchandise damage refunds must not create extra freight refunds');
+});
+
+test('completed order refunds lower outstanding receivables without changing original sale or freight', () => {
+  const paid = receipt('paid', 405, 0);
+  const refund = { id: 'refund', type: 'refund', amount: 405, recordSource: 'order', refundStage: 'after_shipment',
+    verificationStatus: 'verified', refundOccurredAt: '2026-12-15T17:14:02' };
+  const completed = order({ status: 'completed', loyaltyCompletedAt: '2026-12-15T03:29:33.433Z', shippingFeeMode: 'free',
+    items: [{ price: 450 }], discount: 45, payments: [paid, refund] });
+  const withRefund = extra => ({ ...completed, payments: [paid, { ...refund, ...extra }] });
+  assert.equal(afterSalesRefundAdjustment(completed, 405), 405);
+  assert.equal(shippingSettlementSummary(completed).finalAmountDue, 0);
+  assert.equal(afterSalesRefundAdjustment(withRefund({ amount: 10.21 }), 405), 10.21);
+  assert.equal(afterSalesRefundAdjustment(withRefund({ amount: 10.21 }), 400), 5.21);
+  assert.equal(afterSalesRefundAdjustment(withRefund({ amount: 10.21 }), 394.79), 0);
+  assert.equal(afterSalesRefundAdjustment(withRefund({ verificationStatus: 'pending' }), 405), 0);
+  assert.equal(afterSalesRefundAdjustment(withRefund({ verificationStatus: 'pending' }), 405, true), 405);
+  assert.equal(afterSalesRefundAdjustment(withRefund({ refundOccurredAt: '2026-12-15T11:29:32' }), 405), 0);
+  for (const extra of [{ refundStage: undefined }, { refundStage: 'before_shipment' }, { recordSource: 'statement' },
+    { refundCategory: 'shipping_fee' }, { verificationStatus: 'rejected' }, { amount: 406 }]) {
+    assert.equal(afterSalesRefundAdjustment(withRefund(extra), 405, true), 0);
+  }
+  for (const status of ['pending', 'shipped', 'cancelled']) assert.equal(afterSalesRefundAdjustment({ ...completed, status }, 405), 0);
+  assert.equal(afterSalesRefundAdjustment({ ...completed, payments: [{ ...paid, verificationStatus: 'pending' }, refund] }, 405, true), 0);
+  assert.equal(afterSalesRefundAdjustment({ ...completed, payments: [paid, refund, refund] }, 405), 405);
+  assert.equal(afterSalesRefundAdjustment({ ...completed, payments: [paid, refund, { ...refund, amount: 1 }] }, 405), 0);
+  assert.equal(afterSalesRefundAdjustment({ ...completed, payments: [paid, { ...refund, amount: 100 },
+    { ...refund, id: 'second', amount: 305 }] }, 405), 405);
+  assert.equal(afterSalesRefundAdjustment(withRefund({ amount: 10 }), 410), 0);
 });

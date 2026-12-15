@@ -116,7 +116,7 @@ import { paymentCorrectionCapabilities, assertPaymentCorrectionsUnchanged, planP
 import { creditSaleOrderOwner } from "./credit-sale-approval-rules.mjs";
 import { PAYMENT_EVIDENCE_DIRECTORY, PAYMENT_EVIDENCE_MAX_BYTES, isPaymentEvidencePath, resolveEvidenceForSubmission as resolveShippingRefundEvidence, paymentEvidenceMetadata, paymentEvidencePath, decryptPaymentEvidence } from "./payment-evidence.mjs";
 import { usesOrderCashier, cashierMethodAllowedForOrder, orderCashierPaymentMethods, resolveOrderCashierMethod } from "./order-cashier-rules.mjs";
-import { hasShippingSettlement, shippingSettlementSummary, registeredOrderCashSummary, planShippingRefund, validateShippingReceipt, validateOrderRefundAllocation, isShippingRefund } from "./shipping-settlement.mjs";
+import { afterSalesRefundAdjustment, hasShippingSettlement, shippingSettlementSummary, registeredOrderCashSummary, planShippingRefund, validateShippingReceipt, validateOrderRefundAllocation, isShippingRefund } from "./shipping-settlement.mjs";
 import {
   ensureApprovalNotifications,
   ensureCreditSaleNotifications,
@@ -5292,11 +5292,23 @@ function calcDamageRefundAdjustmentForOrder(order = {}, shipments = []) {
   return hasLegacyDamageRefund ? calcAmountRefundedForOrder(order) : 0;
 }
 
-function calcAmountDueForOrder(order = {}, shipments = []) {
-  return calculateOrderFeeBreakdown(order, {
+function orderSettlementFees(order, shipments, { hasPlatformSettlement = false, includePending = false } = {}) {
+  const fees = calculateOrderFeeBreakdown(order, {
     billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
     damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
-  }).calculatedReceivable;
+  });
+  const adjustment = hasPlatformSettlement ? 0 : afterSalesRefundAdjustment(order, fees.calculatedReceivable, includePending);
+  return { ...fees, afterSalesRefundAdjustment: adjustment, calculatedReceivable: roundFinance(fees.calculatedReceivable - adjustment) };
+}
+
+function calcAmountDueForOrder(order = {}, shipments = []) {
+  return orderSettlementFees(order, shipments).calculatedReceivable;
+}
+
+// Match the same registered ledger used for the cash limit. Pending
+// after-sales refunds must not make room for a second collection.
+function calcRegisteredAmountDueForOrder(order, shipments) {
+  return orderSettlementFees(order, shipments, { includePending: true }).calculatedReceivable;
 }
 
 function calcAmountPaidForOrder(order = {}) {
@@ -5479,7 +5491,7 @@ function financeMatchingOrderProfiles(state = {}) {
   return (Array.isArray(state.orders) ? state.orders : [])
     .filter((order) => !isPlatformOrderSource(order?.source))
     .map((order) => {
-      const receivable = order?.status === "cancelled" ? 0 : calcAmountDueForOrder(order, shipments);
+      const receivable = order?.status === "cancelled" ? 0 : calcRegisteredAmountDueForOrder(order, shipments);
       // Pending evidence already records a collection on legacy orders too.
       // Explicit proof/payment links are de-duplicated by the shared cash rules.
       const matchingOutstanding = roundFinance(receivable - registeredOrderCashSummary(order).netRecorded);
@@ -5562,7 +5574,7 @@ function linkStatementToStateOrder(state = {}, statement = {}, orderId = "", met
       return { order: nextOrder, payment, state: { ...state, orders: orders.map(order => order.id === nextOrder.id ? nextOrder : order) } };
     }
     if (proofReceipts.length) throw httpError(409, "订单已有同金额付款凭证核验收款，请联系财务核对原收款与银行流水，不能再次入账", "PAYMENT_PROOF_STATEMENT_OVERLAP");
-    const remaining = calcAmountDueForOrder(currentOrder, state.shipments) - registeredOrderCashSummary(currentOrder).netRecorded;
+    const remaining = calcRegisteredAmountDueForOrder(currentOrder, state.shipments) - registeredOrderCashSummary(currentOrder).netRecorded;
     if (Number(statement.amount) - remaining > 0.005) throw httpError(409, "本次关联会超过剩余应收，已登记收款和待核验凭证均已计入；请核验或关联原收款，避免重复入账", "PAYMENT_PROOF_STATEMENT_OVERLAP");
   }
   if (statement.direction === "expense") {
@@ -5740,10 +5752,7 @@ function buildFinanceOverview(
     const recognizedNet = hasPlatformSettlement
       ? platformIncome
       : roundFinance(paymentTotals.received - paymentTotals.refunded);
-    const feeBreakdown = calculateOrderFeeBreakdown(order, {
-      billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
-      damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
-    });
+    const feeBreakdown = orderSettlementFees(order, shipments, { hasPlatformSettlement });
     const cancellationAdjustment = order?.status === "cancelled"
       ? roundFinance(-feeBreakdown.calculatedReceivable)
       : 0;
@@ -5856,7 +5865,7 @@ function buildFinanceOverview(
       const systemReceivable = matchedOrder
         ? matchedOrder?.status === "cancelled"
           ? 0
-          : calcAmountDueForOrder(matchedOrder, shipments)
+          : orderSettlementFees(matchedOrder, shipments, { hasPlatformSettlement: true }).calculatedReceivable
         : null;
       const difference = systemReceivable == null ? null : roundFinance(systemReceivable - incomeTotal);
       return {
@@ -9087,7 +9096,7 @@ const handlePaymentProofApi = createPaymentProofHandler({
   pool, stateId, uploadDir, keyring: personnelDataKeyring, readBody, readRawBody, sendJson,
   refreshAuth: refreshLockedOrderMutationAuth, resolveOrder: resolveAuthorizedLockedOrderTarget,
   hasPermission: hasModulePermission, requirePermission: requireModulePermissionForAuth,
-  visibleState: siteVisibilityFilteredState, amountDue: calcAmountDueForOrder,
+  visibleState: siteVisibilityFilteredState, amountDue: calcRegisteredAmountDueForOrder,
   commissionMutation: commissionStateForMutation, createId: uid, createLog: createOperationLog,
   limiter: newCustomerEvidenceLimiter, ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH, nowInChina: nowDatetimeInChina,
 });
@@ -14270,7 +14279,9 @@ async function handleApi(req, res, url) {
       const { order, orders } = resolveAuthorizedLockedOrderTarget(req, state, body.orderId);
       const operator = authenticatedOperator(req);
       const plan = planPaymentCorrection(state, order, body, {
-        amountDue: calcAmountDueForOrder(order, state.shipments), operator, now: nowDatetimeInChina(),
+        amountDue: calcAmountDueForOrder(order, state.shipments),
+        amountDueForOrder: next => calcAmountDueForOrder(next, state.shipments),
+        operator, now: nowDatetimeInChina(),
         createId: uid, normalizePayment: normalizePaymentRecord,
       });
       let nextState = state;
@@ -14383,7 +14394,7 @@ async function handleApi(req, res, url) {
         }
         if (payment.type !== "refund") {
           const committed = registeredOrderCashSummary(currentOrder).netRecorded;
-          if (committed + payment.amount - calcAmountDueForOrder(currentOrder, state.shipments) > 0.005) {
+          if (committed + payment.amount - calcRegisteredAmountDueForOrder(currentOrder, state.shipments) > 0.005) {
             throw httpError(409, "本次收款与已有收款、付款凭证（含待核验）合计超过订单应收；请核对原记录，补图请使用补传付款凭证，避免重复登记", "PAYMENT_PROOF_PAYMENT_OVERLAP");
           }
         }

@@ -17,7 +17,7 @@ export function orderHasActuallyShipped(shipments = [], orderId = "") {
 
 // A backfilled refund can predate a shipment that is already complete when entered.
 // Zone-less form values are China local time, independent of the API host's timezone.
-function businessTime(value) {
+export function businessTime(value) {
   const iso = String(value ?? "").trim().replace(" ", "T");
   if (!iso) return NaN;
   const stamp = iso.length === 10 ? iso + "T00:00:00" : iso;

@@ -1,3 +1,4 @@
+import { businessTime } from "./order-refund-rules.mjs";
 import { refundMetadataForOrder } from "./order-sales-snapshots.mjs";
 
 // Browser-safe money and status rules shared by the order screen and API.
@@ -75,6 +76,32 @@ export function registeredOrderCashSummary(order = {}) {
   };
 }
 
+// A refund made after settlement reduces what the customer owes. Keep the
+// original sale and cash ledger intact. Freight and damage already reflected
+// in originalDue must not lower the receivable a second time.
+export function afterSalesRefundAdjustment(order = {}, originalDue = 0, includePending = false) {
+  if (order.status !== "completed" || !(originalDue > 0) || !Number.isFinite(originalDue)) return 0;
+  const { payments, invalidRecordCount } = registeredOrderCashEntries(order);
+  if (invalidRecordCount) return 0;
+  const completedAt = businessTime(order.loyaltyCompletedAt);
+  let received = 0, refunded = 0, eligible = 0;
+  for (const payment of payments) {
+    const cents = Math.round(Number(payment.amount) * 100);
+    if (payment.type !== "refund") {
+      if (verified(payment)) received += cents;
+      continue;
+    }
+    if (!verified(payment) && !(includePending && payment.verificationStatus === "pending")) continue;
+    refunded += cents;
+    if (payment.recordSource !== "order" || payment.refundStage !== "after_shipment" || isShippingRefund(payment)) continue;
+    if (order.loyaltyCompletedAt && !(businessTime(payment.refundOccurredAt || payment.time) >= completedAt)) continue;
+    eligible += cents;
+  }
+  const due = Math.round(originalDue * 100);
+  if (received < due || refunded > received) return 0;
+  return Math.max(0, Math.min(eligible, due - (received - refunded))) / 100;
+}
+
 // Same damage adjustment as the final order receivable. Legacy damage records
 // without an explicit amount use verified non-freight refunds as their value.
 function damageReceivableAdjustment(order, shipments) {
@@ -114,7 +141,9 @@ export function shippingSettlementSummary(order = {}, shipments = [], finalAmoun
   const pendingShipping = money(pendingProofShipping + paymentShippingReceived - verifiedShippingReceived);
   const toCollect = order.status === "cancelled" ? 0 : positive(shippingDue - recordedShippingReceived + shippingRefunded);
   const calculatedFinalAmountDue = money(list(order.items).reduce((sum, item) => sum + Number(item.price || 0), 0) - positive(order.discount) + positive(order.packagingFee) + shippingDue - damageReceivableAdjustment(order, shipments));
-  const finalReceivable = finalAmountDue === undefined ? calculatedFinalAmountDue : Number(finalAmountDue);
+  const finalReceivable = finalAmountDue === undefined
+    ? money(calculatedFinalAmountDue - afterSalesRefundAdjustment(order, calculatedFinalAmountDue, true))
+    : Number(finalAmountDue);
   const cash = registeredOrderCashSummary(order);
   const verifiedOrderReceived = cash.verifiedReceived;
   const registeredOrderReceived = cash.recordedReceived;

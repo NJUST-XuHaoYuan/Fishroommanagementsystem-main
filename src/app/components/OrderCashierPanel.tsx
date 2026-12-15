@@ -21,10 +21,11 @@ const currency = (amount: number) => `¥${Number(amount || 0).toFixed(2)}`;
 const timeLabel = (time: string) => String(time || "未登记时间").replace("T", " ").slice(0, 16);
 type Applied = { order?: Order; orders?: Order[]; operationLog?: Store["operationLogs"][number] };
 
-export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refundAvailable, refundSaving = false, onRefund, onApplied, onRecordActualFee, children }: {
+export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjustment = 0, canUpdate, refundAvailable, refundSaving = false, onRefund, onApplied, onRecordActualFee, children }: {
   order: Order;
   shipments: Shipment[];
   amountDue: number;
+  afterSalesAdjustment?: number;
   canUpdate: boolean;
   refundAvailable: boolean;
   refundSaving?: boolean;
@@ -67,7 +68,7 @@ export function OrderCashierPanel({ order, shipments, amountDue, canUpdate, refu
         amountDue={amountDue} canUpdate={canUpdate} refundAvailable={refundAvailable} saving={refundSaving} onRefund={onRefund} />
     </div>
 
-    <OrderCashierBalanceSummary order={order} shipments={shipments} amountDue={amountDue} netRecorded={totals.netRecorded}
+    <OrderCashierBalanceSummary afterSalesAdjustment={afterSalesAdjustment} order={order} shipments={shipments} amountDue={amountDue} netRecorded={totals.netRecorded}
       onRecordPayment={canUpdate ? requestPayment : undefined} canRecordPayment={canRecord}
       onRecordRefund={refundAvailable ? () => freight.toRefund > 0 ? setRefundChoiceOpen(true) : onRefund() : undefined} refundSaving={refundSaving} />
 
@@ -190,13 +191,13 @@ export function CashierEntryDetail({ orderId, entry, authorizedClaims, authorize
 }
 
 
-export function OrderCashierBalanceSummary({ order, shipments, amountDue, netRecorded, onRecordPayment, canRecordPayment = false, onRecordRefund, refundSaving = false }: {
-  order: Order; shipments: Shipment[]; amountDue: number; netRecorded: number;
+export function OrderCashierBalanceSummary({ order, shipments, amountDue, afterSalesAdjustment = 0, netRecorded, onRecordPayment, canRecordPayment = false, onRecordRefund, refundSaving = false }: {
+  order: Order; shipments: Shipment[]; amountDue: number; afterSalesAdjustment?: number; netRecorded: number;
   onRecordPayment?: () => void; canRecordPayment?: boolean; onRecordRefund?: () => void; refundSaving?: boolean;
 }) {
   const freight = getShippingSettlementSummary(order, shipments, amountDue);
   const balance = (Math.round(amountDue * 100) - Math.round(netRecorded * 100)) / 100;
-  const goodsAndPackaging = Math.round((amountDue - (freight.enabled ? freight.shippingDue : 0)) * 100) / 100;
+  const goodsAndPackaging = Math.round((amountDue + afterSalesAdjustment - (freight.enabled ? freight.shippingDue : 0)) * 100) / 100;
   const freightLabel = freight.finalized ? "实际运费" : freight.timing === "before_shipping" ? "预收运费" : "已确定运费";
   return <section aria-label="订单应收应付" className="min-w-0 rounded-xl border bg-muted/30 p-4 sm:px-5">
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
@@ -212,7 +213,8 @@ export function OrderCashierBalanceSummary({ order, shipments, amountDue, netRec
     </div>
     <div className="mt-3 min-w-0 border-t pt-3">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 tabular-nums">
-        <p className="text-sm">订单应收合计 <strong className="ml-2 font-semibold">{currency(amountDue)}</strong></p>
+        {afterSalesAdjustment > 0 && <p className="text-sm text-muted-foreground">原应收 {currency(amountDue + afterSalesAdjustment)} − 售后退款调减 {currency(afterSalesAdjustment)}</p>}
+        <p className="text-sm">{afterSalesAdjustment > 0 ? "退款后应收" : "订单应收合计"} <strong className="ml-2 font-semibold">{currency(amountDue)}</strong></p>
         {freight.enabled && <p className="text-sm text-muted-foreground">商品及包装（优惠调整后）{currency(goodsAndPackaging)} + {freightLabel} {currency(freight.shippingDue)}</p>}
       </div>
       {freight.enabled && <p className="mt-1 text-xs leading-5 text-muted-foreground">{freight.timing === "before_shipping"

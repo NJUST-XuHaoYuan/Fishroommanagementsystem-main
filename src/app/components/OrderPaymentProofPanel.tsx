@@ -27,8 +27,38 @@ export const rejectedPaymentProofDraft = (claim: PaymentProofClaim): Draft => ({
   externalTransactionNo: claim.externalTransactionNo || "", notes: claim.notes || "", attachments: [],
 });
 
-export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false, allowSubmit = true, openRequest, presentation = "default", refreshRequest, onDetailChange }: {
+const proofTime = (value?: string) => value ? String(value).replace("T", " ").slice(0, 16) : "未记录";
+
+export function PaymentProofClaimHeader({ claim, finance, receipts }: {
+  claim: PaymentProofClaim; finance: boolean; receipts?: PaymentProofDetail["linkableProofPayments"];
+}) {
+  const linked = finance && claim.status === "approved" && Boolean(claim.paymentId);
+  const supplement = linked && claim.matchingPaymentId === claim.paymentId;
+  // Only the exact authorized receipt can supply its date. The payment time
+  // entered on a later proof can differ from both receipt and submission time.
+  const receipt = linked ? receipts?.find(row => row.id === claim.paymentId && row.type !== "refund") : undefined;
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="text-base font-semibold tabular-nums">
+        {claim.purpose === "shipping_fee" ? "运费收款 · " : finance ? "凭证金额 " : ""}{currency(claim.amount)}
+        <span className="ml-1 text-xs font-normal text-muted-foreground">{claim.paymentMethodName || claim.channel}</span>
+      </div>
+      <Badge variant="outline">{{ pending: "凭证待核验", approved: "核验通过", rejected: "已驳回" }[claim.status]}</Badge>
+    </div>
+    <div className="space-y-1 break-words text-xs leading-5 text-muted-foreground">
+      {linked && <p className="font-medium text-emerald-700">{supplement ? "已关联收款流水，未重复入账" : "已关联收款流水"}</p>}
+      {linked ? <p className="flex flex-wrap gap-x-4 tabular-nums">
+        <span>{supplement ? "原收款时间" : "收款时间"} {receipt?.time ? proofTime(receipt.time) : "见对应流水"}</span>
+        <span>{supplement ? "补传时间" : "提交时间"} {proofTime(claim.submittedAt)}</span>
+      </p> : <p>付款时间 {proofTime(claim.time)}</p>}
+      <p>收款账户 {claim.account} · 提交人 {claim.submittedBy}{claim.externalTransactionNo ? ` · 流水号 ${claim.externalTransactionNo}` : ""}</p>
+    </div>
+  </>;
+}
+
+export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false, allowSubmit = true, openRequest, presentation = "default", refreshRequest, onDetailChange, supplements }: {
   orderId: string; onApplied?: (result: { order?: Order; orders?: Order[]; operationLog?: Store["operationLogs"][number] }, session: NewCustomerSession) => void | Promise<void>; reviewOnly?: boolean; allowSubmit?: boolean; openRequest?: PaymentProofOpenRequest;
+  supplements?: ReadonlyMap<string, PaymentProofClaim>;
   presentation?: "default" | "cashier" | "finance"; refreshRequest?: number; onDetailChange?: (detail: PaymentProofDetail | null) => void;
 }) {
   const { state } = useStore();
@@ -213,22 +243,24 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
   if (presentation === "cashier" && !loading && detail && !formOpen && !error && submittedAmount === null) return null;
 
   return <section aria-label="订单付款凭证" aria-busy={loading || busy || uploading} className={presentation === "cashier" ? "min-w-0 space-y-3 border-t pt-4" : "min-w-0 space-y-3"}>
-    {presentation !== "cashier" && <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-sm font-semibold sm:text-base">{presentation === "finance" ? "付款凭证与财务核验" : "付款凭证"}</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">{canReview ? "请核对凭证金额和实际到账，再点“核验通过”。同一笔收款无需补录。" : "凭证和核验结果可在此查看，核验操作在财务模块完成。"}</p></div><Button type="button" variant="ghost" className="min-h-[44px]" disabled={busy || uploading || loading || formOpen} onClick={() => { setError(""); void load(); }} aria-label="刷新付款凭证"><RefreshCw className="size-4" /></Button></div>}
+    {presentation !== "cashier" && <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-sm font-semibold sm:text-base">{presentation === "finance" ? "付款凭证与财务核验" : "付款凭证"}</h3>{(!canReview || detail?.claims.some(claim => claim.status === "pending")) && <p className="mt-1 text-xs leading-5 text-muted-foreground">{canReview ? "请核对凭证金额和实际到账，再点“核验通过”。同一笔收款无需补录。" : "凭证和核验结果可在此查看，核验操作在财务模块完成。"}</p>}</div><Button type="button" variant="ghost" className="min-h-[44px]" disabled={busy || uploading || loading || formOpen} onClick={() => { setError(""); void load(); }} aria-label="刷新付款凭证"><RefreshCw className="size-4" /></Button></div>}
     {(!formOpen || !canSubmit || loading || privateOnly || reviewOnly) && error && <p role="alert" className="break-words rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">{error}</p>}
     {submittedAmount !== null && <div ref={submittedRef}><PaymentProofSubmissionFeedback submittedAmount={submittedAmount} /></div>}
     {loading ? <p role="status" className="py-3 text-sm text-muted-foreground">正在加载付款凭证…</p> : privateOnly ? <p className="text-sm leading-6 text-muted-foreground">付款图片仅由当前订单负责人、管理员及有财务核验权限的人员查看。</p> : !detail ? <Button type="button" variant="outline" className="min-h-11" onClick={() => void load()}>重新加载</Button> : <>
       {presentation !== "cashier" && <><div className="grid grid-cols-2 gap-3 rounded-lg bg-muted/50 px-4 py-3 text-xs leading-5 text-muted-foreground sm:grid-cols-3">
-        <span>已确认到账<strong className="block text-base tabular-nums text-foreground">{currency(detail.summary.verifiedAmount)}</strong></span>
+        <span>核验净收（已扣退款）<strong className="block text-base tabular-nums text-foreground">{currency(detail.summary.verifiedAmount)}</strong></span>
         <span>凭证待核验<strong className="block text-base tabular-nums text-foreground">{currency(detail.summary.pendingProofAmount)}</strong></span>
-        <span className="col-span-2 sm:col-span-1">未被凭证或到账覆盖<strong className="block text-base tabular-nums text-foreground">{currency(detail.summary.creditAmount)}</strong></span>
+        <span className="col-span-2 sm:col-span-1">未覆盖的应收款<strong className="block text-base tabular-nums text-foreground">{currency(detail.summary.creditAmount)}</strong></span>
       </div>
       {detail.claims.length === 0 && <p className="text-sm text-muted-foreground">尚未上传付款凭证。可先发货，未确认到账的部分自动记为赊销。完成订单前需补齐凭证并核验结清。</p>}
+      {presentation === "finance" && !!supplements?.size && <p className="text-sm text-muted-foreground">补传凭证已合并到对应收款流水，仅入账一次。</p>}
       <div className="space-y-3">{detail.claims.map(claim => {
+        if (presentation === "finance" && claim.paymentId && supplements?.get(claim.paymentId) === claim) return null;
         const choice = paymentProofReviewChoice(claim, detail.eligiblePayments, reviewChoice[claim.id]);
         const eligible = choice.eligible;
         return <article key={claim.id} className="min-w-0 space-y-3 rounded-lg border p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2"><div className="text-base font-semibold tabular-nums">{claim.purpose === "shipping_fee" ? "运费收款 · " : ""}{currency(claim.amount)} <span className="ml-1 text-xs font-normal text-muted-foreground">{claim.paymentMethodName || claim.channel}</span></div><Badge variant="outline">{{ pending: "凭证待核验", approved: "核验通过", rejected: "已驳回" }[claim.status]}</Badge></div>
-          <p className="break-words text-xs leading-5 text-muted-foreground">付款时间：{String(claim.time || "").replace("T", " ")} · 收款账户：{claim.account} · 提交人：{claim.submittedBy}{claim.externalTransactionNo ? ` · 流水号：${claim.externalTransactionNo}` : ""}</p>
+          <PaymentProofClaimHeader claim={claim} finance={presentation === "finance"}
+            receipts={canReview ? detail.linkableProofPayments : undefined} />
           {typeof claim.shippingAmount === "number" && <p className="text-xs text-muted-foreground">其中运费 {currency(claim.shippingAmount)} · 商品及包装 {currency(claim.amount - claim.shippingAmount)}</p>}
           {claim.notes && <p className="break-words text-sm">{claim.notes}</p>}
           <NewCustomerEvidenceGallery payment orderId={orderId} attachments={claim.evidenceAttachments || []} />
