@@ -13,7 +13,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
-import { bindCreatedCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService } from "./customer-service.mjs";
+import { bindCreatedCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
@@ -6075,6 +6075,10 @@ async function commissionStateForMutation(client, before, after) {
     }
   }
   after = closeEndedOrderOwnerAssignments(before, after);
+  return { ...after, commissionLedgerV1: await commissionJournalForOrders(client, before, after) };
+}
+
+async function commissionJournalForOrders(client, before, after) {
   const { rows } = await client.query(
     `SELECT data, batch_id, created_at, site_id FROM finance_platform_settlements
      WHERE state_id = $1 ORDER BY settlement_time, created_at`, [stateId]
@@ -6094,7 +6098,7 @@ async function commissionStateForMutation(client, before, after) {
   }).map((order) => order.id);
   const journal = repricedOrders.length ? invalidateCommissionAllocations(initial.ledger, repricedOrders) : initial.ledger;
   const updated = reconcileCommissionLedger({ ...after, commissionLedgerV1: journal }, rows, now);
-  return { ...after, commissionLedgerV1: updated.ledger };
+  return updated.ledger;
 }
 
 function normalizeStockLookupCode(value) {
@@ -6177,6 +6181,16 @@ function paymentMethodAllowedForOrderSource(method, source) {
   return requiredPlatformChannel
     ? method?.channel === requiredPlatformChannel
     : !isPlatformPaymentChannel(method?.channel);
+}
+
+// Called after validating customer uniqueness, under the app_state lock shared
+// with profile edits and membership relinking. A tag alone never grants a waiver.
+async function requireOrderMembership(client, state, order) {
+  if (!order.customerId) return; // Platform order with a validated order number.
+  if (order.source === "批发" && isWholesaleCustomer(state.customers.find(row => String(row?.id ?? "") === order.customerId))) return;
+  if (!await miniMemberships.isBoundForOrder(client, order.customerId)) {
+    throw httpError(409, "该客户尚未绑定小程序，请完成小程序会员关联后再建单。", "ORDER_MINI_MEMBERSHIP_REQUIRED");
+  }
 }
 
 function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null, { visibleSiteIds } = {}) {
@@ -13519,6 +13533,8 @@ async function handleApi(req, res, url) {
       await client.query("BEGIN");
       const { rows } = await client.query(
         `SELECT data -> 'personnel' AS personnel, data -> 'sites' AS sites,
+                data -> 'customers' AS customers, data -> 'shipments' AS shipments,
+                data -> 'commissionLedgerV1' AS "commissionLedgerV1",
                 data -> 'orders' AS orders, data -> 'operationLogs' AS "operationLogs"
          FROM app_state WHERE id = $1 FOR UPDATE`, [stateId]
       );
@@ -13540,12 +13556,13 @@ async function handleApi(req, res, url) {
       const nextOrders = target.orders.map((order) => order === currentOrder ? nextOrder : order);
       const operationLog = createOperationLog(req, "订单管理", nextOrder.isWholesaleOrder ? "标记批发订单" : "取消批发标记",
         `订单「${nextOrder.orderNo || nextOrder.id}」${nextOrder.isWholesaleOrder ? "标记为批发订单" : "取消批发订单标记"}`);
-      // Only classification metadata and its audit change. Do not trigger
-      // commission reconciliation, inventory normalization, or payment edits.
+      // Journal the change in this transaction, even at a month boundary. Do
+      // not normalize any order fields, inventory or payments when tagging.
+      const journal = await commissionJournalForOrders(client, state, { ...state, orders: nextOrders });
       await client.query(
-        `UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{orders}', $2::jsonb, true),
-           '{operationLogs}', $3::jsonb, true), updated_at = now() WHERE id = $1`,
-        [stateId, JSON.stringify(nextOrders), JSON.stringify(pushOperationLog(state.operationLogs, operationLog))]
+        `UPDATE app_state SET data = jsonb_set(jsonb_set(jsonb_set(data, '{orders}', $2::jsonb, true),
+           '{operationLogs}', $3::jsonb, true), '{commissionLedgerV1}', $4::jsonb, true), updated_at = now() WHERE id = $1`,
+        [stateId, JSON.stringify(nextOrders), JSON.stringify(pushOperationLog(state.operationLogs, operationLog)), JSON.stringify(journal)]
       );
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, order: nextOrder, operationLog });
@@ -13985,12 +14002,7 @@ async function handleApi(req, res, url) {
         payments: [],
       };
       await ensureCustomerOrderOwner(client, stateId, state, draft, body, creator);
-      // Only a platform order with a valid platform order number may omit
-      // customerId (checked in normalizeOrderMutationInput). The same app_state
-      // lock serializes this check with membership approval and relinking.
-      if (draft.customerId && !await miniMemberships.isBoundForOrder(client, draft.customerId)) {
-        throw httpError(409, "该客户尚未绑定小程序，请完成小程序会员关联后再建单。", "ORDER_MINI_MEMBERSHIP_REQUIRED");
-      }
+      await requireOrderMembership(client, state, draft);
       const ownerPlan = planOrderOwnerAssignment(state, null, draft, creator, body,
         { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = initializeCreatedOrderWholesaleTag(ownerPlan.order, body, req.auth.account);
@@ -14085,6 +14097,12 @@ async function handleApi(req, res, url) {
       const classifiedOrder = synchronizeUpdatedOrderWholesaleTag(currentOrder, ownerPlan.order, body, req.auth.account);
       if (currentOrder.customerId !== classifiedOrder.customerId) {
         await ensureCustomerOrderOwner(client, stateId, state, classifiedOrder, body);
+      }
+      // Keep ordinary edits to historical orders available. Recheck an exemption
+      // when changing the customer or switching into or out of wholesale.
+      if ((currentOrder.source === "批发") !== (classifiedOrder.source === "批发") ||
+          (classifiedOrder.source === "批发" && currentOrder.customerId !== classifiedOrder.customerId)) {
+        await requireOrderMembership(client, state, classifiedOrder);
       }
       let nextOrder = applyOrderSalesAmountRevision(currentOrder, classifiedOrder, { time: nowDatetimeInChina(), operator });
       let nextNotifications = ownerAssignmentNotifications(currentStationNotifications(state), nextOrder, { now: new Date().toISOString(), actor: req.auth.account, createId: () => uid("notice") });

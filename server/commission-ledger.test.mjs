@@ -38,6 +38,103 @@ test("ordinary verified receipts accrue exact 0.2% personal and 0.3% pool; old r
   assert.equal(summary.rows[0].personalAmount, 2);
 });
 
+test("wholesale sales earn no personal, new customer or team commission even with verified receipts and historical approvals", () => {
+  for (const extra of [{ source: "批发" }, { isWholesaleOrder: true }, { source: "批发", isWholesaleOrder: false }]) {
+    for (const approved of [false, true]) {
+      const state = fixture(extra);
+      if (approved) approve(state);
+      const result = reconcile(state);
+      const item = result.byOrder.get("o1");
+      assert.equal(item.commissionEligible, false);
+      assert.match(item.commissionPolicyLabel, /批发/);
+      assert.equal(item.commissionReviewRequired, false);
+      for (const field of ["commissionBase", "personalCommissionAmount", "teamCommissionAmount", "newCustomerCommissionAmount", "commissionAmount"]) {
+        assert.equal(item[field], 0, field);
+      }
+      assert.equal(result.ledger.entries.length, 0);
+      assert.deepEqual(result.diagnostics, []);
+      assert.equal(reconcile(state).changed, false);
+    }
+  }
+});
+
+test("B customers retain retail commissions, but tagged platform settlements never contribute to totals", () => {
+  const state = fixture();
+  state.customers[0].customerType = "B";
+  state.orders.push({ ...state.orders[0], id: "o2", source: "平台下单", douyinOrderNo: "123", isWholesaleOrder: true });
+  const result = reconcile(state, NOW, [platformRow({ userPaid: 1000 })]);
+  const totals = monthlyCommissionSummary(result.ledger, state.personnel, "2026-10");
+  assert.equal(totals.orderCount, 1);
+  assert.equal(totals.personalTotal, 2);
+  assert.equal(totals.teamPoolTotal, 3);
+  assert.equal(result.byOrder.get("o1").commissionEligible, true);
+  assert.equal(result.byOrder.get("o2").commissionEligible, false);
+  assert.equal(result.byOrder.get("o2").commissionAmount, 0);
+  assert.deepEqual(result.diagnostics, []);
+});
+
+test("wholesale policy adoption keeps only existing postings and never grants more on later collections or repricing", () => {
+  for (const approved of [false, true]) {
+    const state = fixture({ payments: [paid("initial", 500)] });
+    if (approved) approve(state);
+    const prior = reconcile(state, NOV).ledger;
+    // Simulate a production ledger from before wholesale was excluded.
+    delete prior.wholesaleCarryovers;
+    const snapshot = structuredClone(prior);
+    const order = state.orders[0];
+    Object.assign(order, { source: "批发", isWholesaleOrder: true, wholesaleOrderUpdatedAt: NOV });
+    order.payments.push(paid("followup", 500, NOW));
+    const result = reconcile(state);
+    assert.deepEqual(prior, snapshot);
+    assert.deepEqual(result.ledger.entries, snapshot.entries);
+    assert.deepEqual(result.ledger.targets, snapshot.targets);
+    assert.deepEqual(result.ledger.receiptSnapshots, snapshot.receiptSnapshots);
+    assert.equal(result.byOrder.get("o1").commissionEligible, false);
+    assert.match(result.byOrder.get("o1").commissionPolicyLabel, /保留/);
+    assert.equal(result.byOrder.get("o1").commissionCarriedForward, true);
+    assert.equal(result.byOrder.get("o1").personalCommissionAmount, approved ? 25 : 1);
+    assert.equal(monthlyCommissionSummary(result.ledger, state.personnel, "2026-12").orderCount, 0);
+    assert.equal(reconcile(state).changed, false);
+    order.items[0].price = 1200;
+    state.commissionLedgerV1 = invalidateCommissionAllocations(result.ledger, "o1");
+    assert.deepEqual(reconcile(state).ledger.entries, snapshot.entries);
+
+    // Unmarking restores the actual retail entitlement. A subsequent re-tag
+    // must not qualify this order for the one-time carryover again.
+    Object.assign(order, { source: "私域线上", isWholesaleOrder: false, wholesaleOrderUpdatedAt: NOW });
+    assert.equal(reconcile(state).byOrder.get("o1").personalCommissionAmount, approved ? 50 : 2);
+    order.isWholesaleOrder = true;
+    const reclassified = reconcile(state);
+    assert.equal(reclassified.byOrder.get("o1").personalCommissionAmount, 0);
+    assert.equal(reclassified.byOrder.get("o1").teamCommissionAmount, 0);
+    assert.equal(reconcile(state).changed, false);
+  }
+});
+
+test("classifying a retail order as wholesale offsets commissions once and leaves previous months intact", () => {
+  for (const approved of [false, true]) {
+    const state = fixture();
+    if (approved) approve(state);
+    const initial = reconcile(state, NOV);
+    const previous = structuredClone(initial.ledger.entries);
+    state.orders[0].isWholesaleOrder = true;
+    const result = reconcile(state);
+    assert.deepEqual(result.ledger.entries.slice(0, previous.length), previous);
+    const offset = monthlyCommissionSummary(result.ledger, state.personnel, "2026-12");
+    assert.equal(offset.regularPersonalTotal, approved ? 0 : -2);
+    assert.equal(offset.newCustomerTotal, approved ? -50 : 0);
+    assert.equal(offset.teamPoolTotal, approved ? 0 : -3);
+    assert.equal(result.byOrder.get("o1").commissionAmount, 0);
+    assert.equal(result.byOrder.get("o1").teamCommissionAmount, 0);
+    state.orders[0].payments.push(paid("refund", 500, NOW, "refund"));
+    assert.equal(reconcile(state).changed, false);
+    state.orders[0].isWholesaleOrder = false;
+    const restored = reconcile(state).byOrder.get("o1");
+    assert.equal(restored.commissionAmount, approved ? 25 : 1);
+    assert.equal(restored.teamCommissionAmount, approved ? 0 : 1.5);
+  }
+});
+
 test("pending, unknown-status and future-verification payments do not accrue", () => {
   const state = fixture({ payments: [paid("pending", 200, OCT, "balance", { verificationStatus: "pending" }), paid("bad", 200, OCT, "balance", { verificationStatus: "rejected" }), paid("future", 200, "2027-01-01T00:00:00+08:00"), paid("ok", 100)] });
   assert.equal(reconcile(state).byOrder.get("o1").commissionBase, 100);

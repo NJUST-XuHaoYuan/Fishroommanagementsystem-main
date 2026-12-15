@@ -38,6 +38,7 @@ test("personal home shows only the current person's total, never a pool or other
   assert.match(markup, /0\.2%/);
   assert.match(markup, /5%/);
   assert.match(markup, /两者不叠加/);
+  assert.match(markup, /批发订单不计提成/);
   assert.match(markup, /旧订单不参与/);
   assert.doesNotMatch(markup, /团队池|销售甲|<table|type="month"|¥50\.00|¥2\.00/);
 });
@@ -110,6 +111,12 @@ test("order detail is read-only lifetime personal commission and excludes old or
   const old = renderToStaticMarkup(createElement(OrderCommissionDetails, { order: { ...order, commissionEligible: false, commissionPolicyLabel: "旧订单不参与" } }));
   assert.match(old, /不按旧算法计算提成/);
   assert.doesNotMatch(old, /¥50\.00/);
+  const retained = renderToStaticMarkup(createElement(OrderCommissionDetails, { order: {
+    ...order, commissionEligible: false, commissionCarriedForward: true, commissionPolicyLabel: "批发订单不再计提，已入账的历史提成保留",
+  } }));
+  assert.match(retained, /历史个人提成/);
+  assert.match(retained, /¥50\.00/);
+  assert.doesNotMatch(retained, /已核销商品净实收/);
 });
 
 test("route wiring uses a self-only endpoint and reserves business and aggregate screens for admin", async () => {

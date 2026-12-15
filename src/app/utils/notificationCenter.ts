@@ -35,6 +35,7 @@ export type NewCustomerApprovalRecord = {
 };
 
 export type NewCustomerApprovalDetail = {
+  isWholesaleOrder?: boolean;
   ok?: boolean;
   orderId: string;
   approval?: NewCustomerApprovalRecord | null;
@@ -106,7 +107,7 @@ function newCustomerChecksPassed(checks: NewCustomerChecks): boolean {
 
 /** Reuse the same gate for private drafts, the uploader and the application form. */
 export function newCustomerRequestAvailable(detail: NewCustomerApprovalDetail | null): boolean {
-  return detail?.canRequest === true && !detail.requestBlockedReason && (!detail.approval || detail.approval.status === "rejected") &&
+  return detail?.canRequest === true && !detail.isWholesaleOrder && !detail.requestBlockedReason && (!detail.approval || detail.approval.status === "rejected") &&
     newCustomerChecksPassed(newCustomerChecks(detail));
 }
 

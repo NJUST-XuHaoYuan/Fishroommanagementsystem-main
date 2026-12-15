@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commissionOrderCreatedAtMs, isCommissionEligibleOrder, newCustomerOrderEvidence, isApprovedNewCustomerOrder, resolveNewCustomerOrderOwner, planNewCustomerRequest, planNewCustomerReview } from "./new-customer-approval.mjs";
+import { assertCanUploadNewCustomerEvidence, commissionOrderCreatedAtMs, isCommissionEligibleOrder, newCustomerApprovalDetail, newCustomerOrderEvidence, isApprovedNewCustomerOrder, resolveNewCustomerOrderOwner, planNewCustomerRequest, planNewCustomerReview } from "./new-customer-approval.mjs";
 const now = "2026-10-02T12:00:00+08:00";
 const owner = { id: "owner", username: "owner", name: "负责人", accountEnabled: true, accessRole: "staff" };
 const admin = { id: "admin", username: "admin", name: "管理员", accountEnabled: true, accessRole: "admin" };
@@ -86,4 +86,33 @@ test("customer snapshot equality is independent of PostgreSQL JSONB key order", 
   pending.newCustomerApproval.customerSnapshot = { douyin: "", wechat: "customer1", phone: "", id: "c1" };
   const approved = approve(pending);
   assert.equal(isApprovedNewCustomerOrder(state, approved), true);
+});
+
+test("wholesale source or tag blocks new-customer earnings, evidence, submission and approval, while preserving rejection and history", () => {
+  for (const fields of [{ source: "批发" }, { source: "线下", isWholesaleOrder: true }]) {
+    const wholesale = { ...order, ...fields };
+    for (const linked of [undefined, membership]) {
+      const detail = newCustomerApprovalDetail(state, wholesale, owner, { membership: linked });
+      assert.equal(detail.isWholesaleOrder, true);
+      assert.equal(detail.canManageCustomer, false);
+      assert.match(detail.customerBlockedReason, /批发订单/);
+      assert.equal(detail.canRequest, false);
+      assert.match(detail.requestBlockedReason, /批发订单不计新客/);
+      assert.throws(() => assertCanUploadNewCustomerEvidence(state, wholesale, owner, linked), /批发订单/);
+    }
+    assert.throws(() => apply(wholesale), /批发订单/);
+    const pending = { ...apply(), ...fields };
+    assert.throws(() => apply(pending), /批发订单/);
+    const adminDetail = newCustomerApprovalDetail(state, pending, admin, { membership });
+    assert.equal(adminDetail.canApprove, true); // Existing review permission allows rejection.
+    assert.match(adminDetail.approvalBlockedReason, /批发订单/);
+    assert.throws(() => approve(pending), { code: "NEW_CUSTOMER_ORDER_INELIGIBLE" });
+    const rejected = planNewCustomerReview(state, pending, admin, {
+      requestId: "r1", decision: "reject", note: "批发不计提成", expectedApprovalVersion: 1,
+    }, now).order;
+    assert.equal(rejected.newCustomerApproval.status, "rejected");
+    const historical = { ...approve(apply()), ...fields };
+    assert.equal(isApprovedNewCustomerOrder(state, historical), false);
+    assert.equal(newCustomerApprovalDetail(state, historical, admin).approval.status, "approved");
+  }
 });

@@ -191,7 +191,8 @@ export function OrderWholesaleTag({ order, viewer, canUpdate, onOrderUpdated }: 
           ? order.status === "completed"
             ? "此订单来源为「批发」。已完成订单不能修改订单类型。"
             : "此订单来源为「批发」。如需改为零售，请编辑订单并修改订单来源。"
-          : "仅分类当前订单，不改变客户类型、订单金额、提成或发货流程。点击后直接保存，可随时取消。"}</p>
+          : "标记不改变客户类型、订单金额或发货流程。点击后直接保存，可随时取消。"}</p>
+        <p className="mt-1 text-xs leading-5 text-amber-800">批发订单不计新客、个人或团队提成。</p>
       </div>
       {canUpdate && !wholesaleSource && <Button type="button" variant="outline" className="!min-h-[44px] shrink-0" disabled={pending} onClick={() => void toggle()}>{pending ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Tag className="size-4" aria-hidden="true" />}{pending ? "正在保存…" : order.isWholesaleOrder === true ? "取消批发标记" : "标记为批发订单"}</Button>}
     </div>

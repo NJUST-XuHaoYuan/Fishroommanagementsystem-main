@@ -444,12 +444,16 @@ function CustomerList() {
     void src;
   };
 
+  const membershipHint = editing?.customerType === "B"
+    ? "下批发单无需绑定小程序，零售订单仍需先绑定。"
+    : "建单前请先关联小程序会员。";
+
   const save = async () => {
     if (!editing || saving || conflict) return;
     if (!permission.requirePermission(editing.id ? "update" : "create")) return;
     if (!editing.name.trim()) return toast.error("客户名称不可为空");
     if (editing.addedDate && editing.addedDate > today) return toast.error("客户添加时间不能晚于今天");
-    if (!confirmWrite(editing.id ? "修改" : "新增", editing.id ? "将保存客户信息的修改。" : "保存后，你将成为该客户的专属客服。关联小程序会员后才能为该客户建单。")) return;
+    if (!confirmWrite(editing.id ? "修改" : "新增", editing.id ? "将保存客户信息的修改。" : `保存后，你将成为该客户的专属客服。${membershipHint}`)) return;
     setSaving(true);
     let conflicted = false;
     const ok = await saveStateTransform((latest) => {
@@ -498,7 +502,7 @@ function CustomerList() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2>客户管理</h2>
-          <p className="text-sm text-muted-foreground">新老客户建单前，请先完成小程序会员关联。老客请关联原档案，避免重复建档。</p>
+          <p className="text-sm text-muted-foreground">仅 B 端客户下批发单可免绑小程序。其他客户建单前请先关联会员。老客请使用原档案，避免重复建档。</p>
         </div>
         <div className="grid w-full grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           {service.toolbar}
@@ -625,7 +629,7 @@ function CustomerList() {
           <DialogHeader>
             <DialogTitle>{editing?.id ? "编辑客户" : "新增客户"}</DialogTitle>
             {!editing?.id && <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。{orderPermission.canCreate
-              ? "请先关联小程序会员，完成后只有你能为该客户建单。"
+              ? membershipHint
               : "你的账号没有建单权限。如需下单，请先申请将客户转交给有建单权限的同事。"}</p>}
           </DialogHeader>
 

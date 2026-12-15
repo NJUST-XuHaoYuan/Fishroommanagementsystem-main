@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { evidencePng } from "./test-support/new-customer-evidence-fixture.mjs";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
 import { stockPricingFixture, PRICING_TEST_PASSWORD } from "./test-support/stock-pricing-fixture.mjs";
@@ -128,6 +131,34 @@ test("administrator monthly summary keeps the team pool separate and denies ordi
   }
 });
 
+test("wholesale collections remain in finance but are excluded from personal and team commissions", async (t) => {
+  const data = fixture();
+  data.state.orders = [
+    order("WHOLESALE", "pricing-editor", 1000, { source: "批发" }),
+    order("TAGGED", "pricing-editor", 2000, { isWholesaleOrder: true }),
+    order("RETAIL", "pricing-editor", 500),
+  ];
+  const s = await setup(t, data, { approve: false });
+  const me = await s.request("/api/commissions/me", { token: s.a }); ok(me);
+  assert.equal(me.body.personalAmount, 1);
+  const summary = await s.request(`/api/commissions/summary?month=${currentMonth()}`, { token: s.admin }); ok(summary);
+  assert.equal(summary.body.orderCount, 1);
+  assert.equal(summary.body.personalTotal, 1);
+  assert.equal(summary.body.newCustomerTotal, 0);
+  assert.equal(summary.body.teamPoolTotal, 1.5);
+  assert.equal(summary.body.reviewRequiredOrderCount, 0);
+  const overview = await s.request("/api/finance/overview?siteId=all", { token: s.admin }); ok(overview);
+  assert.equal(overview.body.summary.commissionTotal, 1);
+  for (const [id, amount] of [["WHOLESALE", 1000], ["TAGGED", 2000]]) {
+    const item = overview.body.orders.find((row) => row.id === id);
+    assert.equal(item.received, amount);
+    assert.equal(item.commissionEligible, false);
+    assert.equal(item.personalCommissionAmount, 0);
+    assert.equal(item.teamCommissionAmount, 0);
+    assert.match(item.commissionPolicyLabel, /批发/);
+  }
+});
+
 test("old or unproven creation timestamps and pending receipts cannot receive commission from current-month collection", async (t) => {
   const data = fixture();
   data.state.orders = [
@@ -146,8 +177,9 @@ test("old or unproven creation timestamps and pending receipts cannot receive co
 
 test("verifying a pending receipt enters the verification month once, independent of its entered payment time", async (t) => {
   const data = fixture();
-  data.state.orders = [order("VERIFY", "pricing-editor", 1000, { payments: [payment("verify-me", 1000, { time: "2026-09-01T10:00:00+08:00", verificationStatus: "pending", verifiedAt: "", verifiedBy: "" })] })];
+  data.state.orders = [order("VERIFY", "pricing-editor", 1000, { payments: [payment("verify-me", 1000, { proof: ["/uploads/verified-receipt.png"], time: "2026-09-01T10:00:00+08:00", verificationStatus: "pending", verifiedAt: "", verifiedBy: "" })] })];
   const s = await setup(t, data, { approve: false });
+  await writeFile(join(s.uploadDir, "verified-receipt.png"), evidencePng());
   const before = await s.request("/api/commissions/me", { token: s.a }); ok(before); assert.equal(before.body.personalAmount, 0);
   const verified = await s.request("/api/orders/payment", { token: s.admin, body: { action: "verify", orderId: "VERIFY", paymentId: "verify-me" } }); ok(verified);
   const after = await s.request("/api/commissions/me", { token: s.a }); ok(after); assert.equal(after.body.personalAmount, 2);
@@ -156,8 +188,9 @@ test("verifying a pending receipt enters the verification month once, independen
 
 test("the financial verification transaction journals commission before any dashboard read and reads do not duplicate it", async (t) => {
   const data = fixture();
-  data.state.orders = [order("JOURNAL", "pricing-editor", 1000, { payments: [payment("journal-payment", 1000, { verificationStatus: "pending", verifiedAt: "", verifiedBy: "" })] })];
+  data.state.orders = [order("JOURNAL", "pricing-editor", 1000, { payments: [payment("journal-payment", 1000, { proof: ["/uploads/journal-receipt.png"], verificationStatus: "pending", verifiedAt: "", verifiedBy: "" })] })];
   const s = await setup(t, data, { approve: false });
+  await writeFile(join(s.uploadDir, "journal-receipt.png"), evidencePng());
   const verified = await s.request("/api/orders/payment", { token: s.admin, body: { action: "verify", orderId: "JOURNAL", paymentId: "journal-payment" } }); ok(verified);
   const committed = (await s.readPersistedState()).commissionLedgerV1;
   assert.ok(committed, "verification must save the private ledger in its own transaction");
@@ -278,7 +311,11 @@ test("legacy commission configuration routes are retired without mutating order 
 });
 
 test("finance-authorized staff retain financial workflows but do not receive anyone's commission fields", async (t) => {
-  const s = await setup(t);
+  const data = fixture();
+  for (const person of data.state.personnel) {
+    if (person.accessRole === "staff") person.accessRole = "finance";
+  }
+  const s = await setup(t, data);
   const admin = await s.request("/api/finance/overview?siteId=all", { token: s.admin }); ok(admin);
   assert.ok(admin.body.orders.some((item) => item.commissionEligible === true));
   assert.equal(admin.body.orders.find((item) => item.id === "A-NEW").personalCommissionAmount, 50);

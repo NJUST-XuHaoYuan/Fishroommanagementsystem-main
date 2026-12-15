@@ -46,7 +46,8 @@ test("order update permission controls the reversible action and status does not
   const readOnly = renderPanel({ canUpdate: false, order: { id: "order-1", isWholesaleOrder: true } });
   assert.match(readOnly, /当前账号仅可查看/);
   assert.doesNotMatch(readOnly, /<button/);
-  assert.match(renderPanel(), /不改变客户类型、订单金额、提成或发货流程/);
+  assert.match(renderPanel(), /不改变客户类型、订单金额或发货流程/);
+  assert.match(renderPanel(), /批发订单不计新客、个人或团队提成/);
   assert.match(renderPanel(), /点击后直接保存，可随时取消/);
   assert.match(renderPanel(), /min-h-\[44px\]/);
 });
@@ -64,6 +65,7 @@ test("panel shows named actor and fixed Beijing timestamp for mark and removal",
 test("wholesale source directs classification changes through source editing", () => {
   const markup = renderPanel({ order: { id: "order-wholesale", source: "批发", isWholesaleOrder: true } });
   assert.match(markup, /请编辑订单并修改订单来源/);
+  assert.match(markup, /批发订单不计新客、个人或团队提成/);
   assert.doesNotMatch(markup, /<button|取消批发标记/);
   const completed = renderPanel({ order: { id: "order-wholesale", source: "批发", isWholesaleOrder: true, status: "completed" } });
   assert.match(completed, /已完成订单不能修改订单类型/);

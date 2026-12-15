@@ -110,6 +110,8 @@ export function OrderAcquisitionBadge({
 
 export type OrderAcquisitionTagProps = {
   order: Pick<Order, "id" | "isAcquisitionOrder"> & {
+    source?: Order["source"];
+    isWholesaleOrder?: boolean;
     newCustomerApproval?: NewCustomerApprovalRecord | null;
   };
   initialDetail?: NewCustomerApprovalDetail | null;
@@ -135,12 +137,15 @@ export function OrderAcquisitionTag({
   onCustomerLinked,
   onApprovalChanged,
 }: OrderAcquisitionTagProps) {
+  const wholesale = order.source === "批发" || order.isWholesaleOrder === true;
+  // The wholesale section already explains the policy. Only show existing cases for audit or rejection.
+  if (wholesale && !order.newCustomerApproval && !initialDetail?.approval && !order.isAcquisitionOrder) return null;
   return (
     <section aria-label="新客首单提成申请" className="border-b pb-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold">新客首单提成</h3>
-          <p className="mt-1 text-xs text-muted-foreground">客户绑定小程序后，订单负责人可为符合条件的首单申请提成，由管理员审核。</p>
+          {!wholesale && <p className="mt-1 text-xs text-muted-foreground">客户绑定小程序后，订单负责人可为符合条件的首单申请提成，由管理员审核。</p>}
         </div>
         <OrderAcquisitionBadge
           marked={order.isAcquisitionOrder}
@@ -154,6 +159,7 @@ export function OrderAcquisitionTag({
       )}
       <NewCustomerApprovalPanel
         orderId={order.id}
+        wholesale={wholesale}
         initialDetail={initialDetail}
         onOrderUpdated={onOrderUpdated}
         onCustomerLinked={onCustomerLinked}

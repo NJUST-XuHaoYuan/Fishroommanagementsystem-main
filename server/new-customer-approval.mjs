@@ -1,7 +1,9 @@
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
+import { isWholesaleOrder } from "./order-wholesale-tag.mjs";
 import { normalizeNewCustomerEvidenceIds, newCustomerEvidenceMetadata } from "./new-customer-evidence.mjs";
 
 export const NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE = "2026-10-01";
+const WHOLESALE_EXCLUSION = "批发订单不计新客、个人或团队提成。";
 const POLICY_START_MS = Date.parse("2026-10-01T00:00:00+08:00");
 const text = (value) => String(value ?? "").trim();
 const list = (value) => Array.isArray(value) ? value : [];
@@ -59,6 +61,7 @@ export function newCustomerCustomerManagementBlock(state, order, account) {
   const owner = resolveNewCustomerOrderOwner(state.personnel, order);
   if (!isPersonnelAccountEnabled(account) || (account.accessRole !== "admin" &&
       (!owner || text(owner.id) !== text(account.id) || text(owner.username) !== text(account.username)))) return "仅订单负责人或管理员可以关联客户档案";
+  if (isWholesaleOrder(order)) return "批发订单不参与新客审核，请在订单编辑中修改客户档案。";
   if (["pending", "approved"].includes(order?.newCustomerApproval?.status)) return "新客申请待审批或已批准，不能变更客户；待审批申请请先驳回后补全重提";
   return "";
 }
@@ -99,6 +102,7 @@ function identityMatches(state, order, approval) {
 
 export function isApprovedNewCustomerOrder(state, order) {
   try {
+    if (isWholesaleOrder(order)) return false;
     const approval = order?.newCustomerApproval;
     if (!isCommissionEligibleOrder(order) || approval?.status !== "approved" || order?.status === "cancelled" || !text(approval?.reviewedBy) || !text(approval?.reviewedAt) || !identityMatches(state, order, approval)) return false;
     const evidence = newCustomerOrderEvidence(state, order);
@@ -146,6 +150,7 @@ function approvalMembershipBlock(check, approval, membership) {
 }
 
 function requestBlock(state, order, account, check) {
+  if (isWholesaleOrder(order)) return WHOLESALE_EXCLUSION;
   if (!isCommissionEligibleOrder(order)) return "仅 2026 年 10 月 1 日起创建的订单适用；缺少可靠创建时间的历史订单请先核对";
   if (order?.status === "cancelled") return "已取消订单不能申请新客提成";
   const owner = resolveNewCustomerOrderOwner(state.personnel, order);
@@ -186,7 +191,9 @@ export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, 
   const linkedCustomer = matches.length === 1 && text(matches[0].name) && canViewNewCustomerEvidence(state, order, account)
     ? Object.fromEntries(["id", "name", "phone", "wechat", "douyin"].map((key) => [key, text(matches[0][key])])) : null;
   let approvalBlockedReason = "";
-  if (approval?.status === "pending") {
+  if (approval?.status === "pending" && isWholesaleOrder(order)) {
+    approvalBlockedReason = WHOLESALE_EXCLUSION;
+  } else if (approval?.status === "pending") {
     try {
       requireCustomerProfile(state, order);
       if (!list(approval.evidenceAttachments).length) fail(400, "NEW_CUSTOMER_EVIDENCE_REQUIRED", "此申请缺少添加微信的证明图片，请驳回后补充重提");
@@ -202,6 +209,7 @@ export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, 
   }
   return {
     orderId: text(order.id), approval, canRequest: !requestBlockedReason, requestBlockedReason,
+    isWholesaleOrder: isWholesaleOrder(order),
     miniProgramBound: Boolean(linkedCustomer && membership?.key),
     hasPriorOrder: Boolean(linkedCustomer && check.hasPriorOrder),
     canViewEvidence: canViewNewCustomerEvidence(state, order, account),
@@ -214,7 +222,7 @@ export function newCustomerApprovalDetail(state = {}, order = {}, account = {}, 
       contactPersonnelId: text(order.contactPersonnelId) || text(resolveNewCustomerOrderOwner(state.personnel, order)?.id),
     },
     policyEffectiveDate: NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE,
-    policyNote: "仅适用于 2026 年 10 月 1 日起创建的订单，按核销商品实收月份计提，退款在核销月份扣回；新客 5% 替代普通个人 0.2% 和团队公共池 0.3%。",
+    policyNote: isWholesaleOrder(order) ? WHOLESALE_EXCLUSION : "仅适用于 2026 年 10 月 1 日起创建的零售订单，按核销商品实收月份计提，退款在核销月份扣回；新客 5% 替代普通个人 0.2% 和团队公共池 0.3%。",
   };
 }
 
@@ -234,6 +242,7 @@ export function planNewCustomerRequest(state, order, account, body, { requestId,
   }
   const previous = order.newCustomerApproval;
   // Validate before pending retry idempotency: legacy incomplete requests are not valid new submissions.
+  if (isWholesaleOrder(order)) fail(409, "NEW_CUSTOMER_REQUEST_BLOCKED", WHOLESALE_EXCLUSION);
   requireCustomerProfile(state, order);
   const check = firstPurchaseCheck(state, order, membership);
   const blocked = requestBlock(state, order, account, check);
@@ -268,6 +277,7 @@ export function planNewCustomerReview(state, order, account, body, now = new Dat
   const note = text(body.note);
   if (note.length > 1000 || (status === "rejected" && !note)) fail(400, "NEW_CUSTOMER_REVIEW_NOTE_REQUIRED", "驳回时请填写处理说明，最多 1000 字");
   if (status === "approved") {
+    if (isWholesaleOrder(order)) fail(409, "NEW_CUSTOMER_ORDER_INELIGIBLE", WHOLESALE_EXCLUSION);
     if (!isCommissionEligibleOrder(order)) fail(409, "NEW_CUSTOMER_ORDER_INELIGIBLE", "订单创建于政策生效前或缺少可靠创建时间，不能批准新客提成");
     if (order.status === "cancelled") fail(409, "NEW_CUSTOMER_REQUEST_BLOCKED", "已取消订单不能批准新客提成");
     requireCustomerProfile(state, order);

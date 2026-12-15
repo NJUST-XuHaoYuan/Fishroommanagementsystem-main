@@ -3,6 +3,11 @@ import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { resolveNewCustomerOrderOwner } from "./new-customer-approval.mjs";
 import { selectCustomerServiceOwners } from "./customer-service-selection.mjs";
 
+// The saved profile is one of the two requirements for a wholesale order exemption.
+export function isWholesaleCustomer(customer) {
+  return customer?.customerType === "B";
+}
+
 // Keep customer ownership outside client-editable customer, order and membership records.
 const schema = `
   CREATE TABLE IF NOT EXISTS customer_service_owners (
@@ -272,7 +277,8 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
           ownerName: nameOf(people.get(row.owner_id)) || row.owner_name, isMine: row.owner_id === actor.id }));
         const miniProgramBound = await isBoundForOrder(client, customerId);
         await client.query("COMMIT");
-        reply(200, { ok: true, bindings, miniProgramBound });
+        reply(200, { ok: true, bindings, miniProgramBound,
+          ...(isWholesaleCustomer(customers.get(customerId)) ? { isWholesaleCustomer: true } : {}) });
         return true;
       }
       const candidates = new Map();

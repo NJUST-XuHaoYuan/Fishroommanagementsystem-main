@@ -19,7 +19,6 @@ const createInput = (extra = {}) => ({
 
 function fixture() {
   const data = structuredClone(stockPricingFixture);
-  data.state.commissionLedgerV1 = { immutableSentinel: "COMMISSION_MUST_NOT_CHANGE", months: { "2026-10": { total: 123 } } };
   data.state.customers = [{ id: "wholesale-customer", customerType: "B", name: "批发客户" }];
   const order = data.state.orders.find((item) => item.id === "ORDER-PENDING");
   Object.assign(order, { source: "平台下单", platformOrderNo: "WHOLESALE-PENDING", douyinOrderNo: "WHOLESALE-PENDING",
@@ -68,6 +67,37 @@ test("the authorized order owner marks and unmarks every order status without ch
   const after = await s.readPersistedState();
   for (const key of Object.keys(before).filter((key) => !["orders", "operationLogs"].includes(key))) assert.deepEqual(after[key], before[key], key);
   assert.deepEqual(after.orders.map(business), before.orders);
+});
+
+test("marking a retail order journals both reversals immediately and atomically without touching receipts", async t => {
+  const data = fixture();
+  const retail = data.state.orders.find(order => order.id === "ORDER-PENDING");
+  const at = "2026-11-02T10:00:00+08:00";
+  Object.assign(retail, {
+    source: "私域线上", platformOrderNo: "", douyinOrderNo: "", shippingFeeMode: "collect",
+    items: [{ stockItemId: "follower", price: 1000 }], packagingFee: 0, discount: 0,
+    payments: [{ id: "cash", type: "balance", amount: 1000, time: at, verificationStatus: "verified", verifiedAt: at }],
+  });
+  const s = await setup(t, data);
+  ok(await s.mark(true));
+  const marked = await s.readPersistedState();
+  const entries = state => state.commissionLedgerV1.entries.filter(e => e.orderId === retail.id)
+    .map(e => [e.regularPersonalCents, e.teamPoolCents]);
+  assert.deepEqual(entries(marked), [[200, 300], [-200, -300]]);
+  assert.deepEqual((await s.readOrder()).payments, retail.payments);
+  ok(await s.mark(true));
+  assert.deepEqual(await s.readPersistedState(), marked);
+  ok(await s.mark(false));
+  assert.deepEqual(entries(await s.readPersistedState()), [[200, 300], [-200, -300], [200, 300]]);
+});
+
+test("a failed commission reconciliation rolls back the wholesale tag and audit", async t => {
+  const data = fixture();
+  data.state.commissionLedgerV1 = { version: 2 };
+  const s = await setup(t, data);
+  const before = await s.readPersistedState();
+  assert.equal((await s.mark(true)).response.status, 400);
+  assert.deepEqual(await s.readPersistedState(), before);
 });
 
 test("wholesale endpoint denies unauthenticated, view-only and unauthorized-site access without leaking orders", async (t) => {
@@ -133,7 +163,7 @@ test("locked account refresh prevents permission/site revocations and disabled, 
 });
 
 test("generic state patch cannot forge or erase wholesale metadata but stale unrelated note edits preserve it", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   const s = await setup(t, data);
   let original = await s.readOrder();
   ok(await s.request("/api/orders/update", { token: s.tokens.editor, body: { ...original, orderId: original.id } }));
@@ -163,7 +193,7 @@ test("generic state patch cannot forge or erase wholesale metadata but stale unr
 });
 
 test("wholesale creation uses server audit metadata and ordinary edits preserve live classification", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   const s = await setup(t, data);
   const original = await s.readOrder(); ok(await s.mark(true));
   const marked = await s.readOrder();
@@ -190,7 +220,7 @@ test("wholesale creation uses server audit metadata and ordinary edits preserve 
 });
 
 test("all five retail sources create ordinary orders and ignore forged audit fields", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   const s = await setup(t, data);
   const fishIds = ["follower", "follower-stale", "legacy-equal", "legacy-different", "legacy-equal-new"];
   for (const [index, source] of ["平台下单", "闲鱼平台", "微拍堂平台", "私域线上", "线下"].entries()) {
@@ -206,7 +236,7 @@ test("all five retail sources create ordinary orders and ignore forged audit fie
 });
 
 test("invalid creation booleans roll back the complete order, inventory and audit transaction", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   const s = await setup(t, data); const before = await s.readPersistedState();
   for (const value of ["true", "false", 0, 1, null, {}, []]) {
     const result = await s.request("/api/orders/create", { token: s.tokens.editor, body: createInput({ isWholesaleOrder: value }) });
@@ -225,7 +255,7 @@ test("invalid creation booleans roll back the complete order, inventory and audi
 });
 
 test("wholesale source uses customer and shipping validation and edits synchronize classification atomically", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   const s = await setup(t, data); const before = await s.readPersistedState();
   for (const invalid of [{ customerId: "" }, { plannedShipDate: "" }, { paymentChannel: "douyin" }]) {
     const result = await s.request("/api/orders/create", { token: s.tokens.editor, body: createInput(invalid) });
@@ -277,7 +307,7 @@ test("wholesale source uses customer and shipping validation and edits synchroni
 });
 
 test("initial classification requires current create permission and site access, later changes still require update", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   const editor = data.state.personnel.find((person) => person.username === "pricing-editor");
   editor.permissions.orders = { create: true, update: false, delete: false };
   const s = await setup(t, data); const before = await s.readPersistedState();
@@ -305,7 +335,7 @@ test("initial classification requires current create permission and site access,
 });
 
 test("stale edit forms cannot overwrite a concurrent wholesale source change or an ABA tag change", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   const s = await setup(t, data);
   const created = await s.request("/api/orders/create", { token: s.tokens.editor,
     body: createInput({ source: "私域线上" }) }); ok(created);
@@ -346,7 +376,7 @@ test("stale edit forms cannot overwrite a concurrent wholesale source change or 
 });
 
 test("a pending inventory approval preserves a tag added after the request, and retired full-state writes remain blocked", async (t) => {
-  const data = fixture(); delete data.state.commissionLedgerV1;
+  const data = fixture();
   data.state.orders = data.state.orders.filter((order) => order.id !== "PRIVATE-JY-ORDER");
   const s = await setup(t, data);
   const before = await s.readPersistedState();

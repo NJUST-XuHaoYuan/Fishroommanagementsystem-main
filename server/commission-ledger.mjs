@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { hasShippingSettlement, shippingSettlementSummary, isShippingRefund, paymentShippingAmount } from "./shipping-settlement.mjs";
 import { normalizeExternalOrderNo, normalizeShippingFeeMode } from "./finance-utils.mjs";
 import { commissionOrderCreatedAtMs, isCommissionEligibleOrder, resolveNewCustomerOrderOwner, NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE } from "./new-customer-approval.mjs";
+import { isWholesaleOrder } from "./order-wholesale-tag.mjs";
 import { shipmentsHavePendingActualShippingFee } from "./shipment-rules.mjs";
 
 export const COMMISSION_POLICY_EFFECTIVE_DATE = NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE;
@@ -394,6 +395,10 @@ function desiredOrderTargets(state, order, platformRows, nowMs, diagnostics, rec
 function validLedger(value) {
   if (value == null) return false;
   if (value.version !== 1 || !value.targets || typeof value.targets !== "object" || Array.isArray(value.targets) || !Array.isArray(value.entries)) throw new Error("Commission ledger is invalid; manual audit is required");
+  if (Object.hasOwn(value, "wholesaleCarryovers") && (!value.wholesaleCarryovers || typeof value.wholesaleCarryovers !== "object" ||
+      Array.isArray(value.wholesaleCarryovers) || Object.values(value.wholesaleCarryovers).some(stamp => typeof stamp !== "string"))) {
+    throw new Error("Commission wholesale carryovers are invalid; manual audit is required");
+  }
   for (const record of [...Object.values(value.targets), ...value.entries]) {
     if (!record || !VECTOR.every((key) => Number.isSafeInteger(record[key]))) throw new Error("Commission ledger contains invalid amounts; manual audit is required");
   }
@@ -441,14 +446,31 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
   const platformByOrder = settlementGroups(state, platformSettlementRows, diagnostics);
   const targets = {};
   const orders = list(state.orders);
+  const wholesaleStamps = new Map();
   const idCounts = new Map();
   orders.forEach((order) => idCounts.set(text(order?.id), (idCounts.get(text(order?.id)) || 0) + 1));
   for (const order of orders) {
     if (!text(order?.id) || idCounts.get(text(order.id)) !== 1) { diagnose(diagnostics, order, "ORDER_ID_MISSING_OR_DUPLICATED"); continue; }
+    if (isWholesaleOrder(order)) {
+      // Skip every receipt, refund and approval, retaining existing allocation
+      // snapshots in case the classification was made in error.
+      wholesaleStamps.set(text(order.id), text(order.wholesaleOrderUpdatedAt));
+      continue;
+    }
     Object.assign(targets, desiredOrderTargets(state, order, platformByOrder.get(text(order.id)), nowMs, diagnostics, receiptSnapshots, refundSnapshots));
   }
+  // An absent map means this is the first reconciliation under the new policy.
+  // Freeze only previously posted targets for orders already wholesale. Keep an
+  // empty map once migrated so future wholesale tags use normal adjustments.
+  const wholesaleCarryovers = new Map();
+  for (const [key, target] of Object.entries(previous.targets)) {
+    const stamp = wholesaleStamps.get(target.orderId);
+    if (stamp === undefined || (previous.wholesaleCarryovers && previous.wholesaleCarryovers[target.orderId] !== stamp)) continue;
+    wholesaleCarryovers.set(target.orderId, stamp);
+    targets[key] = target;
+  }
   const entries = [...previous.entries];
-  let changed = !initialized;
+  let changed = !initialized || !previous.wholesaleCarryovers || Object.keys(previous.wholesaleCarryovers).length !== wholesaleCarryovers.size;
   for (const key of [...new Set([...Object.keys(previous.targets), ...Object.keys(targets)])].sort()) {
     const before = previous.targets[key];
     const after = targets[key];
@@ -468,7 +490,7 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
       (snapshot.reallocations || []).length !== (old.reallocations || []).length || (snapshot.reallocations || []).some((item, index) => item.sourceId !== old.reallocations[index].sourceId || item.parts.some((value, partIndex) => value !== old.reallocations[index].parts[partIndex]));
   })) changed = true;
   if (Object.keys(refundSnapshots).length !== Object.keys(previous.refundSnapshots || {}).length) changed = true;
-  const ledger = changed ? { version: 1, initializedAt: previous.initializedAt, targets, entries, receiptSnapshots, refundSnapshots } : previous;
+  const ledger = changed ? { version: 1, initializedAt: previous.initializedAt, targets, entries, receiptSnapshots, refundSnapshots, wholesaleCarryovers: Object.fromEntries(wholesaleCarryovers) } : previous;
   const totals = new Map();
   for (const entry of ledger.entries) {
     const total = totals.get(entry.orderId) || empty();
@@ -478,9 +500,26 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
   const acquisitionOrders = new Set(Object.values(targets).filter((target) => target.newCustomerCents !== 0).map((target) => target.orderId));
   const byOrder = new Map(orders.map((order) => {
     const total = totals.get(text(order.id)) || empty();
-    const eligible = isCommissionEligibleOrder(order, nowMs);
+    const wholesale = isWholesaleOrder(order);
+    const eligible = !wholesale && isCommissionEligibleOrder(order, nowMs);
     const hasNewCustomer = acquisitionOrders.has(text(order.id));
-    return [text(order.id), { commissionBase: money(total.baseCents), personalCommissionAmount: money(total.regularPersonalCents + total.newCustomerCents), teamCommissionAmount: money(total.teamPoolCents), newCustomerCommissionAmount: money(total.newCustomerCents), commissionAmount: money(total.regularPersonalCents + total.newCustomerCents), commissionPolicyLabel: !eligible ? "政策生效前或创建时间待核对，不计提" : hasNewCustomer ? "新客个人 5%（替代普通提成）" : "普通个人 0.2% + 团队公共池 0.3%", commissionEligible: eligible, commissionReviewRequired: diagnostics.some(item => item.orderId === text(order.id) && item.code === "PLATFORM_FREIGHT_REFUND_CLASSIFICATION_REQUIRED"), commissionReviewMessage: diagnostics.some(item => item.orderId === text(order.id) && item.code === "PLATFORM_FREIGHT_REFUND_CLASSIFICATION_REQUIRED") ? "平台汇总退款未区分货款与运费，新增退款暂不调整商品提成，请财务核对分类" : "" }];
+    const carriedForward = wholesaleCarryovers.has(text(order.id));
+    const reviewRequired = diagnostics.some(item => item.orderId === text(order.id) && item.code === "PLATFORM_FREIGHT_REFUND_CLASSIFICATION_REQUIRED");
+    return [text(order.id), {
+      commissionBase: money(total.baseCents),
+      personalCommissionAmount: money(total.regularPersonalCents + total.newCustomerCents),
+      teamCommissionAmount: money(total.teamPoolCents),
+      newCustomerCommissionAmount: money(total.newCustomerCents),
+      commissionAmount: money(total.regularPersonalCents + total.newCustomerCents),
+      commissionCarriedForward: carriedForward,
+      commissionPolicyLabel: carriedForward ? "批发订单不再计提，已入账的历史提成保留"
+        : wholesale ? "批发订单不计个人、新客或团队提成"
+        : !eligible ? "政策生效前或创建时间待核对，不计提"
+        : hasNewCustomer ? "新客个人 5%（替代普通提成）" : "普通个人 0.2% + 团队公共池 0.3%",
+      commissionEligible: eligible,
+      commissionReviewRequired: reviewRequired,
+      commissionReviewMessage: reviewRequired ? "平台汇总退款未区分货款与运费，新增退款暂不调整商品提成，请财务核对分类" : "",
+    }];
   }));
   return { ledger, changed, byOrder, diagnostics };
 }

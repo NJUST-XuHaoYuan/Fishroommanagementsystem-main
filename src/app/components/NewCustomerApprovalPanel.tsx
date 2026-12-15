@@ -38,6 +38,7 @@ export type NewCustomerApprovalUpdatedOrder = { id: string } & Record<string, un
 
 export type NewCustomerApprovalPanelProps = {
   orderId: string;
+  wholesale?: boolean;
   /** When set, detail is loaded through the station-notification endpoint. */
   notificationId?: string;
   /** Prevents a stale notification from opening a different approval request. */
@@ -111,6 +112,7 @@ export function NewCustomerApprovalPanel(props: NewCustomerApprovalPanelProps) {
 
 function NewCustomerApprovalPanelContent({
   orderId,
+  wholesale = false,
   notificationId,
   approvalRequestId,
   initialDetail = null,
@@ -352,11 +354,12 @@ function NewCustomerApprovalPanelContent({
   const statusCopy = approval ? STATUS_COPY[approval.status] : null;
   const StatusIcon = statusCopy?.icon;
   const checks = newCustomerChecks(detail);
+  const excluded = wholesale || detail?.isWholesaleOrder === true;
   const { identityKnown, miniProgramBound } = checks;
   const customerIdentityRestricted = detail?.canViewEvidence === false && Boolean(detail.currentOrder.customerId);
-  const showEligibility = approval?.status !== "approved" && detail?.canViewEvidence !== false;
-  const showRequestSection = !approval || approval.status === "rejected";
-  const requestAvailable = newCustomerRequestAvailable(detail);
+  const showEligibility = !excluded && approval?.status !== "approved" && detail?.canViewEvidence !== false;
+  const showRequestSection = !excluded && (!approval || approval.status === "rejected");
+  const requestAvailable = !excluded && newCustomerRequestAvailable(detail);
   const hasPriorOrder = showEligibility && checks.hasPriorOrder === true;
   const eligibilityBlock = hasPriorOrder ? "该客户是老客，已有更早的有效订单，本单不符合新客首单条件。"
     : !identityKnown ? "未关联有效客户档案。"
@@ -367,7 +370,7 @@ function NewCustomerApprovalPanelContent({
     : detail?.requestBlockedReason || (showEligibility && eligibilityBlock) || "当前账号或订单不符合申请条件。";
   const submittedEvidenceCount = normalizeNewCustomerEvidence(approval?.evidenceAttachments).length;
   const missingApprovalConditions = [eligibilityBlock, submittedEvidenceCount < 1 && "未上传添加微信证明"].filter(Boolean);
-  const approvalBlockedReason = hasPriorOrder ? eligibilityBlock : detail?.approvalBlockedReason || missingApprovalConditions.join(" ");
+  const approvalBlockedReason = excluded ? "批发订单不能批准新客申请。" : hasPriorOrder ? eligibilityBlock : detail?.approvalBlockedReason || missingApprovalConditions.join(" ");
   const requestReady = (evidenceCount: number) => newCustomerRequestActionReady({
     orderId,
     canRequest: requestAvailable,
@@ -397,14 +400,14 @@ function NewCustomerApprovalPanelContent({
 
   return (
     <div className={`space-y-4 ${className}`}>
-      <div className="border-b pb-3 text-sm leading-6 text-muted-foreground">
+      {excluded ? <p className="text-sm text-muted-foreground">批发订单不计新客、个人或团队提成。</p> : <div className="border-b pb-3 text-sm leading-6 text-muted-foreground">
         <p>
           普通订单按核销商品实收计：负责人个人 0.2%，另有 0.3% 进入公共团队池；新客首单获批后改按负责人个人 5% 计，不再计上述两项。运费、包装费不计入。
         </p>
         <p className="mt-1 text-xs">
           仅适用于中国时区 2026-10-01 00:00 起创建的订单；在商品实收核销月计入，退款在退款核销月扣回，不追溯旧单。资格以服务端核验为准。
         </p>
-      </div>
+      </div>}
 
       {loading && !detail && (
         <div aria-label="正在加载新客首单申请" className="space-y-3" aria-busy="true">
@@ -463,7 +466,7 @@ function NewCustomerApprovalPanelContent({
             </p>
           </div>
 
-          <div className="rounded-md border bg-muted/20 px-3 py-3">
+          {!excluded && <div className="rounded-md border bg-muted/20 px-3 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-medium">
                 <ShieldCheck className="size-4 text-sky-700" aria-hidden="true" />客户与首单核验
@@ -521,7 +524,7 @@ function NewCustomerApprovalPanelContent({
                 </ul>
               </details>
             )}
-          </div>
+          </div>}
 
           {showRequestSection && showEligibility && !identityKnown && !hasPriorOrder && <NewCustomerAssociation
             detail={detail}
@@ -571,7 +574,7 @@ function NewCustomerApprovalPanelContent({
                   <span className="text-muted-foreground">审批说明：</span>{approval.reviewNote}
                 </div>
               )}
-              {approval.status === "approved" && (
+              {!excluded && approval.status === "approved" && (
                 <p className="mt-2 text-xs leading-5 text-emerald-800">
                   未核销不计提；已有核销的，批准当月补计新客提成差额，往月不改写。退款仍在核销月份扣回。
                 </p>
@@ -593,7 +596,7 @@ function NewCustomerApprovalPanelContent({
                   value={reviewNote}
                   disabled={busyAction !== null}
                   onChange={(event) => setReviewNote(event.target.value)}
-                  placeholder="批准可填写核对依据；驳回请说明需补充或修正的内容"
+                  placeholder={excluded ? "请填写驳回原因" : "批准可填写核对依据；驳回请说明需补充或修正的内容"}
                 />
               </div>
               {approvalBlockedReason && (
@@ -621,7 +624,7 @@ function NewCustomerApprovalPanelContent({
                   {busyAction === "reject" ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <XCircle className="size-4" />}
                   {busyAction === "reject" ? "驳回中" : "驳回申请"}
                 </Button>
-                <Button
+                {!excluded && <Button
                   type="button"
                   className="min-h-11"
                   disabled={!canApprove}
@@ -630,7 +633,7 @@ function NewCustomerApprovalPanelContent({
                 >
                   {busyAction === "approve" ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <CheckCircle2 className="size-4" />}
                   {busyAction === "approve" ? "批准中" : "批准并采用 5%"}
-                </Button>
+                </Button>}
               </div>
             </div>
           )}

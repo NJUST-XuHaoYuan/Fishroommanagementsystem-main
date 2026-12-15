@@ -181,7 +181,7 @@ const NEW_ORDER_SOURCE_CHOICES = [
   {
     value: "批发",
     label: "批发",
-    description: "选择已绑定小程序的客户，按批发订单登记商品",
+    description: "B 端客户免绑小程序，批发单不计提成",
     icon: PackageCheck,
   },
 ] as const;
@@ -1449,7 +1449,7 @@ function CustomerCombobox({
                 <div>
                   <div className="text-sm font-medium">{c.name}</div>
                   <div className="text-xs text-muted-foreground">
-                    {[c.phone, c.wechat && `微信: ${c.wechat}`, c.source].filter(Boolean).join(" · ")}
+                    {[c.customerType === "B" && "B端（批发）", c.phone, c.wechat && `微信: ${c.wechat}`, c.source].filter(Boolean).join(" · ")}
                   </div>
                 </div>
               </button>
@@ -1571,11 +1571,13 @@ function CreateCustomerDialog({
   open,
   onOpenChange,
   sources,
+  wholesaleSource,
   onCreate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sources: string[];
+  wholesaleSource: boolean;
   onCreate: (customer: Customer) => boolean | Promise<boolean>;
 }) {
   const today = todayDateString();
@@ -1593,6 +1595,9 @@ function CreateCustomerDialog({
   });
   const [form, setForm] = useState<Customer>(emptyCustomer);
   const [saving, setSaving] = useState(false);
+  const membershipHint = wholesaleSource && form.customerType === "B"
+    ? "B 端客户下批发单无需绑定小程序。"
+    : "请先关联小程序会员，再继续建单。";
 
   useEffect(() => {
     if (open) setForm(emptyCustomer());
@@ -1615,7 +1620,7 @@ function CreateCustomerDialog({
       address: form.address.trim(),
       notes: form.notes.trim(),
     };
-    if (!confirmWrite("新增", `将新增客户「${customer.name}」并选入当前订单。绑定小程序后才能继续建单。`)) return;
+    if (!confirmWrite("新增", `将新增客户「${customer.name}」并选入当前订单。${membershipHint}`)) return;
     setSaving(true);
     try {
       if (await onCreate(customer)) onOpenChange(false);
@@ -1629,7 +1634,7 @@ function CreateCustomerDialog({
       <DialogContent aria-describedby={undefined} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>新增客户</DialogTitle>
-          <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。即使未完成建单，归属也会保留。请让客户在小程序提交会员申请，保存档案后完成绑定才能继续建单。</p>
+          <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。即使未完成建单，归属也会保留。{membershipHint}</p>
         </DialogHeader>
 
         <div className="grid gap-4 py-2">
@@ -4482,8 +4487,12 @@ function OrderDetailDialog({
   const changingCustomer = Boolean(editMode && editingCustomerId && editingCustomerId !== order?.customerId);
   const originalOwner = resolveOrderContactPersonnel(personnel, order || {});
   const originalOwnerId = order?.contactPersonnelId || originalOwner?.id;
-  const editService = useOrderCustomerService(!isMobile && open && changingCustomer ? editingCustomerId : "", businessContextKey);
-  const editOwnerBlock = customerServiceBlock(editService, "link", originalOwnerId);
+  const checkEditMembership = Boolean(editMode && editingCustomerId && editForm && (
+    (order?.source === "批发") !== (editForm.source === "批发") || (changingCustomer && editForm.source === "批发")
+  ));
+  const editService = useOrderCustomerService(!isMobile && open && (changingCustomer || checkEditMembership) ? editingCustomerId : "", businessContextKey);
+  const editOwnerBlock = changingCustomer ? customerServiceBlock(editService, "link", originalOwnerId) : "";
+  const editBlock = editOwnerBlock || (checkEditMembership ? orderMembershipBlock(editService, editForm?.source === "批发") : "");
   const ownerCandidates = useOrderOwnerCandidates(order?.siteId, state.user, !isMobile && open && editMode && !ownerLocked, personnel, originalOwnerId);
   const editContactOptions = ownerCandidates.options;
   const availablePaymentMethods = configuredPaymentMethods(state.systemSettings);
@@ -4597,7 +4606,7 @@ function OrderDetailDialog({
     }
     if (order.orderFormSchemaVersion !== 4 && (!editForm.paymentMethodId || !editPaymentMethod)) return toast.error("请选择付款方式");
     if (order.orderFormSchemaVersion !== 4 && !editPaymentAccount) return toast.error("该付款方式未配置收款账户，请联系管理员处理");
-    if (editOwnerBlock) return toast.error(editOwnerBlock);
+    if (editBlock) return toast.error(editBlock);
     const selectedContactPersonnel = ownerLocked ? undefined : editContactOptions.find((person) => person.id === editForm.contactPersonnelId);
     if (!ownerLocked && editForm.ownerSelectionChanged && !selectedContactPersonnel) return toast.error("请选择订单负责人");
     if (displayAmountDue < 0) return toast.error("折扣过大，订单应收不能为负数");
@@ -4655,7 +4664,7 @@ function OrderDetailDialog({
       applyOrderApiResult(setState, result, { session: session!, shouldApply: () => businessContextRef.current === requestContext });
       pendingOwner = !ownerLocked && result.order?.ownerAssignment?.status === "pending" ? result.order.ownerAssignment.toName : "";
     } catch (error) {
-      if (changingCustomer && error instanceof OrderApiError && [403, 409].includes(error.status)) editService.retry();
+      if ((changingCustomer || checkEditMembership) && error instanceof OrderApiError && [403, 409].includes(error.status)) editService.retry();
       if (isNewCustomerSessionCurrent(session)) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
       return;
     } finally {
@@ -5330,6 +5339,7 @@ function OrderDetailDialog({
                     <CustomerCombobox value={editForm.customerId}
                       onChange={(id) => setEditForm((f) => f ? { ...f, customerId: id } : f)}
                       customers={state.customers ?? []} />
+                    {checkEditMembership && <OrderCustomerMembership service={editService} wholesaleSource={editForm.source === "批发"} />}
                   </div>
                 )}
                 {isPlatformOrderSource(editForm.source) && (
@@ -5650,7 +5660,7 @@ function OrderDetailDialog({
             />
 
             <OrderAcquisitionTag
-              key={`acquisition:${businessContextKey}`}
+              key={`acquisition:${businessContextKey}:${order.source}:${order.isWholesaleOrder}`}
               order={order}
               onCustomerLinked={(change, session) => setState(current => mergeNewCustomerLink(current, change, session))}
               onOrderUpdated={(updatedOrder, session) => setState((current) => !isNewCustomerSessionCurrent(session, current.user) ? current : ({
@@ -5808,7 +5818,7 @@ function OrderDetailDialog({
               <>
                 <Button variant="ghost" onClick={cancelEdit} disabled={editSaving}>取消编辑</Button>
                 <div className="flex-1" />
-                <Button onClick={saveEdit} disabled={editSaving || Boolean(editOwnerBlock)}>{editSaving ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4 mr-1" />}{editSaving ? "正在保存…" : "保存修改"}</Button>
+                <Button onClick={saveEdit} disabled={editSaving || Boolean(editBlock)}>{editSaving ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <Check className="size-4 mr-1" />}{editSaving ? "正在保存…" : "保存修改"}</Button>
               </>
             ) : (
 	              <>
@@ -6714,7 +6724,7 @@ function NewOrderDialog({
     ? { ...service, loading: ownerCandidates.loading, error: ownerCandidates.loading ? "" : ownerCandidates.error || "无法核对登记人，请确认当前账号已关联员工。", retry: ownerCandidates.retry }
     : service;
   const ownerBlock = customerServiceBlock(ownerLookup, "create", actorId);
-  const customerBlock = customerId ? ownerBlock || orderMembershipBlock(service) : "";
+  const customerBlock = customerId ? ownerBlock || orderMembershipBlock(service, isWholesaleOrder) : "";
   const selectedContactPersonnel = platformOrder ? contactOptions.find(person => person.id === contactPersonnelId)
     : !customerId || ownerBlock || !actorId ? undefined : {
       id: actorId, name: service.owner?.ownerName || actorName, username: currentUsername,
@@ -6968,7 +6978,7 @@ function NewOrderDialog({
                     if (id === customerId) service.retry();
                     else setCustomerId(id);
                   }} customers={state.customers ?? []} />
-                  {customerId && <OrderCustomerMembership service={service}
+                  {customerId && <OrderCustomerMembership service={service} wholesaleSource={isWholesaleOrder}
                     review={!ownerBlock && canManageMiniMemberships(state.user?.role, permission.canCreate)
                       ? <MiniMembershipReview key={customerId} customers={state.customers ?? []} /> : null} />}
                 </div>
@@ -7243,7 +7253,7 @@ function NewOrderDialog({
         </DialogContent>
       </Dialog>
       <StockPickerDialog open={pickerOpen} onOpenChange={setPickerOpen} excludeIds={excludeIds} onAdd={addFromPicker} />
-      <CreateCustomerDialog open={customerDialogOpen} onOpenChange={setCustomerDialogOpen} sources={state.customerSources ?? []} onCreate={createCustomer} />
+      <CreateCustomerDialog wholesaleSource={isWholesaleOrder} open={customerDialogOpen} onOpenChange={setCustomerDialogOpen} sources={state.customerSources ?? []} onCreate={createCustomer} />
     </>
   );
 }

@@ -5,7 +5,7 @@ import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils
 import { Button } from "./ui/button";
 
 type ServiceOwner = { ownerId: string; ownerName: string; isMine: boolean };
-type CustomerService = { owner: ServiceOwner | null; miniProgramBound?: boolean };
+type CustomerService = { owner: ServiceOwner | null; miniProgramBound?: boolean; isWholesaleCustomer?: boolean };
 type Snapshot = CustomerService & { key: string; error: string };
 type Lookup = CustomerService & { loading: boolean; error: string; retry: () => void };
 
@@ -24,8 +24,9 @@ export function readCustomerService(result: unknown, customerId: string): Servic
 // The membership belongs to the customer, including legacy customers without an owner.
 export function readOrderCustomerLookup(result: unknown, customerId: string): CustomerService {
   const owner = readCustomerService(result, customerId);
-  const { miniProgramBound } = result as { miniProgramBound?: unknown };
-  return { owner, miniProgramBound: typeof miniProgramBound === "boolean" ? miniProgramBound : undefined };
+  const { miniProgramBound, isWholesaleCustomer } = result as { miniProgramBound?: unknown; isWholesaleCustomer?: unknown };
+  return { owner, miniProgramBound: typeof miniProgramBound === "boolean" ? miniProgramBound : undefined,
+    isWholesaleCustomer: isWholesaleCustomer === true };
 }
 
 /** Only fetch when selecting a customer. Unchanged historical links keep the order's original owner. */
@@ -67,19 +68,24 @@ export function useOrderCustomerService(customerId: string, scope: string): Look
     error: customerId && !sessionKey ? "登录已过期，请重新登录。" : matching?.error || "",
     owner: matching?.owner ?? null,
     miniProgramBound: matching?.miniProgramBound,
+    isWholesaleCustomer: matching?.isWholesaleCustomer,
     retry: () => setRevision(value => value + 1),
   };
 }
 
-/** Called only for a selected customer on a new order. Existing order links use the owner check alone. */
-export function orderMembershipBlock(service: Lookup) {
+/** Check creation and changes to the wholesale exemption without blocking unrelated edits. */
+export function orderMembershipBlock(service: Lookup, wholesaleSource = false) {
   if (service.loading) return "正在核对小程序绑定…";
+  if (!service.error && wholesaleSource && service.isWholesaleCustomer === true) return "";
   if (service.error || typeof service.miniProgramBound !== "boolean") return "未能核实小程序绑定，暂不能建单。";
   return service.miniProgramBound ? "" : "该客户尚未绑定小程序，暂不能建单。";
 }
 
-export function OrderCustomerMembership({ service, review }: { service: Lookup; review?: ReactNode }) {
-  const block = orderMembershipBlock(service);
+export function OrderCustomerMembership({ service, wholesaleSource = false, review }: { service: Lookup; wholesaleSource?: boolean; review?: ReactNode }) {
+  const block = orderMembershipBlock(service, wholesaleSource);
+  if (!block && service.isWholesaleCustomer && !service.miniProgramBound) {
+    return <p role="status" className="text-xs leading-5 text-muted-foreground">B 端客户下批发单无需绑定小程序。</p>;
+  }
   if (!block) return <p role="status" className="flex items-center gap-1.5 text-xs text-emerald-700">
     <CheckCircle aria-hidden="true" className="size-3.5" />已绑定小程序
   </p>;

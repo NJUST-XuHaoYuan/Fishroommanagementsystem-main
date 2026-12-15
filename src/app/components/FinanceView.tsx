@@ -152,6 +152,7 @@ type FinanceOrderRow = {
   newCustomerCommissionAmount: number;
   commissionPolicyLabel: string;
   commissionEligible: boolean;
+  commissionCarriedForward?: boolean;
   commissionReviewRequired?: boolean;
   commissionReviewMessage?: string;
   items: FinanceOrderItem[];
@@ -1880,7 +1881,7 @@ function EmptyState({ children }: { children: string }) {
 }
 
 export function OrderCommissionDetails({ order }: {
-  order: Pick<FinanceOrderRow, "commissionEligible" | "commissionPolicyLabel" | "commissionBase" | "personalCommissionAmount" | "newCustomerCommissionAmount" | "commissionReviewRequired" | "commissionReviewMessage">;
+  order: Pick<FinanceOrderRow, "commissionEligible" | "commissionCarriedForward" | "commissionPolicyLabel" | "commissionBase" | "personalCommissionAmount" | "newCustomerCommissionAmount" | "commissionReviewRequired" | "commissionReviewMessage">;
 }) {
   return (
     <section className="border-b px-4 py-4 sm:px-5">
@@ -1896,6 +1897,8 @@ export function OrderCommissionDetails({ order }: {
           </dl>
           <p className="mt-3 text-xs leading-5 text-muted-foreground">这是该订单全周期累计值，不是当月提成。按核销月份计入实收或扣回退款，月度金额请查看提成汇总。</p>
         </>
+      ) : order.commissionCarriedForward ? (
+        <p className="mt-3 text-sm">历史个人提成 <span className="font-semibold tabular-nums">{money(order.personalCommissionAmount)}</span></p>
       ) : <p className="mt-3 text-sm text-muted-foreground">此订单不参与新提成制度，不按旧算法计算提成。</p>}
     </section>
   );
@@ -2020,7 +2023,7 @@ function CommissionSummarySection({ refreshKey }: { refreshKey: unknown }) {
       ) : error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-5 sm:px-5" role="alert"><p className="text-sm text-destructive">{error}</p><Button variant="outline" className="min-h-10" onClick={() => setRefreshVersion((value) => value + 1)}>重试</Button></div>
       ) : data ? <CommissionSummaryContent data={data} /> : null}
-      <p className="border-t px-4 py-3 text-xs leading-5 text-muted-foreground sm:px-5">仅 2026 年 10 月 1 日起新建的订单参与。普通订单计个人 0.2%、公共团队池 0.3%。经批准的新客首单仅计个人 5%。</p>
+      <p className="border-t px-4 py-3 text-xs leading-5 text-muted-foreground sm:px-5">仅 2026 年 10 月 1 日起新建的零售订单参与。普通订单计个人 0.2%、公共团队池 0.3%。经批准的新客首单仅计个人 5%。批发订单不计个人、新客或团队提成。</p>
     </section>
   );
 }
@@ -2488,7 +2491,7 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
                             {money(order.balance)}
                           </td>
                           {permission.isAdmin && <td className="px-3 py-2.5 text-right">
-                            <div className="whitespace-nowrap font-medium tabular-nums">{order.commissionEligible ? money(order.personalCommissionAmount) : "不参与"}</div>
+                            <div className="whitespace-nowrap font-medium tabular-nums">{order.commissionEligible || order.commissionCarriedForward ? money(order.personalCommissionAmount) : "不参与"}</div>
                             <div className="text-xs text-muted-foreground">{order.commissionPolicyLabel || "提成口径暂不可用"}</div>
                             {order.commissionReviewRequired && <div className="mt-1 text-xs text-amber-700" title={order.commissionReviewMessage}>平台退款归属待核对</div>}
                           </td>}
@@ -2540,7 +2543,7 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
                         <div><div className="text-muted-foreground">订单应收</div><div className="mt-0.5 font-medium">{money(order.receivable)}</div></div>
                         <div><div className="text-muted-foreground">已收</div><div className="mt-0.5 font-medium text-emerald-700">{money(order.received)}</div></div>
                         <div><div className="text-muted-foreground">余额</div><div className="mt-0.5 font-medium">{money(order.balance)}</div></div>
-                        {permission.isAdmin && <div><div className="text-muted-foreground">累计个人提成</div><div className="mt-0.5 font-medium">{order.commissionEligible ? money(order.personalCommissionAmount) : "不参与"}</div>{order.commissionReviewRequired && <div className="mt-1 text-xs text-amber-700">平台退款归属待核对</div>}</div>}
+                        {permission.isAdmin && <div><div className="text-muted-foreground">累计个人提成</div><div className="mt-0.5 font-medium">{order.commissionEligible || order.commissionCarriedForward ? money(order.personalCommissionAmount) : "不参与"}</div>{order.commissionReviewRequired && <div className="mt-1 text-xs text-amber-700">平台退款归属待核对</div>}</div>}
                       </div>
                       {permission.isAdmin && <p className="mt-2 text-xs text-muted-foreground">{order.commissionPolicyLabel || "提成口径暂不可用"}</p>}
                     </button>

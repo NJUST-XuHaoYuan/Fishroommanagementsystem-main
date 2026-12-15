@@ -29,7 +29,30 @@ test("a successful empty lookup is the only way to establish that no customer ow
   }
 });
 
-test("new orders need an explicit top-level mini-program binding even for customers without an owner", () => {
+test("only a wholesale profile with a wholesale order may proceed without membership, without implying a link or bypassing the service owner", () => {
+  const read = fields => lookup(service.readOrderCustomerLookup({
+    ok: true, bindings: [binding], miniProgramBound: false, isWholesaleCustomer: true, ...fields,
+  }, "customer"));
+  const customer = read({});
+  assert.equal(customer.miniProgramBound, false);
+  assert.equal(service.orderMembershipBlock(customer, true), "");
+  assert.match(service.orderMembershipBlock(customer, false), /尚未绑定小程序/);
+  assert.match(service.orderMembershipBlock({ ...customer, error: "网络错误" }, true), /未能核实/);
+  assert.match(service.orderMembershipBlock({ ...customer, loading: true }, true), /正在核对/);
+  const render = (data, wholesaleSource = true) => renderToStaticMarkup(createElement(service.OrderCustomerMembership, {
+    service: data, wholesaleSource, review: createElement("button", {}, "会员关联"),
+  }));
+  assert.match(render(customer), /B 端客户下批发单无需绑定小程序/);
+  assert.match(render(customer, false), /暂不能建单/);
+  assert.doesNotMatch(render(customer), /已绑定小程序|暂不能建单|会员关联|重新核对/);
+  assert.match(render(read({ miniProgramBound: true })), /已绑定小程序/);
+  assert.match(service.customerServiceBlock(customer, "create", "other"), /本人建单/);
+  for (const isWholesaleCustomer of [false, "true", 1, undefined]) {
+    assert.match(service.orderMembershipBlock(read({ isWholesaleCustomer }), true), /尚未绑定小程序/);
+  }
+});
+
+test("non-wholesale profiles need an explicit mini-program binding even without an owner", () => {
   for (const bindings of [[], [{ ...binding, miniProgramBound: true }]]) {
     const read = fields => lookup(service.readOrderCustomerLookup({ ok: true, bindings, ...fields }, "customer"));
     assert.equal(service.orderMembershipBlock(read({ miniProgramBound: true })), "");
@@ -74,7 +97,7 @@ test("desktop and mobile use the same guarded order form, with platform-only ord
   const form = source.slice(source.indexOf("function NewOrderDialog("), source.indexOf("// ─── Main View"));
   assert.equal(source.match(/<NewOrderDialog /g)?.length, 2);
   assert.match(form, /const customerId = platformOrder \? "" : selectedCustomerId/);
-  assert.match(form, /customerId \? ownerBlock \|\| orderMembershipBlock\(service\) : ""/);
+  assert.match(form, /customerId \? ownerBlock \|\| orderMembershipBlock\(service, isWholesaleOrder\) : ""/);
   assert.match(form, /if \(customerBlock\) return customerBlock/);
   assert.equal(form.match(/const error = basicError\(\)/g)?.length, 2);
   assert.match(form, /Boolean\(customerBlock\)\} onClick=\{continueToShipping\}/);

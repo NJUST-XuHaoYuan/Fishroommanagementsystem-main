@@ -887,7 +887,7 @@ export type Order = {
   acquisitionOrderUpdatedAt?: string;
   acquisitionOrderUpdatedBy?: string;
   acquisitionOrderUpdatedByName?: string;
-  /** 独立的订单批发分类，仅专用接口写入，不改变客户类型、金额、提成或履约流程。 */
+  /** 批发订单不计提成，不改变客户类型、金额或履约流程。 */
   isWholesaleOrder?: boolean;
   wholesaleOrderUpdatedAt?: string;
   wholesaleOrderUpdatedBy?: string;

@@ -129,6 +129,31 @@ test("unknown customer and missing proof block approval without hiding reasoned 
   assert.ok(disabledButtons.length >= 2);
 });
 
+test("wholesale orders omit new applications and allow rejection only for existing cases in both views", () => {
+  for (const fields of [{ source: "批发" }, { isWholesaleOrder: true }]) {
+    assert.equal(renderToStaticMarkup(createElement(OrderAcquisitionTag, {
+      order: { id: "order-1", ...fields }, initialDetail: detail(),
+    })), "");
+  }
+  const pending = { status: "pending", requestId: "r1", reason: "申请已提交", version: 1 };
+  for (const markup of [
+    renderToStaticMarkup(createElement(OrderAcquisitionTag, {
+      order: { id: "order-1", source: "批发", newCustomerApproval: pending },
+      initialDetail: detail({ approval: pending, canApprove: true }),
+    })),
+    renderPanel(detail({ approval: pending, canApprove: true, isWholesaleOrder: true })),
+  ]) {
+    assert.match(markup, /批发订单不计新客、个人或团队提成/);
+    assert.match(markup, /驳回申请/);
+    assert.doesNotMatch(markup, /批准并采用|申请新客首单审批|重新核对|进入公共团队池/);
+  }
+  const approved = renderPanel(detail({ isWholesaleOrder: true, approval: { ...pending, status: "approved" } }));
+  assert.match(approved, /已批准为新客首单/);
+  assert.doesNotMatch(approved, /补计新客提成差额/);
+  const retry = renderPanel(detail({ isWholesaleOrder: true, approval: { ...pending, status: "rejected" } }));
+  assert.doesNotMatch(retry, /重新提交申请|申请理由至少/);
+});
+
 test("approved state explains current-month true-up without rewriting prior months", () => {
   const markup = renderPanel(detail({
     canRequest: false,

@@ -80,8 +80,8 @@ export function PersonalCommissionContent({
           </div>
         ) : null}
         <div className="border-t pt-4 text-sm leading-6 text-muted-foreground">
-          <p>普通订单按商品实收的 0.2% 计个人提成；新客首单经管理员批准后按 5%，两者不叠加。</p>
-          <p className="mt-2">仅计入 2026 年 10 月 1 日起新建的订单，旧订单不参与；按收退款的核销月份计入或扣回。</p>
+          <p>普通零售订单按商品实收的 0.2% 计个人提成。新客首单经管理员批准后按 5% 计提，两者不叠加。批发订单不计提成。</p>
+          <p className="mt-2">仅计入 2026 年 10 月 1 日起新建的订单，旧订单不参与。按收退款的核销月份计入或扣回。</p>
         </div>
       </section>
     </div>

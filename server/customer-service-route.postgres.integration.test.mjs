@@ -488,7 +488,72 @@ test("new customer archives bind their creator before the first order, authentic
   });
 });
 
-test("new orders require a current Mini Program binding only when a customer is supplied, isolated PostgreSQL", {
+test("only a wholesale source and wholesale profile together exempt a linked order from membership, isolated PostgreSQL", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const state = fixtureState();
+  state.personnel.find(row => row.id === "alice").permissions.customers = { create: true };
+  state.personnel.find(row => row.id === "alice").permissions.orders.update = true;
+  state.customers.find(row => row.id === "majority").customerType = "B";
+  state.customers.find(row => row.id === "cancel-only").customerType = "C";
+  const s = await startFixture(t, state, []);
+  const customer = { id: "new-wholesale", name: "同名客户", customerType: "B" };
+  ok(await s.request("/api/customers/create", "alice", { customer }));
+
+  for (const id of ["majority", customer.id]) {
+    const lookup = ok(await s.lookup(id));
+    assert.equal(lookup.isWholesaleCustomer, true);
+    assert.equal(lookup.miniProgramBound, false);
+    assert.equal(lookup.bindings[0].isMine, true);
+    for (const actor of ["bob", "admin"]) {
+      const denied = await s.create(actor, id, "follower", "2026-11-12", { source: "批发" });
+      status(denied, 403);
+      assert.equal(denied.body.code, "CUSTOMER_SERVICE_CREATOR_REQUIRED");
+    }
+  }
+  for (const source of ["私域线上", "线下", "平台下单"]) {
+    await expectMembershipRequired(s, "alice", customer.id, "follower", {
+      source, platformOrderNo: "QA-WITH-CUSTOMER", isWholesaleOrder: true, miniProgramBound: true,
+    });
+  }
+  const wholesale = ok(await s.create("alice", customer.id, "follower", "2026-11-12",
+    { source: "批发", isWholesaleOrder: true, expectedServiceOwnerId: "alice" })).order;
+  assert.equal(wholesale.isWholesaleOrder, true);
+  assert.equal(wholesale.contactPersonnelId, "alice");
+  const eligibility = await s.detail(wholesale.id);
+  assert.equal(eligibility.miniProgramBound, false);
+  assert.equal(eligibility.canRequest, false);
+  assert.match(eligibility.requestBlockedReason, /批发/);
+  const existing = ok(await s.create("alice", "majority", "manual-equal", "2026-11-12", { source: "批发" })).order;
+  assert.equal(existing.isWholesaleOrder, true);
+  const toRetail = () => s.request("/api/orders/update", "alice", {
+    orderId: wholesale.id, customerId: customer.id, source: "私域线上", items: wholesale.items,
+    expectedSource: "批发", expectedIsWholesaleOrder: true, expectedWholesaleOrderUpdatedAt: wholesale.wholesaleOrderUpdatedAt,
+  });
+  const before = await s.appState();
+  const bypass = await s.request("/api/orders/new-customer/customer", "alice", {
+    orderId: wholesale.id, customerId: "cancel-only", expectedCustomerId: customer.id, expectedApprovalVersion: 0,
+  });
+  status(bypass, 403);
+  assert.equal(bypass.body.code, "NEW_CUSTOMER_CUSTOMER_BLOCKED");
+  const refused = await toRetail();
+  status(refused, 409);
+  assert.equal(refused.body.code, "ORDER_MINI_MEMBERSHIP_REQUIRED");
+  assert.deepEqual(await s.appState(), before);
+  await expectMembershipRequired(s, "alice", "cancel-only", "manual-different", {
+    source: "批发", isWholesaleOrder: true, customerType: "B", isWholesaleCustomer: true, miniProgramBound: true,
+  });
+  await s.addMembership(customer.id);
+  assert.equal(ok(await s.lookup(customer.id)).miniProgramBound, true);
+  const boundWholesale = await s.detail(wholesale.id);
+  assert.equal(boundWholesale.canRequest, false);
+  assert.match(boundWholesale.requestBlockedReason, /批发/);
+  const retail = ok(await toRetail()).order;
+  assert.equal(retail.isWholesaleOrder, false);
+  assert.equal((await s.detail(retail.id)).canRequest, true);
+});
+
+test("non-wholesale profiles require a current Mini Program binding when supplied, isolated PostgreSQL", {
   skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
 }, async t => {
   const state = fixtureState();

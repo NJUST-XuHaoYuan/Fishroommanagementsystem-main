@@ -9,8 +9,12 @@ function fail(statusCode, code, message) {
   throw Object.assign(new Error(message), { statusCode, code });
 }
 
-// Wholesale is an explicit order classification, independent from customer B
-// type, new-customer approval and commission. Absent/false means unmarked only.
+// Legacy orders may have a wholesale tag on a retail source. Both forms are
+// excluded from commissions, independently of the customer profile.
+export function isWholesaleOrder(order) {
+  return order?.source === "批发" || order?.isWholesaleOrder === true;
+}
+
 export function assertOrderWholesaleTagUnchanged(current = {}, next = {}) {
   const snapshot = (order) => JSON.stringify(Object.fromEntries(ORDER_WHOLESALE_TAG_FIELDS
     .filter((key) => Object.prototype.hasOwnProperty.call(order, key))

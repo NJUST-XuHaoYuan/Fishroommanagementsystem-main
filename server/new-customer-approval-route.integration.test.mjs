@@ -55,6 +55,29 @@ test("owner request fans out notifications, administrator approval closes all co
   assert.deepEqual(after.orders[0].payments, before.orders[0].payments); assert.equal(after.operationLogs.length - before.operationLogs.length, 2);
 });
 
+test("a wholesale tag applied after submission blocks stale approvals in the inbox and API but still permits rejection", async (t) => {
+  const s = await setup(t);
+  ok(await s.submit());
+  const incoming = await s.request("/api/notifications", { token: s.admin }); ok(incoming);
+  const notice = incoming.body.notifications.find((item) => item.type === "new_customer_approval");
+  ok(await s.request("/api/orders/wholesale-tag", { token: s.owner, body: {
+    orderId: "ORDER-PENDING", isWholesaleOrder: true, expectedIsWholesaleOrder: false, expectedWholesaleOrderUpdatedAt: "",
+  } }));
+  const detail = await s.request(`/api/notifications/detail?id=${notice.id}`, { token: s.admin }); ok(detail);
+  const review = detail.body.notification.newCustomerReview;
+  assert.equal(review.isWholesaleOrder, true);
+  assert.match(review.approvalBlockedReason, /批发订单/);
+  const rejectedApproval = await s.review({ isWholesaleOrder: false, source: "线下" });
+  assert.equal(rejectedApproval.response.status, 409);
+  assert.equal(rejectedApproval.body.code, "NEW_CUSTOMER_ORDER_INELIGIBLE");
+  assert.equal((await s.read()).newCustomerApproval.status, "pending");
+  ok(await s.review({ decision: "reject", note: "已调整为批发订单" }));
+  const after = await s.request("/api/orders/new-customer/detail?orderId=ORDER-PENDING", { token: s.owner }); ok(after);
+  assert.equal(after.body.approval.status, "rejected");
+  assert.equal(after.body.canRequest, false);
+  assert.match(after.body.requestBlockedReason, /批发订单/);
+});
+
 test("only the exact owner can request and only enabled admins can review; admin-owner still submits pending", async (t) => {
   const s = await setup(t); const before = await s.readPersistedState();
   for (const token of [s.other, s.admin, ""]) {
