@@ -134,6 +134,16 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     return () => { clearTimeout(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", onVisible); };
   }, []);
   const dailyViewRef = useRef<HTMLDivElement>(null);
+  const tankPanelRef = useRef<HTMLDivElement>(null);
+  // A new search from deep in the list should show the first match just below the toolbar.
+  useEffect(() => {
+    const panel = tankPanelRef.current;
+    const viewport = panel?.closest(".fishroom-content");
+    if (!panel || !viewport) return;
+    const offset = panel.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    if (offset < 0) viewport.scrollTop += offset;
+  }, [q, filterStatuses, filterSoldOnly, filterPriceMode]);
+
   const recordScrollSnapshotRef = useRef<{ element: HTMLElement; top: number } | null>(null);
   const recordTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -1252,20 +1262,27 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   return (
     <div ref={dailyViewRef} className="flex flex-col gap-3">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <h2>日常管理</h2>
-            <TabsList>
-              <TabsTrigger value="visual">缸位视图</TabsTrigger>
-              <TabsTrigger value="records">养护与水质</TabsTrigger>
-            </TabsList>
-          </div>
-          {activeTab === "visual" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <StockTransferPoolButton />
-              {canBatchSelect && (
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h2>日常管理</h2>
+          <TabsList>
+            <TabsTrigger value="visual">缸位视图</TabsTrigger>
+            <TabsTrigger value="records">养护与水质</TabsTrigger>
+          </TabsList>
+        </div>
+
+        <TabsContent ref={tankPanelRef} value="visual" className="flex flex-col gap-3">
+          {/* Offset the scroll region's padding in Layout. Leave room for tanks with the keyboard open. */}
+          <div
+            role="region"
+            aria-label="缸位操作与筛选"
+            className="sticky -top-3 z-[25] flex max-h-[calc(var(--fishroom-viewport-height,100dvh)*0.55)] shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto rounded-xl border bg-card p-2 shadow-sm sm:-top-4 sm:gap-2 sm:p-3 lg:-top-5"
+          >
+            {canBatchSelect && (
+              <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:gap-2">
+                <StockTransferPoolButton className="max-sm:flex-1 max-sm:gap-1 max-sm:has-[>svg]:px-1.5" />
                 <Button
                   type="button"
+                  className="max-sm:flex-1 max-sm:gap-1 max-sm:has-[>svg]:px-1.5"
                   aria-pressed={selectMode}
                   variant={selectMode ? "default" : "outline"}
                   onClick={enterSelectMode}
@@ -1273,15 +1290,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                   <ListChecks aria-hidden="true" />
                   {selectMode ? "退出批量操作" : "批量操作"}
                 </Button>
-              )}
-            </div>
-          )}
-        </div>
-
-        <TabsContent value="visual" className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 sm:sticky sm:top-0 sm:z-20">
-            <div className="grid w-full min-w-0 grid-cols-[repeat(2,minmax(0,1fr))] items-center gap-2 sm:flex sm:w-auto sm:flex-1 sm:flex-wrap">
-              <div className="relative col-span-2 min-w-0 sm:min-w-64 sm:flex-1">
+              </div>
+            )}
+            <div className="grid w-full min-w-0 grid-cols-[repeat(2,minmax(0,1fr))] items-center gap-1.5 sm:flex sm:flex-[1_1_34rem] sm:flex-wrap sm:gap-2 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-1.5">
+              <div className="relative col-span-2 min-w-0 sm:min-w-52 sm:flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
                 <Input
                   value={q}
@@ -1301,7 +1313,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                 </SelectContent>
               </Select>
             </div>
-            <div role="group" aria-label="按鱼只状态筛选" className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <div role="group" aria-label="按鱼只状态筛选" className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:w-full max-sm:[&>button[aria-pressed]]:flex-1 max-sm:[&>button[aria-pressed]]:gap-1 max-sm:[&>button[aria-pressed]]:px-1">
               {STATUS_ORDER.map((st) => {
                 const meta = statusFilterMeta[st];
                 const active = filterStatuses.has(st);
@@ -1337,15 +1349,18 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               </button>
               {(filterStatuses.size > 0 || filterSoldOnly) && (
                 <button
+                  type="button"
+                  aria-label="清除状态"
+                  title="清除状态"
                   onClick={() => { setFilterStatuses(new Set()); setFilterSoldOnly(false); }}
-                  className="flex min-h-10 items-center gap-1 rounded px-1.5 text-sm text-primary hover:underline"
+                  className="flex min-h-10 min-w-10 items-center justify-center gap-1 rounded text-sm text-primary hover:underline sm:px-1.5"
                 >
-                  <X className="size-3" /> 清除状态
+                  <X className="size-4" /><span className="hidden sm:inline">清除状态</span>
                 </button>
               )}
             </div>
             {selectMode && (
-              <div className="flex w-full flex-wrap items-center gap-2 border-t pt-3">
+              <div className="flex w-full flex-wrap items-center gap-1.5 border-t pt-1.5 max-sm:[&>button]:px-1.5 sm:gap-2 sm:pt-3">
                 <span className="text-sm font-medium text-primary tabular-nums">已选 {selectedItems.length} 条</span>
                 {permission.canCreate && (
                   <Button
@@ -1366,7 +1381,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                     disabled={selectedItems.length === 0}
                     onClick={() => openBatchStatusDialog(Array.from(selectedIds))}
                   >
-                    <Check className="size-4" />
+                    <Check className="hidden size-4 sm:block" />
                     批量改状态
                   </Button>
                 )}
