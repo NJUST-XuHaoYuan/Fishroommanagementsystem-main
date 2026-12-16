@@ -508,7 +508,7 @@ function CustomerList() {
           {service.toolbar}
           {canManageMemberships && (
             <div key={state.user?.username} className="contents">
-              <MiniMembershipReview customers={customers} />
+              <MiniMembershipReview customers={customers} onClose={service.refresh} />
             </div>
           )}
           {permission.canUpdate && <MiniCustomerPointsManagement key={state.user?.username} customers={customers} />}
@@ -526,7 +526,7 @@ function CustomerList() {
         searchRank={(row, query) => {
           const owner = service.owners.get(row.id);
           const term = query.trim().toLowerCase();
-          const ownerText = owner ? owner.ownerName + (owner.isMine ? " 我的客户" : "") : service.loaded ? "未绑定" : "";
+          const ownerText = owner?.ownerId ? owner.ownerName + (owner.isMine ? " 我的客户" : "") : service.loaded ? "未分配 未绑定" : "";
           return ownerText.toLowerCase().includes(term) || searchKeys.some(key => String(row[key] ?? "").toLowerCase().includes(term))
             ? 0 : Infinity;
         }}

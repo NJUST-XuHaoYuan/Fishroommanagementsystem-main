@@ -46,11 +46,26 @@ const schema = `
     status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
     reviewed_at timestamptz, reviewed_by text, reviewed_by_id text,
     note text NOT NULL DEFAULT '',
-    FOREIGN KEY (state_id, customer_id) REFERENCES customer_service_owners(state_id, customer_id),
     CHECK (from_id <> to_id),
     CHECK ((status = 'pending') = (reviewed_at IS NULL)),
     CHECK (status <> 'rejected' OR length(btrim(note)) > 0)
   );
+  -- A historical member can have no owner. Keep the FK for every request
+  -- made against an existing assignment, without inventing an interim owner.
+  DO $migration$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='customer_service_requests'::regclass
+      AND conname='customer_service_requests_owner_ref') THEN
+      ALTER TABLE customer_service_requests
+        DROP CONSTRAINT IF EXISTS customer_service_requests_state_id_customer_id_fkey,
+        ADD COLUMN takeover_link_key text,
+        ADD COLUMN assigned_customer_id text GENERATED ALWAYS AS
+          (CASE WHEN from_id <> '' THEN customer_id END) STORED,
+        ADD CONSTRAINT customer_service_requests_owner_ref FOREIGN KEY (state_id, assigned_customer_id)
+          REFERENCES customer_service_owners(state_id, customer_id),
+        ADD CONSTRAINT customer_service_requests_origin CHECK (from_id <> '' OR takeover_link_key IS NOT NULL);
+    END IF;
+  END $migration$;
   CREATE UNIQUE INDEX IF NOT EXISTS customer_service_pending
     ON customer_service_requests(state_id, customer_id) WHERE status = 'pending';
   CREATE TABLE IF NOT EXISTS customer_service_initializations (
@@ -166,53 +181,86 @@ function validateNote(value, label, required = true) {
 }
 
 function requestView(row) {
+  // The parties are server-authenticated snapshots. All pre-existing
+  // requests were initiated by the outgoing owner.
+  const takeover = row.takeover_link_key != null;
   return {
     id: row.id, customerId: row.customer_id, customerName: row.customer_name,
+    kind: takeover ? "takeover" : "transfer",
+    applicantId: takeover ? row.to_id : row.from_id, applicantName: takeover ? row.to_name : row.from_name,
     fromId: row.from_id, fromName: row.from_name, toId: row.to_id, toName: row.to_name,
     reason: row.reason, status: row.status, createdAt: row.created_at,
     reviewedAt: row.reviewed_at, reviewedBy: row.reviewed_by, note: row.note,
   };
 }
 
-async function overview({ client, stateId, people, customers, actor, candidates, canReview }) {
+async function overview({ client, stateId, people, customers, actor, candidates, canReview, linkedCustomerIds }) {
   const { rows } = await client.query(`SELECT customer_id, owner_id, owner_name, source
     FROM customer_service_owners WHERE state_id = $1`, [stateId]);
   const { rows: requests } = await client.query(`SELECT * FROM customer_service_requests
-    WHERE state_id=$1 AND ($2::boolean OR from_id=$3)
+    WHERE state_id=$1 AND ($2::boolean OR from_id=$3 OR (takeover_link_key IS NOT NULL AND to_id=$3))
     ORDER BY (status='pending') DESC, created_at DESC, id`, [stateId, canReview, actor.id]);
-  const pending = new Set(requests.filter(row => row.status === "pending").map(row => row.customer_id));
-  const bindings = rows.filter(row => customers.get(row.customer_id)).map(row => {
-    const isMine = row.owner_id === actor.id;
-    return {
-      customerId: row.customer_id, ownerId: row.owner_id, source: row.source,
-      ownerName: nameOf(people.get(row.owner_id)) || row.owner_name,
-      isMine, canApply: isMine && !pending.has(row.customer_id),
-    };
-  });
-  return { bindings, candidates: [...candidates.values()], requests: requests.map(requestView), canReview };
+  // Other salespeople need to see that a customer is reserved, not the
+  // applicant's identity, reasons, or review history.
+  const { rows: pendingRows } = await client.query(`SELECT customer_id FROM customer_service_requests
+    WHERE state_id=$1 AND status='pending'`, [stateId]);
+  const pending = new Set(pendingRows.map(row => row.customer_id));
+  const linked = new Set(candidates.has(actor.id) ? await linkedCustomerIds(client) : []);
+  const assignments = new Map(rows.map(row => [row.customer_id, row]));
+  const bindings = [];
+  for (const [customerId, customer] of customers) {
+    if (!customer) continue;
+    const row = assignments.get(customerId);
+    const waiting = pending.has(customerId);
+    if (!row && !linked.has(customerId) && !waiting) continue;
+    const ownerId = row?.owner_id ?? "";
+    const isMine = ownerId === actor.id;
+    bindings.push({
+      customerId, ownerId, source: row?.source ?? "unassigned",
+      ownerName: nameOf(people.get(ownerId)) || row?.owner_name || "",
+      isMine, pending: waiting, canApply: isMine && !waiting,
+      canTakeOver: !isMine && !waiting && linked.has(customerId),
+    });
+  }
+  return { actorId: actor.id, bindings, candidates: [...candidates.values()], requests: requests.map(requestView), canReview };
 }
 
-async function submit({ client, stateId, customers, actor, candidates }, body) {
-  const customerId = requiredId(body.customerId), toId = requiredId(body.toId);
-  const reason = validateNote(body.reason, "转交原因");
+async function submit({ client, stateId, customers, actor, people, candidates, serviceLinkKey }, body) {
+  const customerId = requiredId(body.customerId);
+  const takeover = body.kind === "takeover";
+  if (!takeover && body.kind !== undefined && body.kind !== "transfer") fail(400, "请选择有效的客服操作");
+  const reason = validateNote(body.reason, takeover ? "接手原因" : "转交原因");
   const customer = customers.get(customerId);
   if (!customer) fail(409, "客户档案不存在或不唯一，请刷新后核对");
-  const { rows: [binding] } = await client.query(`SELECT owner_id FROM customer_service_owners
+  const { rows: [binding] } = await client.query(`SELECT owner_id, owner_name FROM customer_service_owners
     WHERE state_id=$1 AND customer_id=$2 FOR UPDATE`, [stateId, customerId]);
-  if (binding?.owner_id !== actor.id) fail(403, "只有当前客服可以申请转交客户");
-  if (actor.id === toId) fail(400, "请选择其他客服");
+  const fromId = binding?.owner_id ?? "";
+  const fromName = nameOf(people.get(fromId)) || binding?.owner_name || "";
+  let linkKey = null;
+  if (takeover) {
+    if (!candidates.has(actor.id)) fail(403, "只有在职且有建单权限的销售或管理员可申请接手");
+    if (Object.hasOwn(body, "toId")) fail(400, "接收人只能是申请人本人");
+    if (fromId === actor.id) fail(409, "你已是该客户的专属客服");
+    if (body.expectedOwnerId !== fromId) fail(409, "客户的客服已变更，请刷新后重新申请");
+    linkKey = await serviceLinkKey(client, customerId);
+    if (!linkKey) fail(409, "客户档案尚未绑定本小程序，无法申请接手");
+  } else if (fromId !== actor.id) {
+    fail(403, "只有当前客服可以申请转交客户");
+  }
+  const toId = takeover ? actor.id : requiredId(body.toId);
+  if (fromId === toId) fail(400, "请选择其他客服");
   const target = candidates.get(toId);
   if (!target) fail(409, "接收人不可用，请重新选择在职销售或管理员");
   const { rows: [row] } = await client.query(`INSERT INTO customer_service_requests
-    (id, state_id, customer_id, customer_name, from_id, from_name, to_id, to_name, reason)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    (id, state_id, customer_id, customer_name, from_id, from_name, to_id, to_name, reason, takeover_link_key)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
     ON CONFLICT (state_id,customer_id) WHERE status='pending' DO NOTHING RETURNING *`,
-  [randomUUID(), stateId, customerId, text(customer.name), actor.id, nameOf(actor), toId, target.name, reason]);
+  [randomUUID(), stateId, customerId, text(customer.name), fromId, fromName, toId, target.name, reason, linkKey]);
   if (!row) fail(409, "该客户已有待审批的转交申请");
   return { request: requestView(row) };
 }
 
-async function review({ client, stateId, customers, actor, candidates, canReview }, id, body) {
+async function review({ client, stateId, customers, actor, candidates, canReview, serviceLinkKey }, id, body) {
   if (!canReview) fail(403, "仅管理员可审批客服转交申请");
   if (!["approve", "reject"].includes(body.action)) fail(400, "请选择通过或驳回");
   const approve = body.action === "approve";
@@ -224,10 +272,16 @@ async function review({ client, stateId, customers, actor, candidates, canReview
   if (approve) {
     const target = candidates.get(request.to_id);
     if (!customers.get(request.customer_id) || !target) fail(409, "客户或接收人已不可用，请驳回后重新申请");
-    const change = await client.query(`UPDATE customer_service_owners
-      SET owner_id=$4, owner_name=$5, source='transfer', bound_at=now()
-      WHERE state_id=$1 AND customer_id=$2 AND owner_id=$3`,
-    [stateId, request.customer_id, request.from_id, target.id, target.name]);
+    if (request.takeover_link_key != null && request.takeover_link_key !== await serviceLinkKey(client, request.customer_id)) {
+      fail(409, "小程序会员绑定已变化，请驳回后重新申请");
+    }
+    const change = request.from_id
+      ? await client.query(`UPDATE customer_service_owners
+          SET owner_id=$4, owner_name=$5, source='transfer', bound_at=now()
+          WHERE state_id=$1 AND customer_id=$2 AND owner_id=$3`,
+        [stateId, request.customer_id, request.from_id, target.id, target.name])
+      : await insertOwners(client, stateId, [{ customerId: request.customer_id, ownerId: target.id,
+          ownerName: target.name, orderId: null, orderCount: 0, tied: false }], "transfer");
     if (change.rowCount !== 1) fail(409, "原客服已变更，请刷新后核对");
   }
   const { rows: [row] } = await client.query(`UPDATE customer_service_requests
@@ -237,7 +291,7 @@ async function review({ client, stateId, customers, actor, candidates, canReview
   return { request: requestView(row) };
 }
 
-export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder }) {
+export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder, linkedCustomerIds, serviceLinkKey }) {
   const path = "/api/customers/service-owners";
   const reviewPath = /^\/api\/customers\/service-owners\/requests\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/review$/i;
   return async (req, res, url) => {
@@ -287,7 +341,7 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
         if (person.accessRole !== "admin" && !(person.accessRole === "staff" && hasPermission(person, "orders", "create"))) continue;
         candidates.set(id, { id, name: nameOf(person) });
       }
-      const context = { client, stateId, customers, actor, people, candidates, canReview: actor.accessRole === "admin" };
+      const context = { client, stateId, customers, actor, people, candidates, linkedCustomerIds, serviceLinkKey, canReview: actor.accessRole === "admin" };
       const result = listing ? await overview(context)
         : submitting ? await submit(context, body) : await review(context, reviewing[1], body);
       await client.query("COMMIT");

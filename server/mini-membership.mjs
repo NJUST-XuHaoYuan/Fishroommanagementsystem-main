@@ -235,6 +235,20 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     return Boolean(appId && customerId) && hasCustomerLink(client, [customerId], true);
   }
 
+  // Internal identity for a takeover request. Rebinding the same member
+  // away and back must also invalidate a previously submitted request.
+  async function serviceLinkKey(client, customerId) {
+    if (!appId || !customerId) return null;
+    const { rows: [member] } = await client.query(`SELECT m.mini_customer_id, m.reference,
+        COALESCE(extract(epoch FROM m.reviewed_at)::text, '') AS revision
+      FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
+      WHERE m.state_id=$1 AND m.customer_id=$2 AND c.app_id=$3 AND m.status='active'
+      FOR SHARE OF m`, [stateId, customerId, appId]);
+    return member && createHash("sha256").update(JSON.stringify([
+      stateId, appId, customerId, member.mini_customer_id, member.reference, member.revision,
+    ])).digest("hex");
+  }
+
   async function newCustomerMembership(client, order) {
     const customerId = String(order?.customerId ?? "").trim();
     if (!appId || !customerId) return null;
@@ -296,6 +310,6 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
   }
 
   return { ensureSchema, customerMembership, apply, listApplications, review, hasCustomerLink,
-    isBoundForOrder, newCustomerMembership,
+    isBoundForOrder, serviceLinkKey, newCustomerMembership,
     findOrderAward, readPoints, activeMembers, findGift, grantGift, hasGifts, pointRequests, relinks };
 }

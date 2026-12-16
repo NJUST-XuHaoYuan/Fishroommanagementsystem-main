@@ -9089,7 +9089,8 @@ async function ensureSchema() {
 
 const handleCustomerService = createCustomerServiceHandler({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
-  isBoundForOrder: miniMemberships.isBoundForOrder,
+  isBoundForOrder: miniMemberships.isBoundForOrder, serviceLinkKey: miniMemberships.serviceLinkKey,
+  linkedCustomerIds: async client => miniProgramAppId ? (await miniMemberships.activeMembers(client)).map(member => member.id) : [],
 });
 
 const handlePaymentProofApi = createPaymentProofHandler({
@@ -16082,7 +16083,8 @@ async function handleApi(req, res, url) {
                    WHERE r.state_id=o.state_id AND r.customer_id=o.customer_id)`,
               [stateId, removedCustomers, req.auth.account.id, req.auth.account.accessRole === "admin"]);
             if (removedCustomers.length && (await client.query(
-              "SELECT 1 FROM customer_service_owners WHERE state_id=$1 AND customer_id=ANY($2::text[]) LIMIT 1", [stateId, removedCustomers]
+              `SELECT 1 FROM customer_service_owners WHERE state_id=$1 AND customer_id=ANY($2::text[])
+               UNION ALL SELECT 1 FROM customer_service_requests WHERE state_id=$1 AND customer_id=ANY($2::text[]) LIMIT 1`, [stateId, removedCustomers]
             )).rowCount) {
               throw httpError(409, "该客户已有客服归属记录，不能删除", "CUSTOMER_HAS_SERVICE_OWNER");
             }

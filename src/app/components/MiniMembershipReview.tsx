@@ -39,17 +39,19 @@ function observeSession(notify: () => void) {
   return () => window.removeEventListener("storage", notify);
 }
 
-export function MiniMembershipReview({ customers }: { customers: Customer[] }) {
+type MembershipReviewProps = { customers: Customer[]; onClose?: () => void };
+
+export function MiniMembershipReview({ customers, onClose }: MembershipReviewProps) {
   const { state, activeSiteId } = useStore();
   const orders = usePermission("orders");
   // Switching accounts in another tab must also unmount the applicant's private details.
   const sessionKey = useSyncExternalStore(observeSession, () => captureNewCustomerSession()?.key, () => undefined);
   if (!canManageMiniMemberships(state.user?.role, orders.canCreate)) return null;
   const contextKey = JSON.stringify([state.user?.username, state.user?.role, state.user?.visibleSiteIds, activeSiteId, orders.canCreate, sessionKey]);
-  return <MembershipReviewContent key={contextKey} customers={customers} />;
+  return <MembershipReviewContent key={contextKey} customers={customers} onClose={onClose} />;
 }
 
-function MembershipReviewContent({ customers }: { customers: Customer[] }) {
+function MembershipReviewContent({ customers, onClose }: MembershipReviewProps) {
   const { state, setState } = useStore();
   const [session] = useState(captureNewCustomerSession);
   const [open, setOpen] = useState(false);
@@ -173,6 +175,7 @@ function MembershipReviewContent({ customers }: { customers: Customer[] }) {
       setReferenceError("");
     }
     setOpen(nextOpen);
+    if (!nextOpen) onClose?.();
   };
 
   const review = async (action: ReviewAction) => {

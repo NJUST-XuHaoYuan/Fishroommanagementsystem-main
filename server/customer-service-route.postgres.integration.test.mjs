@@ -145,6 +145,18 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
   for (const id of boundCustomerIds) await addMembership(id);
   return {
     restart: async () => { await stop(); await start(); },
+    restartWithLegacyRequests: async () => {
+      // Recreate the pre-takeover constraints with real pending and reviewed
+      // requests still present in this disposable PostgreSQL fixture.
+      await stop();
+      await pool.query(`ALTER TABLE customer_service_requests
+        DROP CONSTRAINT customer_service_requests_owner_ref,
+        DROP CONSTRAINT customer_service_requests_origin,
+        DROP COLUMN assigned_customer_id,
+        DROP COLUMN takeover_link_key,
+        ADD FOREIGN KEY (state_id, customer_id) REFERENCES customer_service_owners(state_id, customer_id)`);
+      await start();
+    },
     originals: fixture,
     addMembership,
     lookup: (customerId, actor = "alice") => request(`${path}?customerId=${encodeURIComponent(customerId)}`, actor),
@@ -235,6 +247,7 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     assert.equal(request.status, "pending");
     assert.equal(request.fromId, "alice");
     assert.equal(request.toId, "bob");
+    assert.deepEqual([request.kind, request.applicantId, request.applicantName], ["transfer", "alice", "甲"]);
     assert.equal(request.reason, "交接老客户");
     status(await s.apply("alice", "majority", "admin"), 409);
     status(await s.review(null, request.id), 401);
@@ -302,6 +315,20 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     assert.equal((await binding("reject")).ownerId, "alice");
     status(await s.apply("bob", "reject", "admin"), 403);
   });
+  await t.test("legacy handoff approvals and audit history survive the takeover schema upgrade", async () => {
+    const { request } = ok(await s.apply("bob", "tie", "alice"));
+    const before = ok(await s.list("admin")).requests;
+    await s.restartWithLegacyRequests();
+    assert.deepEqual(ok(await s.list("admin")).requests, before);
+    const pending = ok(await s.list("bob")).requests.find(row => row.id === request.id);
+    assert.deepEqual([pending.kind, pending.applicantId, pending.applicantName], ["transfer", "bob", "乙"]);
+    assert.equal(ok(await s.list("alice")).requests.some(row => row.id === request.id), false);
+    assert.equal((await binding("tie")).ownerId, "bob");
+    status(await s.review("alice", request.id), 403);
+    assert.equal(ok(await s.review("admin", request.id)).request.status, "approved");
+    assert.equal((await binding("tie")).ownerId, "alice");
+    assert.deepEqual((await s.appState()).orders, s.originals.orders);
+  });
   await t.test("first order binds the authenticated seller directly and neither another salesperson nor admin can create by proxy", async () => {
     const attemptedDelegation = {
       contactPersonnelId: "admin", contactPerson: "管理员", expectedServiceOwnerId: "",
@@ -353,6 +380,143 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     assert.equal((await binding("cancel-only")).ownerId, "alice");
     assert.equal((await binding("none")).ownerId, "alice");
     assert.equal((await binding("majority")).ownerId, "bob");
+  });
+});
+
+test("salespeople can request an assigned or unassigned member for themselves only through administrator review", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const state = linkedOrderFixture();
+  state.customers.push({ id: "relink-target", name: "同名客户" });
+  const s = await startFixture(t, state, ["majority", "reject", "none", "cancel-only"]);
+  const takeover = (actor, customerId, expectedOwnerId, extra = {}) => s.request(`${path}/requests`, actor, {
+    kind: "takeover", customerId, expectedOwnerId, reason: "客户指定由我继续跟进", ...extra,
+  });
+  const binding = async (id, actor = "bob") => ok(await s.list(actor)).bindings.find(row => row.customerId === id);
+  const ownerId = async id => (await s.owners()).find(row => row.customer_id === id)?.owner_id;
+
+  await t.test("eligibility is server-side, scoped to the current app, archive, active membership and seller", async () => {
+    assert.equal(ok(await s.list("bob")).actorId, "bob");
+    assert.equal((await binding("reject")).canTakeOver, true);
+    assert.equal((await binding("reject", "alice")).canTakeOver, false);
+    assert.equal((await binding("reject", "viewer")).canTakeOver, false);
+    assert.equal((await binding("reject", "admin")).canTakeOver, true);
+    status(await takeover(null, "reject", "alice"), 401);
+    status(await takeover("viewer", "reject", "alice"), 403);
+    status(await takeover("alice", "reject", "alice"), 409);
+    status(await takeover("bob", "reject", "admin"), 409);
+    status(await takeover("bob", "reject", "alice", { reason: "  " }), 400);
+    for (const toId of ["admin", "bob"]) status(await takeover("bob", "reject", "alice", { toId }), 400);
+    assert.deepEqual(await s.requests("reject"), []);
+    await s.addMembership("tie", { application: "wx00000000000000a2" });
+    await s.addMembership("tie", { stateId: "other" });
+    await s.addMembership(null);
+    assert.equal((await binding("tie", "alice")).canTakeOver, false);
+    status(await takeover("alice", "tie", "bob", { miniProgramBound: true }), 409);
+    assert.deepEqual(await s.requests("tie"), []);
+  });
+
+  await t.test("the authenticated applicant is the sole recipient; pending and rejected requests confer no order rights", async () => {
+    const { request } = ok(await takeover("bob", "reject", "alice"));
+    assert.equal(request.kind, "takeover");
+    assert.equal(request.status, "pending");
+    assert.deepEqual([request.fromId, request.fromName, request.toId, request.toName], ["alice", "甲", "bob", "乙"]);
+    assert.deepEqual([request.applicantId, request.applicantName], ["bob", "乙"]);
+    for (const actor of ["bob", "alice", "admin"]) {
+      const data = ok(await s.list(actor));
+      assert.equal(data.requests.find(row => row.id === request.id).applicantId, "bob");
+      const row = data.bindings.find(row => row.customerId === "reject");
+      assert.equal(row.pending, true);
+      assert.equal(row.canTakeOver, false);
+      assert.equal(row.canApply, false);
+    }
+    assert.deepEqual(ok(await s.list("viewer")).requests, []);
+    for (const actor of ["alice", "bob"]) status(await s.review(actor, request.id), 403);
+    status(await takeover("admin", "reject", "alice"), 409);
+    status(await s.apply("alice", "reject", "bob"), 409);
+    assert.equal(await ownerId("reject"), "alice");
+    status(await s.create("bob", "reject", "during", "2026-11-11"), 403);
+    ok(await s.create("alice", "reject", "during", "2026-11-11"));
+    status(await s.review("admin", request.id, "reject", "  "), 400);
+    ok(await s.review("admin", request.id, "reject", "暂不变更"));
+    assert.equal(await ownerId("reject"), "alice");
+    assert.equal((await binding("reject")).canTakeOver, true);
+    assert.equal(ok(await s.list("bob")).requests.find(row => row.id === request.id).note, "暂不变更");
+    status(await s.create("bob", "reject", "after", "2026-11-12"), 403);
+  });
+
+  await t.test("approval rechecks the recipient, preserves every previous order and authorizes only future orders", async () => {
+    const { request } = ok(await takeover("bob", "reject", "alice"));
+    await s.setEnabled("bob", false);
+    status(await s.review("admin", request.id), 409);
+    assert.equal(await ownerId("reject"), "alice");
+    await s.setEnabled("bob", true);
+    await s.restart();
+    const before = await s.appState();
+    const approved = ok(await s.review("admin", request.id)).request;
+    assert.equal(approved.status, "approved");
+    assert.equal(approved.applicantId, "bob");
+    assert.equal(await ownerId("reject"), "bob");
+    assert.equal(ok(await s.list("bob")).requests.find(row => row.id === request.id).status, "approved");
+    assert.equal(ok(await s.lookup("reject", "bob")).miniProgramBound, true);
+    assert.deepEqual(await s.appState(), before);
+    status(await s.review("admin", request.id), 409);
+    status(await s.create("alice", "reject", "after", "2026-11-12"), 403);
+    const created = ok(await s.create("bob", "reject", "after", "2026-11-12", { expectedServiceOwnerId: "bob" })).order;
+    assert.equal(created.contactPersonnelId, "bob");
+  });
+
+  await t.test("removal, replacement or relinking of the member invalidates the earlier application", async () => {
+    const member = await s.addMembership("concurrent");
+    const { request } = ok(await takeover("bob", "concurrent", "alice"));
+    assert.equal(JSON.stringify(ok(await s.list("admin"))).includes(member), false);
+    const relink = async (expectedCustomerId, targetCustomerId) => {
+      const mutationId = randomUUID();
+      ok(await s.request(`${membershipPath}/${member}/relink-requests`, "alice", {
+        mutationId, expectedCustomerId, targetCustomerId, reason: "核对后更正档案",
+      }));
+      ok(await s.request(`${membershipPath}/relink-requests/${mutationId}/review`, "admin", { action: "approve" }));
+    };
+    await relink("concurrent", "relink-target");
+    status(await s.review("admin", request.id), 409);
+    await relink("relink-target", "concurrent");
+    status(await s.review("admin", request.id), 409);
+    await relink("concurrent", "relink-target");
+    await s.addMembership("concurrent");
+    status(await s.review("admin", request.id), 409);
+    assert.equal(await ownerId("concurrent"), "alice");
+    ok(await s.review("admin", request.id, "reject", "会员已变更"));
+  });
+
+  await t.test("simultaneous handoff and takeover attempts share one pending slot", async () => {
+    const requests = await Promise.all([s.apply("alice", "majority", "bob"),
+      takeover("bob", "majority", "alice"), takeover("bob", "majority", "alice")]);
+    assert.deepEqual(requests.map(r => r.status).sort(), [200, 409, 409]);
+    assert.equal((await s.requests("majority")).length, 1);
+    assert.equal(await ownerId("majority"), "alice");
+  });
+
+  await t.test("a pending request for an unassigned member creates no ownership; approval assigns them exactly once", async () => {
+    const row = await binding("none");
+    assert.equal(row.source, "unassigned");
+    assert.equal(row.ownerId, "");
+    assert.equal(row.canTakeOver, true);
+    const { request } = ok(await takeover("bob", "none", ""));
+    assert.equal(await ownerId("none"), undefined);
+    assert.deepEqual(ok(await s.lookup("none")).bindings, []);
+    status(await takeover("alice", "none", ""), 409);
+    const reviews = await Promise.all([s.review("admin", request.id), s.review("admin", request.id)]);
+    assert.deepEqual(reviews.map(r => r.status).sort(), [200, 409]);
+    assert.equal(await ownerId("none"), "bob");
+    assert.equal((await binding("none")).isMine, true);
+  });
+
+  await t.test("a first order assigning an unassigned member invalidates an earlier request", async () => {
+    const { request } = ok(await takeover("bob", "cancel-only", ""));
+    ok(await s.create("alice", "cancel-only", "late", "2026-11-13", { expectedServiceOwnerId: "" }));
+    status(await s.review("admin", request.id), 409);
+    assert.equal(await ownerId("cancel-only"), "alice");
+    ok(await s.review("admin", request.id, "reject", "首单已分配客服"));
   });
 });
 
