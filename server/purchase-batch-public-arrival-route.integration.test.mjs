@@ -38,17 +38,18 @@ test("new batches default to actual arrival and allow a separate display date in
   ok(await s.post(await s.body(create.batchId, { arrivalDate: "2026-08-30" })));
   assert.equal(batchPublicArrivalDate(await s.batch(create.batchId)), "2026-08-30");
   const change = await s.body(create.batchId, { publicArrivalDate: " 2099-02-28 " });
-  const result = await s.post(change); ok(result);
+  assert.equal((await s.post(change)).response.status, 403);
+  const result = await s.post(change, "admin"); ok(result);
   saved = await s.batch(create.batchId);
   assert.equal(saved.publicArrivalDate, "2099-02-28"); assert.equal(saved.arrivalDate, "2026-08-30");
   assert.equal(batchPublicArrivalDate(saved), "2099-02-28");
-  assert.equal(result.body.operationLog.operator, "pricing-editor");
+  assert.equal(result.body.operationLog.operator, "pricing-admin");
   assert(Number.isFinite(Date.parse(result.body.operationLog.time)));
   assert.deepEqual(result.body.operationLog.publicArrivalDateChange, {
     before: { value: "", effectiveDate: "2026-08-30", followsActual: true },
     after: { value: "2099-02-28", effectiveDate: "2099-02-28", followsActual: false },
   });
-  const replay = await s.post(change); ok(replay); assert.equal(replay.body.replayed, true);
+  const replay = await s.post(change, "admin"); ok(replay); assert.equal(replay.body.replayed, true);
   unchangedBusiness(before, await s.readPersistedState());
 });
 

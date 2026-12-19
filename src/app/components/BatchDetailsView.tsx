@@ -14,6 +14,7 @@ import { ImageWithFallback } from "./figma/ImageWithFallback";
 
 type FishStatus = "all" | "inStock" | "inTransit" | "sold" | "lost" | "removed" | "restricted";
 type BatchFishSummary = { total: number; inStock: number; inTransit?: number; sold: number; lost: number; removed: number; restricted?: number };
+const arrivalSource = { fish: "单鱼设置", product: "商品设置", species: "品种设置", batch: "批次设置", actual: "跟随实际" } as const;
 type FishSummary = {
   stockItemId: string;
   code?: string;
@@ -24,6 +25,7 @@ type FishSummary = {
   status: string;
   statusLabel: string;
   inDate?: string;
+  publicArrival?: { date: string; scope: keyof typeof arrivalSource };
   isArrivalLoss?: boolean;
   arrivalLossDate?: string;
   initialTankName?: string;
@@ -170,6 +172,7 @@ function FishHistory({ batchId, siteId, stockItemId, onOpenOrder }: {
 
 export function FishRow({ fish, batchId, siteId, onOpenOrder }: { fish: FishSummary; batchId: string; siteId: string; onOpenOrder?: OpenOrder }) {
   const [expanded, setExpanded] = useState(false);
+  const arrival = fish.status === "restricted" || fish.status === "removed" ? undefined : fish.publicArrival;
   const tone = fish.status === "lost" ? "border-red-200 bg-red-50 text-red-800"
     : fish.status === "sold" ? "border-amber-200 bg-amber-50 text-amber-900"
     : fish.status === "inStock" ? "border-teal-200 bg-teal-50 text-teal-900" : "border-border bg-muted text-muted-foreground";
@@ -178,7 +181,14 @@ export function FishRow({ fish, batchId, siteId, onOpenOrder }: { fish: FishSumm
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="break-words text-base font-semibold"><span className="mr-2 text-muted-foreground">#{fish.code || "未编号"}</span>{fish.productName || "商品未记录"}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{[fish.speciesName, fish.size, fish.origin].filter(Boolean).join(" · ") || "规格未记录"}</p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span>{[fish.speciesName, fish.size, fish.origin].filter(Boolean).join(" · ") || "规格未记录"}</span>
+            {arrival?.date && <span className="inline-flex flex-wrap items-baseline gap-x-1">
+              小程序展示到货日
+              <time dateTime={arrival.date} className="font-medium tabular-nums text-foreground">{batchRecordDate(arrival.date)}</time>
+              <span className={arrival.scope === "actual" || arrival.scope === "batch" ? "" : "font-medium text-teal-800"}>（{arrivalSource[arrival.scope]}）</span>
+            </span>}
+          </div>
         </div>
         <span className={`shrink-0 rounded-md border px-2 py-1 text-xs font-medium ${tone}`}>{fish.statusLabel}</span>
       </div>
@@ -233,7 +243,7 @@ export function BatchTankCounts({ tank }: { tank: BatchTank }) {
 
 export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIdentity }: {
   batchId: string; siteId: string; onBack: () => void; batchInfo?: ReactNode;
-  batchIdentity?: { batchNo: string; supplier: string; arrivalDate: string; publicArrivalDate?: string };
+  batchIdentity?: { batchNo: string; supplier: string; arrivalDate: string; publicArrivalDate?: string; costingRevision?: number };
 }) {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
@@ -248,7 +258,7 @@ export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIden
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const query = new URLSearchParams({ batchId, siteId, search, status, tankKey, page: String(page), pageSize: "50" }).toString();
-  const queryKey = `${query}:${retry}`;
+  const queryKey = `${query}:${retry}:${batchIdentity?.costingRevision ?? 0}`;
   const scope = `${siteId}\0${batchId}`;
   const data = result?.key === queryKey ? result.data : null;
   const batch = result?.data.batch;
@@ -256,7 +266,7 @@ export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIden
   const valuation = result?.scope === scope ? result.data.valuation : undefined;
   const tanks = data?.tanks ?? [];
   const selectedTank = tanks.find(tank => tank.key === tankKey);
-  const identity = batchIdentity || batch;
+  const identity = data?.batch ?? batchIdentity ?? batch;
   const tankOverview = viewMode === "tanks" && !tankKey;
   const changeView = (mode: "fish" | "tanks") => { setViewMode(mode); setTankKey(""); setPage(1); };
   useEffect(() => {
@@ -270,12 +280,12 @@ export function BatchDetailsView({ batchId, siteId, onBack, batchInfo, batchIden
     return () => controller.abort();
   }, [query, queryKey, scope]);
   const filters = batchFishStatusFilters(summary);
-  return <section className="flex min-w-0 flex-col gap-4 pb-12">
+  return <section className="flex min-w-0 flex-col gap-4 pb-20 sm:pb-12">
     <div>
       <Button variant="ghost" size="sm" className="mb-3 -ml-2" onClick={onBack}><ArrowLeft className="size-4" aria-hidden="true" />返回采购批次</Button>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h2 className="text-xl font-semibold">批次详情{identity?.batchNo && <span className="ml-3 font-normal text-muted-foreground">{identity.batchNo}</span>}</h2>
-          {identity && <p className="mt-1 text-sm text-muted-foreground">{[batch?.siteName, identity.supplier, `实际到货 ${batchRecordDate(identity.arrivalDate)}`, `小程序展示 ${batchRecordDate(batchPublicArrivalDate(identity))}`].filter(Boolean).join(" · ")}</p>}
+          {identity && <p className="mt-1 text-sm text-muted-foreground">{[batch?.siteName, identity.supplier, `实际到货 ${batchRecordDate(identity.arrivalDate)}`, `小程序默认到货日 ${batchRecordDate(batchPublicArrivalDate(identity))}`].filter(Boolean).join(" · ")}</p>}
         </div>
         <Button variant="outline" size="sm" disabled={loading} onClick={() => setRetry(value => value + 1)}><RefreshCw className="size-4" aria-hidden="true" />刷新记录</Button>
       </div>

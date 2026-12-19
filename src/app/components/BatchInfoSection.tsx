@@ -32,8 +32,8 @@ export function BatchInfoSection({ batch, revenue, loading, error, onRetry, onEd
       {onEdit && <Button size="sm" variant="ghost" onClick={onEdit}>编辑资料</Button>}
     </div>
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted/30 p-3">
-      <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm"><div><dt className="text-xs text-muted-foreground">实际到货日期</dt><dd className="mt-1 tabular-nums">{batch.arrivalDate}</dd></div><div><dt className="text-xs text-muted-foreground">小程序展示到货日期</dt><dd className="mt-1 tabular-nums">{batchPublicArrivalDate(batch)}{!batch.publicArrivalDate && <span className="ml-2 text-xs text-muted-foreground">跟随实际</span>}</dd></div></dl>
-      {onPublicArrival && <Button variant="outline" size="sm" onClick={onPublicArrival}>设置展示日期</Button>}
+      <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm"><div><dt className="text-xs text-muted-foreground">实际到货日期</dt><dd className="mt-1 tabular-nums">{batch.arrivalDate}</dd></div><div><dt className="text-xs text-muted-foreground">小程序默认到货日</dt><dd className="mt-1 tabular-nums">{batchPublicArrivalDate(batch)}{!batch.publicArrivalDate && <span className="ml-2 text-xs text-muted-foreground">跟随实际</span>}</dd></div></dl>
+      {onPublicArrival && <Button variant="outline" size="sm" onClick={onPublicArrival}>设置小程序展示日期</Button>}
     </div>
     <dl className="batch-mobile-two-columns grid grid-cols-2 gap-x-5 gap-y-3 text-sm lg:grid-cols-4">
       <div><dt className="text-xs text-muted-foreground">采购成本</dt><dd className="mt-1 font-medium tabular-nums">{cost === null ? "待核算" : batchPrice(cost)}</dd>{batch.procurement?.status === "draft" && <p className="mt-1 text-xs text-amber-800">{cost !== null ? "新资料未确认，仍按原成本" : "先登记活鱼入库和到货报损，再补齐费用核算成本"}</p>}</div>

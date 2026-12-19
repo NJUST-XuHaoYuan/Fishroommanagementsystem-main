@@ -222,6 +222,10 @@ function appStateRow(sql, values = []) {
     if (/\bAS\s+stock_product\b/i.test(sql)) row.stock_product = list(state.products).find((product) => product.id === item?.productId) ?? null;
   }
   if (/\bAS\s+matching_water_records\b/i.test(sql)) row.matching_water_records = (state.waterQualityRecords ?? []).filter(record => String(record.id ?? "").trim() === String(values[1]));
+  if (/\bAS arrival_batches\b/.test(sql)) {
+    row.arrival_batches = (state.batches ?? []).filter(batch => batch.id === values[1]);
+    row.arrival_stock = (state.stock ?? []).filter(item => item.batchId === values[1]);
+  }
   if (/\bAS purchase_batch_stock\b/.test(sql)) row.purchase_batch_stock = (state.stock ?? [])
     .filter(item => String(item.batchId ?? "") === String(values[1]))
     .map(({ id, batchId, inDate }) => ({ id, batchId, inDate }));
@@ -297,6 +301,7 @@ function appStateRow(sql, values = []) {
   if (/\bAS\s+public_batch_arrivals\b/i.test(sql)) {
     row.public_batch_arrivals = (Array.isArray(state.batches) ? state.batches : []).map(batch => ({
       id: batch.id ?? null, arrivalDate: batch.arrivalDate ?? null, publicArrivalDate: batch.publicArrivalDate ?? null,
+      publicArrivalOverrides: batch.publicArrivalOverrides ?? null,
     }));
   }
   return row;

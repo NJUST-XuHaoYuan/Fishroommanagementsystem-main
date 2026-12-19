@@ -8,6 +8,31 @@ const fresh = () => structuredClone(batchDetailsFixture.state);
 const admin = { batchId: "batch-nj", siteId: "nanjing", visibleSiteIds: ["nanjing", "jiangyin"], isAdmin: true, page: 1, pageSize: 100 };
 const staff = { ...admin, visibleSiteIds: ["nanjing"], isAdmin: false };
 
+test("fish list and history agree on the current display rule without rewriting entry dates or exposing hidden rules", () => {
+  const state = fresh();
+  const batch = state.batches[0];
+  batch.publicArrivalDate = "2026-09-01";
+  batch.publicArrivalOverrides = {
+    species: { "species-tang": "2026-09-02" },
+    product: { "product-tang": "2026-09-03" },
+    fish: { "fish-in": "2026-09-04", "fish-cross": "2026-09-05" },
+  };
+  const detail = buildPurchaseBatchDetail(state, staff);
+  const find = key => detail.items.find(item => item.stockItemId === key);
+  assert.deepEqual(find("fish-in").publicArrival, { date: "2026-09-04", scope: "fish" });
+  assert.deepEqual(find("fish-sold").publicArrival, { date: "2026-09-03", scope: "product" });
+  assert.equal(find("fish-in").inDate, "2026-08-01");
+  const history = buildPurchaseBatchFishHistory(state, { ...staff, stockItemId: "fish-in" });
+  assert.deepEqual(history.fish.publicArrival, find("fish-in").publicArrival);
+  assert.equal(history.events.find(event => event.type === "stockIn").date, "2026-08-01");
+  assert.equal(find("fish-removed").publicArrival, undefined);
+  assert.equal(find("fish-cross").publicArrival, undefined);
+  const hidden = buildPurchaseBatchFishHistory(state, { ...staff, stockItemId: "fish-cross" });
+  assert.doesNotMatch(JSON.stringify({ detail, hidden }), /2026-09-05|publicArrivalOverrides/);
+  assert.deepEqual(buildPurchaseBatchFishHistory(state, { ...admin, stockItemId: "fish-cross" }).fish.publicArrival,
+    { date: "2026-09-05", scope: "fish" });
+});
+
 test("arrival death retains a visible fish history without inventing stock-in or an unknown tank", () => {
   const state = fresh();
   const fish = { ...state.stock[0], id: "arrival-dead", lost: true, subTankId: "", inDate: "2026-11-28", lossDate: "2026-11-28", entryDisposition: "arrival_dead", neverEnteredTank: true };

@@ -1,6 +1,7 @@
 import { paymentVerificationStatus, verifiedPaymentTotals } from "./payment-utils.mjs";
 import { buildBatchStockValuations, batchStockUnavailableIds } from "./batch-stock-valuations.mjs";
 import { isArrivalDeadStock } from "./batch-stock-counts.mjs";
+import { resolvePublicArrivalDate } from "./batch-public-arrival.mjs";
 
 const array = (value) => Array.isArray(value) ? value : [];
 const text = (value) => String(value ?? "").trim();
@@ -359,6 +360,8 @@ function rowForFish(context, item, evidence = evidenceForFish(context, item)) {
     speciesName: text(species.name) || text(item.speciesName), size: text(product.size) || text(item.size), origin: text(product.origin) || text(item.origin),
     status, statusLabel: arrivalDead && status === "lost" ? "到货死亡 · 未入缸" : { inStock: "在库", inTransit: "移缸在途", sold: "已售", lost: "已损耗", removed: "记录已删除", restricted: "记录受限" }[status],
     isArrivalLoss: currentVisible && arrivalDead,
+    // Show today's display rule separately from immutable entry and history dates.
+    ...(currentVisible && !item._removed ? { publicArrival: resolvePublicArrivalDate(context.batch, item, product) } : {}),
     arrivalLossDate: currentVisible && arrivalDead ? text(item.lossDate || item.inDate) : "",
     inDate: arrivalDead ? "" : text(entry?.inDate) || text(item.inDate), initialTankName: arrivalDead ? "" : entryVisible ? entryLocation.tankName : "",
     currentTankName: currentVisible && arrivalDead ? "未入缸" : currentVisible && !item._removed && !inTransit ? current.tankName : "", currentSiteName: currentVisible && !item._removed && !inTransit ? current.siteName : "",

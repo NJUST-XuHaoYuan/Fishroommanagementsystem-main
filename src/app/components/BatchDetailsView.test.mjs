@@ -14,6 +14,20 @@ before(async () => {
 });
 after(async () => { await server?.close(); });
 
+test("fish row labels the displayed arrival source independently from the stock entry", () => {
+  const fish = { stockItemId: "fish", status: "inStock", statusLabel: "在库", inDate: "2026-08-01", sales: [], warnings: [] };
+  const render = (scope, status = "inStock") => renderToStaticMarkup(createElement(ui.FishRow, {
+    fish: { ...fish, status, publicArrival: { date: "2026-09-02", scope } }, batchId: "batch-nj", siteId: "nanjing",
+  }));
+  for (const [scope, label] of Object.entries({ fish: "单鱼设置", product: "商品设置", species: "品种设置", batch: "批次设置", actual: "跟随实际" })) {
+    const html = render(scope);
+    assert.match(html, /小程序展示到货日.*2026-09-02/);
+    assert.ok(html.includes(label));
+    assert.match(html, /入库时间.*2026-08-01/);
+  }
+  assert.doesNotMatch(render("fish", "restricted"), /小程序展示到货日|2026-09-02/);
+});
+
 function transferProjection() {
   const state = structuredClone(batchDetailsFixture.state);
   const item = state.stock.find((fish) => fish.id === "fish-in");

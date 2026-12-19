@@ -21,7 +21,7 @@ import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { authJsonHeaders } from "../utils/authSession";
 import { BatchFishPackingDialog } from "./BatchFishPackingDialog";
 import { BatchPublicArrivalDialog } from "./BatchPublicArrivalDialog";
-import { batchPublicArrivalSavePayload } from "../utils/batchPublicArrival";
+import { batchPublicArrivalSavePayload, type ArrivalTarget } from "../utils/batchPublicArrival";
 import { BatchPublicArrivalDateField } from "./BatchPublicArrivalDateField";
 import { batchPublicArrivalDate } from "../../../server/batch-public-arrival.mjs";
 import { BatchCreateDialog } from "./BatchCreateDialog";
@@ -36,7 +36,7 @@ import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils
 import { BatchValuationListSummary, BatchValuationScopeWarning, BatchValuationValue } from "./BatchStockValuationSection";
 import type { BatchStockValuation } from "../utils/batchStockValuation";
 import { sortBatchesNewestFirst } from "../utils/batchSorting";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, Pencil } from "lucide-react";
 import "./purchase-batches.css";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
@@ -279,14 +279,28 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
     setRevenueRetry(value => value + 1);
   };
 
-  const savePublicArrival = async (date: string, clientMutationId: string) => {
+  const canSetArrival = permission.isAdmin && permission.canUpdate;
+  const arrivalDisplay = (batch: PurchaseBatch) => {
+    const count = Object.values(batch.publicArrivalOverrides ?? {}).reduce((n, rows) => n + Object.keys(rows).length, 0);
+    const label = <>{count ? "小程序默认" : "小程序"} {batchPublicArrivalDate(batch) || "—"}</>;
+    return <div className="text-xs">
+      {canSetArrival ? <button type="button" aria-label={`设置小程序展示日期 ${batch.batchNo}`}
+        className="inline-flex items-center gap-1 rounded text-primary hover:underline focus-visible:outline-2"
+        onDoubleClick={e => e.stopPropagation()} onClick={() => setPublicDateEditing(batch)}>
+        {label}<Pencil className="size-3" aria-hidden="true" />
+      </button> : <span className="text-muted-foreground">{label}</span>}
+      {count > 0 && <div className="text-muted-foreground">另有 {count} 项单独设置</div>}
+    </div>;
+  };
+
+  const savePublicArrival = async (date: string, clientMutationId: string, target?: ArrivalTarget) => {
     const batch = publicDateEditing;
-    if (!batch || !permission.requirePermission("update")) throw new Error("当前账号没有保存此批次的权限。");
+    if (!batch || !canSetArrival || !permission.requirePermission("update")) throw new Error("当前账号没有保存此批次的权限。");
     if (!canEditBatch(state.batches.find(item => item.id === batch.id) || batch)) throw new Error("本批次已有鱼只接收记录，仅管理员可以修改。");
     const session = captureNewCustomerSession(), requestContext = contextRef.current;
     if (!isNewCustomerSessionCurrent(session, state.user)) throw new Error("登录状态已变化，请重新登录。");
     const response = await fetch("/api/batches/save", { method: "POST", headers: authJsonHeaders(),
-      body: JSON.stringify(batchPublicArrivalSavePayload(batch, activeSiteId, date, clientMutationId)) });
+      body: JSON.stringify(batchPublicArrivalSavePayload(batch, activeSiteId, date, clientMutationId, target)) });
     const result = await response.json().catch(() => ({}));
     if (!isNewCustomerSessionCurrent(session, state.user) || contextRef.current !== requestContext) throw new Error("登录或场地已变化，请重新打开批次核对保存结果。");
     if (!response.ok || !result.ok) throw Object.assign(new Error(result.error || "展示日期保存失败，请重试。"), { status: response.status, code: result.code });
@@ -320,7 +334,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           revenue={revenueAvailable ? salesStats(selectedBatch.id) : null}
           loading={revenueLoading} error={revenueError} onRetry={() => setRevenueRetry(value => value + 1)}
           onEdit={permission.canUpdate ? () => beginEdit(selectedBatch) : undefined}
-          onPublicArrival={permission.canUpdate && canEditBatch(selectedBatch) ? () => setPublicDateEditing(selectedBatch) : undefined}
+          onPublicArrival={canSetArrival ? () => setPublicDateEditing(selectedBatch) : undefined}
           onProcurement={permission.canUpdate ? () => beginEdit(selectedBatch, true) : undefined} />
           {(canReceive || selectedBatch.intakeMode === "direct") && (
             <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-4">
@@ -372,7 +386,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
               </div>
             ),
           },
-          { key: "arrivalDate", title: "到货日期", width: "10rem", render: (r) => <div className="space-y-1 whitespace-nowrap tabular-nums"><div>实际 {r.arrivalDate}</div><div className="text-xs text-muted-foreground">小程序 {batchPublicArrivalDate(r)}</div></div> },
+          { key: "arrivalDate", title: "到货日期", width: "10rem", render: (r) => <div className="space-y-1 whitespace-nowrap tabular-nums"><div>实际 {r.arrivalDate}</div>{arrivalDisplay(r)}</div> },
           {
             key: "totalCost",
             title: "采购成本",
@@ -431,7 +445,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                   <div className="font-semibold text-foreground">{row.batchNo}</div>
                   <div className="mt-0.5 truncate text-sm text-muted-foreground">{row.supplier || "未填写供应商"}</div>
                 </div>
-                <div className="shrink-0 space-y-1 text-right text-xs text-muted-foreground"><div>实际 {row.arrivalDate || "—"}</div><div>小程序 {batchPublicArrivalDate(row) || "—"}</div></div>
+                <div className="shrink-0 space-y-1 text-right text-xs text-muted-foreground"><div>实际 {row.arrivalDate || "—"}</div>{arrivalDisplay(row)}</div>
               </div>
               <div className="rounded-lg border bg-muted/20 p-3">
                 <div className="text-xs text-muted-foreground">销售净额</div>
@@ -475,7 +489,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
               <DropdownMenuContent align="end">
                 {canReceive && lossPermission.canCreate && <DropdownMenuItem className="min-h-10" onSelect={() => openReceiving(row.id, "arrival_dead")}>登记到货报损</DropdownMenuItem>}
                 {permission.canUpdate && <DropdownMenuItem className="min-h-10" onSelect={() => beginEdit(row)}>{canEditBatch(row) ? row.intakeMode === "direct" ? "采购资料与核算成本" : "编辑批次" : "查看批次资料"}</DropdownMenuItem>}
-                {permission.canUpdate && canEditBatch(row) && <DropdownMenuItem className="min-h-10" onSelect={() => setPublicDateEditing(row)}>设置小程序展示日期</DropdownMenuItem>}
+                {canSetArrival && <DropdownMenuItem className="min-h-10" onSelect={() => setPublicDateEditing(row)}>设置小程序展示日期</DropdownMenuItem>}
                 {permission.canDelete && canEditBatch(row) && <DropdownMenuItem className="min-h-10" variant="destructive" onSelect={() => setDel(row)}>删除批次</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>}
@@ -488,10 +502,10 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
 
       {packingBatchId && <BatchFishPackingDialog key={`${contextKey}:${packingBatchId}`} batchId={packingBatchId} onClose={() => setPackingBatchId("")} onSaved={() => setRevenueRetry(value => value + 1)} />}
 
-      {publicDateEditing && <BatchPublicArrivalDialog key={`${contextKey}:${publicDateEditing.id}`} batch={publicDateEditing} onClose={() => setPublicDateEditing(null)} onSave={savePublicArrival} />}
+      {canSetArrival && publicDateEditing && <BatchPublicArrivalDialog siteId={activeSiteId} key={`${contextKey}:${publicDateEditing.id}`} batch={publicDateEditing} onClose={() => setPublicDateEditing(null)} onSave={savePublicArrival} />}
       {receivingBatchId && <BatchReceivingDialog key={`${contextKey}:${receivingBatchId}`} initialBatchId={receivingBatchId} initialDisposition={receivingDisposition} onClose={() => setReceivingBatchId("")} onSaved={() => setRevenueRetry(value => value + 1)} onEditBatch={permission.canUpdate ? id => { const batch = state.batches.find(item => item.id === id); if (batch) beginEdit(batch, true); } : undefined} />}
 
-      {purchaseEditing && !purchaseEditing.id && <BatchCreateDialog batch={purchaseEditing} onClose={() => setPurchaseEditing(null)} onSave={async change => { await submitBatch(change); setPurchaseEditing(null); toast.success("批次已创建，可直接入库活鱼或登记到货报损"); }} />}
+      {purchaseEditing && !purchaseEditing.id && <BatchCreateDialog isAdmin={permission.isAdmin} batch={purchaseEditing} onClose={() => setPurchaseEditing(null)} onSave={async change => { await submitBatch(change); setPurchaseEditing(null); toast.success("批次已创建，可直接入库活鱼或登记到货报损"); }} />}
       {purchaseEditing?.id && <PurchaseBatchEditor key={`${contextKey}:${purchaseEditing.id || "new"}`} batch={purchaseEditing} products={state.products} isAdmin={permission.isAdmin} hasReceived={received(state.batches.find(item => item.id === purchaseEditing.id) || purchaseEditing)}
         arrivalDateMax={purchaseEditing.id && earliestStockInDate(purchaseEditing.id) && earliestStockInDate(purchaseEditing.id)! < today ? earliestStockInDate(purchaseEditing.id)! : today}
         arrivalDateUnavailable={Boolean(purchaseEditing.id) && (!revenueAvailable || revenueLoading || Boolean(revenueError))}
@@ -536,7 +550,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                     <p className="text-xs text-muted-foreground">最早入库日期尚未加载，暂不能修改到货日期。</p>
                   )}
                 </div>
-                <BatchPublicArrivalDateField id="legacy-batch-public-arrival" arrivalDate={editing.arrivalDate} value={editing.publicArrivalDate} onChange={publicArrivalDate => setEditing({ ...editing, publicArrivalDate })} />
+                <BatchPublicArrivalDateField readOnly={!canSetArrival} id="legacy-batch-public-arrival" arrivalDate={editing.arrivalDate} value={editing.publicArrivalDate} onChange={publicArrivalDate => setEditing({ ...editing, publicArrivalDate })} />
               </div>
               <div className="grid gap-2">
                 <Label>供应商<span className="text-red-600"> *</span></Label>

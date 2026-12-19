@@ -27,3 +27,12 @@ test("display date validates strictly without inheriting actual-arrival today or
   }
   assert.match(purchaseBasicError({ ...batch, arrivalDate: "2026-12-09", publicArrivalDate: "2026-12-01" }, "2026-12-07"), /不能晚于今天/);
 });
+
+test("a scoped change sends only its identity and preserves both version checks", () => {
+  const target = { scope: "fish", id: "fish-1", value: "2026-02-01", name: "鱼只" };
+  const request = batchPublicArrivalSavePayload(batch, "nanjing", "", "clear-fish", target);
+  assert.deepEqual(request.target, { scope: "fish", id: "fish-1" });
+  assert.deepEqual(request.batch, { publicArrivalDate: "" });
+  assert.equal(request.expectedRevision, 7);
+  assert.equal(request.expectedReceivingRevision, 3);
+});

@@ -18,9 +18,30 @@ export function normalizePublicArrivalDate(value) {
   return date;
 }
 
+function storedDate(value) {
+  const date = typeof value === "string" ? value.trim() : "";
+  return validDate(date) ? date : "";
+}
+
+function overrideDate(dates, id) {
+  return dates && id && Object.hasOwn(dates, id) ? storedDate(dates[id]) : "";
+}
+
+// Resolve each level against this batch only. Keeping the source alongside the
+// date lets the admin preview distinguish an explicit date from an inherited one.
+export function resolvePublicArrivalDate(batch, item, product) {
+  const overrides = batch?.publicArrivalOverrides;
+  const fishDate = overrideDate(overrides?.fish, item?.id);
+  if (fishDate) return { date: fishDate, scope: "fish" };
+  const productDate = overrideDate(overrides?.product, item?.productId);
+  if (productDate) return { date: productDate, scope: "product" };
+  const speciesDate = overrideDate(overrides?.species, product?.speciesId);
+  if (speciesDate) return { date: speciesDate, scope: "species" };
+  const batchDate = storedDate(batch?.publicArrivalDate);
+  if (batchDate) return { date: batchDate, scope: "batch" };
+  return { date: storedDate(batch?.arrivalDate) || String(item?.inDate ?? ""), scope: "actual" };
+}
+
 export function batchPublicArrivalDate(batch = {}) {
-  const display = typeof batch?.publicArrivalDate === "string" ? batch.publicArrivalDate.trim() : "";
-  if (validDate(display)) return display;
-  const actual = typeof batch?.arrivalDate === "string" ? batch.arrivalDate.trim() : "";
-  return validDate(actual) ? actual : "";
+  return resolvePublicArrivalDate(batch).date;
 }

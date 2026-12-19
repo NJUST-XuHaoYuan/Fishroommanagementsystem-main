@@ -1747,7 +1747,7 @@ function buildPublicCatalog(state = {}, siteId = ALL_SITE_ID) {
   const latestMediaByStockId = selection.latestMediaByStockId;
   const completeCategoryMajorMap = selection.completeCategoryMajorMap;
   const sellableStock = publicCatalogStockWithArrivalDates(
-    Array.isArray(scopedState.stock) ? scopedState.stock : [], state.batches
+    Array.isArray(scopedState.stock) ? scopedState.stock : [], state.batches, products
   );
   const siteNames = new Map(getSitesFromState(scopedState).map((site) => [site.id, site.name]));
   const specimenGroupKeys = publicSpecimenGroupKeys(
