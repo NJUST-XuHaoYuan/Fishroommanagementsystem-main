@@ -110,8 +110,7 @@ Page({
     });
 
     try {
-      const catalog = useCache ? app.globalData.catalog : await fetchCatalog();
-      const viewModel = useCache ? cachedViewModel : buildViewModel(catalog);
+      const viewModel = useCache ? cachedViewModel : buildViewModel(await fetchCatalog());
       if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return;
       const product = productId ? findProduct(viewModel, productId) : null;
       const species = speciesId
@@ -129,7 +128,7 @@ Page({
         priceNote: product.priceNote
       } : species;
 
-      app.globalData.catalog = catalog;
+      app.globalData.catalog = viewModel.catalog;
       app.globalData.catalogViewModel = viewModel;
       if (!useCache) app.globalData.loadedAt = Date.now();
       this.viewModel = viewModel;

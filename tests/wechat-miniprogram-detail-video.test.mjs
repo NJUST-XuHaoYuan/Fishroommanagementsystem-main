@@ -46,7 +46,8 @@ function records(src = original) {
     videoPreviews: ["", "/short-preview.mp4"]
   }, {
     id: "care-2", stockItemId: "fish-1", sourceType: "dailyLog",
-    date: "2026-09-26T10:00:00Z", text: "缸组养护正文",
+    date: "2026-09-26T10:00:00Z", text: "缸组养护：换水 15%",
+    tankLocation: "房间代号", tankGroupName: "缸组代号", subTankName: "子缸代号", operator: "记录员代号",
     photos: [], videos: ["https://cdn.example/second-original.mp4"],
     videoPreviews: ["/second-short-preview.mp4"]
   }];
@@ -58,7 +59,7 @@ function fixture(bioRecords) {
     species: [{ id: "species-1", name: "Species", category: "Fish" }],
     products: [{ id: "product-1", speciesId: "species-1", name: "Product", defaultPrice: 100 }],
     stock: [{ id: "fish-1", productId: "product-1", code: "1", notes: "", status: "healthy",
-      inDate: "2026-09-01", tankGroupName: "A", subTankName: "1" }],
+      siteId: "nanjing", inDate: "2026-09-01", tankGroupName: "缸组代号", subTankName: "子缸代号" }],
     bioRecords
   };
 }
@@ -115,7 +116,7 @@ async function harness({ previewMode = "normal" } = {}) {
   page.onShow();
   await page.loadDetail("fish-1");
   return {
-    page, calls, timers,
+    page, calls, timers, app,
     setRecords(value) { currentRecords = value; },
     deferNextCatalog(promise) { deferCatalog = promise; }
   };
@@ -141,7 +142,7 @@ test("timeline retains every record and original video, pairing posters before r
   assert.equal(timeline.length, 3, "arrival and both maintenance records remain visible");
   const observation = timeline.find((item) => item.id === "observation-1");
   assert.equal(observation.text, "观察记录正文");
-  assert.equal(observation.operator, "店员");
+  assert.ok(!Object.hasOwn(observation, "operator"));
   assert.deepEqual(plain(observation.videos), [origin + original]);
   assert.equal(observation.videoItems.length, 1);
   assert.equal(observation.videoItems[0].index, 1);
@@ -149,11 +150,29 @@ test("timeline retains every record and original video, pairing posters before r
   assert.equal(observation.videoItems[0].poster, origin + poster);
   assert.ok(!JSON.stringify(observation.videoItems).includes("short-preview"));
   const care = timeline.find((item) => item.id === "care-2");
-  assert.equal(care.text, "缸组养护正文");
+  assert.equal(care.text, "换水 15%");
   assert.equal(care.videoItems[0].src, "https://cdn.example/second-original.mp4");
   assert.equal(care.videoItems[0].poster, "", "a video without a cover must still be playable");
   const photoFallback = catalog.normalizeTimeline([{ ...records()[0], videoPosters: [] }]);
   assert.equal(photoFallback[0].videoItems[0].poster, origin + "/photo.jpg");
+});
+
+test("detail, shared cache and timeline hide internal positions and operators, including legacy payloads", async () => {
+  const { page, calls, app, setRecords } = await harness();
+  assert.equal(page.data.specimen.siteName, "南京");
+  assert.equal(page.data.specimen.arrivalDate, "2026-09-01");
+  assert.deepEqual(plain(page.data.timeline.map((event) => event.title)), ["入库", "观察/治疗记录", "日常养护"]);
+  const dailyCare = { ...records()[1], sourceType: "dailyCare", text: "换水 15%" };
+  setRecords([dailyCare, { id: "move", date: "2026-09-30", text: "移缸：原缸代号 → 新缸代号" }]);
+  await page.loadDetail("fish-1");
+  assert.equal(calls.catalog, 1, "the second load reads the shared in-memory cache");
+  assert.equal(page.data.timeline[1].title, "日常养护");
+  assert.equal(page.data.timeline[1].text, "换水 15%");
+  assert.doesNotMatch(JSON.stringify([app.globalData, calls.updates, page.data]),
+    /tankGroupName|subTankName|tankLocation|operator|contextText|"location"|代号|店员|到店在缸|缸组养护/);
+  assert.doesNotMatch(template, /缸位|操作人|缸组|\.location|\.contextText|\.operator/);
+  assert.equal(template.match(/class="info-item"/g).length, 3);
+  page.onUnload();
 });
 
 test("a tap immediately opens only the selected original; pending duplicate taps cannot open extra viewers", async () => {

@@ -224,10 +224,10 @@ const databaseFixture = {
   },
 };
 
-for (const id of ["group-one", "group-two", "group-different-history"]) {
+for (const id of ["group-one", "group-two", "group-different-history", "group-private-note"]) {
   databaseFixture.state.stock.push({
     id, code: id, productId: "eligibility-tang", siteId: "nanjing", subTankId: "tank-nj",
-    status: "healthy", inDate: "2026-08-01", basePrice: 610, batchId: "same-batch", notes: " 单侧腹鳍短\n已开口 ",
+    status: "healthy", inDate: "2026-08-01", basePrice: 610, batchId: "same-batch", notes: id === "group-private-note" ? "养护缸位：private-address" : " 单侧腹鳍短\n已开口 ",
   });
   databaseFixture.state.bioRecords.push({
     id: `record-${id}`, stockItemId: id, date: "2026-09-01", text: "Shared care",
@@ -418,7 +418,7 @@ test("public stock labels follow the current tank's city and match every scoped 
   assert.equal(currentCityDetail.response.status, 200);
 });
 
-test("location fields survive cached projections while the public stock whitelist stays narrow", async () => {
+test("cached public stock keeps city filters without internal tank locations", async () => {
   const first = await publicGet("/api/public/catalog?siteId=all");
   const second = await publicGet("/api/public/catalog?siteId=all");
   assert.equal(first.response.status, 200);
@@ -426,7 +426,7 @@ test("location fields survive cached projections while the public stock whitelis
   assert.deepEqual(second.body.catalog.stock, first.body.catalog.stock);
   const publicKeys = [
     "id", "productId", "siteId", "siteName", "code", "notes", "specimenGroupKey",
-    "status", "inDate", "basePrice", "tankGroupName", "subTankName", "tankLocation",
+    "status", "inDate", "basePrice",
   ].sort();
   for (const item of second.body.catalog.stock) {
     assert.deepEqual(Object.keys(item).sort(), publicKeys);
@@ -459,6 +459,8 @@ test("catalog publishes only the authorized fish note while protecting unrelated
   assert.notEqual(find("group-one").specimenGroupKey, find("group-different-history").specimenGroupKey);
   assert.equal(body.catalog.bioRecords.filter((record) => record.stockItemId === "group-different-history").length, 1);
   assert.equal(find("group-one").notes, "单侧腹鳍短\n已开口");
+  assert.equal(find("group-private-note").notes, "");
+  assert.equal(find("group-private-note").specimenGroupKey, "", "redacted notes do not turn a unique fish into a grouped fish");
   assert.equal(find("group-one").purchasePrice, undefined);
   assert.equal(find("released-cancelled").notes, "");
   assert.doesNotMatch(JSON.stringify(body), /PRIVATE CUSTOMER NOTE|PRIVATE PRODUCT NOTE/);

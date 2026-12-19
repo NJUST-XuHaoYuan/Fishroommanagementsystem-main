@@ -96,16 +96,15 @@ Page({
     });
 
     try {
-      const catalog = useCache ? app.globalData.catalog : await fetchCatalog();
-      const fullViewModel = useCache ? cachedViewModel : buildViewModel(catalog);
+      const fullViewModel = useCache ? cachedViewModel : buildViewModel(await fetchCatalog());
       if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return;
       const categoryInfo = fullViewModel.categories.find((item) => item.key === categoryKey);
       if (!categoryInfo) throw new Error("这个小类当前没有公开可选商品");
 
-      app.globalData.catalog = catalog;
+      app.globalData.catalog = fullViewModel.catalog;
       app.globalData.catalogViewModel = fullViewModel;
       if (!useCache) app.globalData.loadedAt = Date.now();
-      this.catalog = catalog;
+      this.catalog = fullViewModel.catalog;
       this.fullViewModel = fullViewModel;
       this.applySiteFilter();
       this.setData({ loading: false, refreshing: false, error: "" });

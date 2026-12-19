@@ -61,7 +61,7 @@ test("hiding a tank log hides all synced fish copies; legacy content edit retain
   let state = await s.readPersistedState();
   assert.equal(state.logs[0].publicHidden, true);
   assert.ok(state.bioRecords.filter(row => row.sourceLogId === "tank-log").every(row => row.publicHidden));
-  assert.ok((await s.history("follower")).body.bioRecords.every(row => row.sourceType !== "dailyLog"));
+  assert.ok((await s.history("follower")).body.bioRecords.every(row => row.id !== "copy-follower"));
   const edited = { ...state.logs[0], notes: "后来补充的备注", publicHidden: false };
   ok(await s.request("/api/daily-logs/save", { token: s.staff, body: { log: edited } }));
   state = await s.readPersistedState();
@@ -131,4 +131,42 @@ test("a revoked account cannot use a previous login token to change public visib
   const before = await s.readPersistedState();
   assert.equal((await s.save(hide("new-video"))).response.status, 403);
   assert.deepEqual(await s.readPersistedState(), before);
+});
+
+test("public catalog and history omit private fields, including cached media and legacy text, without changing staff records", async t => {
+  const data = fixture();
+  const snapshot = {
+    tankGroupName: "PRIVATE_GROUP", subTankName: "PRIVATE_SUB", tankLocation: "PRIVATE_ROOM",
+    tankGroupId: "group-n", subTankId: "tank-n", operator: "PRIVATE_STAFF",
+  };
+  data.state.stock[0].notes = "已开口；养护缸位：PRIVATE_SUB；操作人：PRIVATE_STAFF";
+  Object.assign(data.state.bioRecords[1], snapshot, {
+    text: "正常摄食；操作人：PRIVATE_STAFF；记录缸位：PRIVATE_ROOM / PRIVATE_GROUP / PRIVATE_SUB",
+  });
+  data.state.bioRecords.push({
+    id: "legacy-move", siteId: "nanjing", stockItemId: "follower", date: "2026-11-01T12:30:00",
+    text: "移缸：PRIVATE_ORIGIN → PRIVATE_DESTINATION", photos: [], videos: [],
+  });
+  const s = await setup(t, data);
+  for (let i = 0; i < 2; i++) {
+    const catalog = await s.catalog(); ok(catalog);
+    const history = await s.history("follower"); ok(history);
+    const fish = catalog.body.catalog.stock.find(row => row.id === "follower");
+    assert.equal(fish.notes, "已开口");
+    assert.equal(fish.siteId, "nanjing");
+    const latest = catalog.body.catalog.bioRecords.find(row => row.stockItemId === fish.id);
+    assert.equal(latest.text, "正常摄食");
+    assert.equal(latest.videoCount, 1);
+    assert.ok(latest.videos.length);
+    assert.equal(history.body.bioRecords.find(row => row.id === latest.id).text, latest.text);
+    assert.equal(history.body.bioRecords.find(row => row.id === "legacy-move").text, "养护环境调整");
+    const care = history.body.bioRecords.find(row => row.id === "copy-follower");
+    assert.equal(care.sourceType, "dailyCare");
+    assert.equal(care.text, "换水");
+    assert.doesNotMatch(JSON.stringify([catalog.body, history.body]), /PRIVATE_(?:SUB|GROUP|ROOM|STAFF|ORIGIN|DESTINATION|JY_TANK)|tankGroup|tankLocation|subTank|operator|操作人|缸位|缸组|移缸/);
+  }
+  const internal = await s.request("/api/bio-records?stockItemId=follower", { token: s.staff }); ok(internal);
+  const record = internal.body.bioRecords.find(row => row.id === "new-video");
+  for (const [key, value] of Object.entries(snapshot)) assert.equal(record[key], value, key);
+  assert.equal(record.text, data.state.bioRecords[1].text);
 });

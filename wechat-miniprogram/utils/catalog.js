@@ -17,6 +17,17 @@ function text(value) {
   return String(value || "").trim();
 }
 
+// Older API responses also embedded the location in the display string.
+function publicText(item, field) {
+  const content = text(item[field]).replace(/^缸组养护\s*[:：]\s*/, "");
+  if (/缸组|子缸|缸位|移缸|回缸|治疗桶|操作人|操作员|记录人/.test(content) ||
+    [item.tankGroupName, item.subTankName, item.tankLocation, item.operator]
+      .some((value) => text(value) && !/^\d+$/.test(text(value)) && content.includes(text(value)))) {
+    return field === "notes" ? "" : "日常养护记录";
+  }
+  return content;
+}
+
 function number(value) {
   const next = Number(value || 0);
   return Number.isFinite(next) ? next : 0;
@@ -73,13 +84,6 @@ function representativeSpecimen(specimens) {
     .sort(compareMediaRecency)[0] || null;
 }
 
-function stockLocation(stock) {
-  const group = text(stock && stock.tankGroupName);
-  const sub = text(stock && stock.subTankName);
-  if (group && sub) return `${group} / ${sub}`;
-  return group || sub || text(stock && stock.tankLocation) || "到店在缸";
-}
-
 function statusLabel(status) {
   if (status === "feeding") return "已开口";
   if (status === "sick") return "观察中";
@@ -117,7 +121,7 @@ function groupSpecimens(specimens) {
     const individuallyIdentified = Boolean(specimen.code || specimen.notes || !specimen.notesKnown);
     const key = JSON.stringify([
       (!individuallyIdentified && specimen.specimenGroupKey) || `single:${specimen.id}`,
-      specimen.productId, specimen.siteId, specimen.inDate, specimen.location,
+      specimen.productId, specimen.siteId, specimen.inDate,
       specimen.status, specimen.price, specimen.defaultPrice,
       specimen.image, specimen.previewVideo,
     ]);
@@ -241,15 +245,13 @@ function normalizeCatalog(value) {
       siteId: text(item.siteId),
       siteName: SITE_NAMES[text(item.siteId)] || text(item.siteName) || "所在地待确认",
       code: text(item.code),
-      notes: text(item.notes),
-      notesKnown: typeof item.notes === "string",
+      notes: publicText(item, "notes"),
+      // Site filters can rebuild the view from the normalized public cache.
+      notesKnown: item.notesKnown !== false && typeof item.notes === "string",
       specimenGroupKey: text(item.specimenGroupKey),
       status: text(item.status),
       inDate: text(item.inDate),
-      basePrice: number(item.basePrice),
-      tankGroupName: text(item.tankGroupName),
-      subTankName: text(item.subTankName),
-      tankLocation: text(item.tankLocation)
+      basePrice: number(item.basePrice)
     })).filter((item) => item.id && item.productId),
     bioRecords: asArray(catalog.bioRecords).map((item, index) => {
       const photos = asArray(item.photos).map(absoluteUrl).filter(Boolean);
@@ -262,12 +264,8 @@ function normalizeCatalog(value) {
         id: text(item.id) || `fallback-${text(item.stockItemId)}-${index}`,
         stockItemId: text(item.stockItemId),
         date: text(item.date),
-        text: text(item.text),
+        text: publicText(item, "text"),
         sourceType: text(item.sourceType),
-        tankGroupName: text(item.tankGroupName),
-        subTankName: text(item.subTankName),
-        tankLocation: text(item.tankLocation),
-        operator: text(item.operator),
         photoCount: Math.max(number(item.photoCount), photos.length),
         videoCount: Math.max(number(item.videoCount), videos.length),
         photos,
@@ -406,7 +404,6 @@ function buildViewModel(catalog, siteId = "all") {
         inDate: stock.inDate,
         arrivalDate: formatDate(stock.inDate),
         daysInStore: daysSince(stock.inDate),
-        location: stockLocation(stock),
         latestBioText: latestBio ? latestBio.text || "查看照片与视频记录" : "查看维护档案",
         latestBioDate: latestBio ? formatDate(latestBio.date) : "",
         hasPhoto: Boolean(image)
@@ -588,7 +585,7 @@ function normalizeTimeline(records, specimen) {
       date: specimen.inDate,
       dateText: formatDate(specimen.inDate),
       title: "入库",
-      text: `${specimen.location} 建立库存记录`,
+      text: "建立库存记录",
       photos: [],
       videos: [],
       videoItems: []
@@ -613,25 +610,18 @@ function normalizeTimeline(records, specimen) {
     if (photoCount) mediaParts.push(`${photoCount} 张照片`);
     if (videoCount) mediaParts.push(`${videoCount} 个视频`);
     const mediaSummary = mediaParts.join(" · ");
-    const tankParts = unique([
-      text(item.tankLocation),
-      text(item.tankGroupName),
-      text(item.subTankName)
-    ]);
-    const isDailyLog = item.sourceType === "dailyLog";
+    const isDailyCare = item.sourceType === "dailyCare" || item.sourceType === "dailyLog";
     return {
       id: recordId,
       date: text(item.date),
       dateText: formatDateTime(item.date),
-      title: isDailyLog ? "缸组养护" : "观察/治疗记录",
-      text: text(item.text) || (mediaSummary ? `本次记录包含 ${mediaSummary}` : "本次记录未填写文字内容"),
-      contextText: tankParts.length ? `${isDailyLog ? "养护缸位" : "记录缸位"}：${tankParts.join(" / ")}` : "",
+      title: isDailyCare ? "日常养护" : "观察/治疗记录",
+      text: publicText(item, "text") || (mediaSummary ? `本次记录包含 ${mediaSummary}` : "本次记录未填写文字内容"),
       mediaSummary,
       mediaUnavailable: photoCount > photos.length || videoCount > videos.length,
       photos,
       videos,
-      videoItems,
-      operator: text(item.operator)
+      videoItems
     };
   }).sort((a, b) => a.date.localeCompare(b.date)).forEach((item) => events.push(item));
   return events;

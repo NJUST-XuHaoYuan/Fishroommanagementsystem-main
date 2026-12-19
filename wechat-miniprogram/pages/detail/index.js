@@ -77,7 +77,7 @@ Page({
     const catalog = await fetchCatalog();
     const viewModel = buildViewModel(catalog);
     if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return null;
-    app.globalData.catalog = catalog;
+    app.globalData.catalog = viewModel.catalog;
     app.globalData.catalogViewModel = viewModel;
     app.globalData.loadedAt = Date.now();
     return viewModel;

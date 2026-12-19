@@ -205,6 +205,7 @@ import {
   PURCHASE_BATCH_DETAIL_SQL,
   PURCHASE_BATCH_ORDER_DETAIL_SQL,
 } from "./purchase-batch-details.mjs";
+import { publicCareText, publicStockNotes } from "./public-care-text.mjs";
 import { PUBLIC_SPECIMEN_HISTORY_SQL, publicSpecimenGroupKeys } from "./public-specimen-groups.mjs";
 import { resolveAssistantSiteScope } from "./assistant-site-scope.mjs";
 import {
@@ -1534,10 +1535,6 @@ function publicVideoDerivativeUrl(source, kind) {
   }
 }
 
-function publicBioRecordText(value) {
-  return clampText(String(value ?? "").replace(/[；。]?备注[:：].*$/u, ""), 220);
-}
-
 function publicBioRecordPayload(record = {}, media = {}) {
   const photos = media.photos ?? publicMediaUrls(record?.photos, 6);
   const videos = media.videos ?? publicMediaUrls(record?.videos, 3);
@@ -1557,12 +1554,8 @@ function publicBioRecordPayload(record = {}, media = {}) {
     id: String(record?.id ?? ""),
     stockItemId: String(record?.stockItemId ?? ""),
     date: String(record?.date ?? ""),
-    text: publicBioRecordText(record?.text ?? ""),
-    sourceType: String(record?.sourceType ?? ""),
-    tankGroupName: String(record?.tankGroupName ?? ""),
-    subTankName: String(record?.subTankName ?? ""),
-    tankLocation: String(record?.tankLocation ?? ""),
-    operator: String(record?.operator ?? ""),
+    text: clampText(publicCareText(record), 220),
+    sourceType: record?.sourceType === "dailyLog" ? "dailyCare" : "care",
     photoCount: photos.length,
     videoCount: videos.length,
     photos: photos.map(publicCatalogMediaUrl),
@@ -1804,6 +1797,7 @@ function buildPublicCatalog(state = {}, siteId = ALL_SITE_ID) {
       })),
     stock: sellableStock.map((item) => {
       const tank = findSubTank(scopedState, item?.subTankId);
+      const notes = publicStockNotes(item, tank);
       const effectiveSiteId = stockSiteId(scopedState, item);
       return {
         id: String(item?.id ?? ""),
@@ -1811,14 +1805,13 @@ function buildPublicCatalog(state = {}, siteId = ALL_SITE_ID) {
         siteId: effectiveSiteId,
         siteName: siteNames.get(effectiveSiteId) || effectiveSiteId,
         code: String(item?.code ?? ""),
-        notes: typeof item?.notes === "string" ? item.notes.trim() : "",
-        specimenGroupKey: specimenGroupKeys.get(String(item?.id ?? "")) || "",
+        notes,
+        // A fish with a private note must still be listed individually.
+        specimenGroupKey: !notes && String(item?.notes ?? "").trim()
+          ? "" : specimenGroupKeys.get(String(item?.id ?? "")) || "",
         status: item?.status === "feeding" ? "feeding" : "healthy",
         inDate: String(item?.inDate ?? ""),
         basePrice: Number(item?.basePrice ?? 0),
-        tankGroupName: String(tank?.group?.name ?? ""),
-        subTankName: String(tank?.subTank?.name ?? ""),
-        tankLocation: String(tank?.group?.location ?? ""),
       };
     }),
     bioRecords: [...latestMediaByStockId]

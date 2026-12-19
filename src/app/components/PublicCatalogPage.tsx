@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
 import brandLogo from "../../assets/marine-forest-logo.jpg";
-import { ArrowRight, Camera, Check, ClipboardCheck, ClipboardList, Clock, Copy, Hash, Loader2, MapPin, PackageCheck, RefreshCw, X } from "lucide-react";
+import { ArrowRight, Camera, Check, ClipboardCheck, ClipboardList, Clock, Copy, Hash, Loader2, PackageCheck, RefreshCw, X } from "lucide-react";
 import { Product, Species, StockItem, BioRecord } from "../store";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { buildPublicSelectionCode } from "../utils/publicSelectionCode";
@@ -17,14 +17,10 @@ type PublicCatalogData = {
 type PublicProduct = Pick<Product, "id" | "speciesId" | "name" | "size" | "origin" | "imageUrl" | "defaultPrice">;
 
 type PublicStockItem = Pick<StockItem, "id" | "productId" | "status" | "inDate"> &
-  Partial<Pick<StockItem, "sold" | "lost" | "basePrice" | "code">> & {
-    tankGroupName?: string;
-    subTankName?: string;
-    tankLocation?: string;
-  };
+  Partial<Pick<StockItem, "sold" | "lost" | "basePrice" | "code">>;
 
 type PublicBioRecord = Pick<BioRecord, "id" | "stockItemId" | "date" | "text"> &
-  Partial<Pick<BioRecord, "photos" | "videos" | "sourceType" | "tankGroupName" | "subTankName" | "operator">>;
+  Partial<Pick<BioRecord, "photos" | "videos">> & { sourceType?: string };
 
 type PremiumCategoryKey =
   | "clownfish"
@@ -88,7 +84,6 @@ type Specimen = {
   size: string;
   daysInStore: number;
   statusLabel: string;
-  locationLabel: string;
   arrivalDate: string;
   available: boolean;
 };
@@ -420,20 +415,12 @@ function stockStatusClass(status?: string) {
   return "border-[#1ee6ef]/35 bg-[#1ee6ef]/10 text-[#8deef4]";
 }
 
-function stockLocation(stock?: PublicStockItem) {
-  const group = String(stock?.tankGroupName ?? "").trim();
-  const subTank = String(stock?.subTankName ?? "").trim();
-  if (group && subTank) return `${group} / ${subTank}`;
-  if (group) return group;
-  return String(stock?.tankLocation ?? "").trim() || "到店确认";
-}
-
 function formatBioRecordTime(value?: string) {
   return formatLocalDateTime(value, "待确认");
 }
 
 function isDailyLogRecord(record?: PublicBioRecord) {
-  return String(record?.sourceType ?? "") === "dailyLog";
+  return record?.sourceType === "dailyCare" || record?.sourceType === "dailyLog";
 }
 
 function availabilityForProduct(stock: PublicStockItem[], productId: string) {
@@ -673,7 +660,6 @@ export function PublicCatalogPage() {
           size: product.size || "待确认",
           daysInStore,
           statusLabel: stockStatusLabel(stock?.status),
-          locationLabel: stockLocation(stock),
           arrivalDate: formatDate(stock?.inDate),
           available: Boolean(stock),
         });
@@ -1288,7 +1274,6 @@ export function PublicCatalogPage() {
                             <div className="mt-2.5 grid grid-cols-2 gap-x-2.5 gap-y-1.5 text-xs text-[#a9bfce]">
                               <SpecLine label="尺寸" value={specimen.size} />
                               <SpecLine label="状态" value={specimen.statusLabel} />
-                              <SpecLine label="缸位" value={specimen.locationLabel} />
                               <SpecLine label="到货" value={specimen.arrivalDate} />
                             </div>
                           </div>
@@ -1420,7 +1405,7 @@ function PublicBioTimeline({ events }: { events: PublicBioTimelineEvent[] }) {
               const isStockIn = event.type === "stock_in";
               const record = event.type === "record" ? event.record : undefined;
               const isDailyLog = isDailyLogRecord(record);
-              const label = isStockIn ? "入库" : isDailyLog ? "缸组养护" : "观察/治疗记录";
+              const label = isStockIn ? "入库" : isDailyLog ? "日常养护" : "观察/治疗记录";
               const icon = isStockIn ? (
                 <PackageCheck className="size-3.5" />
               ) : isDailyLog ? (
@@ -1450,14 +1435,6 @@ function PublicBioTimeline({ events }: { events: PublicBioTimelineEvent[] }) {
                     {!isStockIn && (
                       <>
                         {record?.text && <p className="text-white">{record.text}</p>}
-                        {isDailyLog && (
-                          <p className="mt-1 text-xs text-[#8deef4]">
-                            来自养护日志
-                            {record?.tankGroupName ? ` · ${record.tankGroupName}` : ""}
-                            {record?.subTankName ? ` / ${record.subTankName}` : ""}
-                            {record?.operator ? ` · ${record.operator}` : ""}
-                          </p>
-                        )}
                         {Array.isArray(record?.photos) && record.photos.length > 0 && (
                           <div className="mt-3 flex flex-wrap gap-2">
                             {record.photos.slice(0, 4).map((src, photoIndex) => (
@@ -1604,7 +1581,6 @@ function SpecimenDetailPanel({
               {latestBio?.date && (
                 <div className="mt-2 text-xs text-[#a99554]">
                   {formatBioRecordTime(latestBio.date)}
-                  {latestBio.operator ? ` · ${latestBio.operator}` : ""}
                 </div>
               )}
             </div>
@@ -1622,10 +1598,6 @@ function SpecimenDetailPanel({
               <span className="inline-flex items-center gap-1.5">
                 <Hash className="size-3.5 text-[#1ee6ef]" />
                 {specimen.id}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <MapPin className="size-3.5 text-[#d3b56f]" />
-                {specimen.locationLabel}
               </span>
             </div>
 
@@ -1661,7 +1633,6 @@ function SpecimenDetailPanel({
               <DetailTile label="状态" value={specimen.statusLabel} />
               <DetailTile label="到货日期" value={specimen.arrivalDate} />
               <DetailTile label="到货天数" value={`${specimen.daysInStore} 天`} />
-              <DetailTile label="缸位" value={specimen.locationLabel} />
               <DetailTile label="售价" value={formatMoney(specimen.price)} />
               <DetailTile label="产地" value={specimen.product.origin || "待确认"} />
             </div>
@@ -1695,10 +1666,6 @@ function SpecimenDetailPanel({
         <span className="inline-flex items-center gap-1.5">
           <Hash className="size-3.5 text-[#1ee6ef]" />
           {specimen.id}
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <MapPin className="size-3.5 text-[#d3b56f]" />
-          {specimen.locationLabel}
         </span>
       </div>
 
@@ -1734,7 +1701,6 @@ function SpecimenDetailPanel({
         <DetailTile label="状态" value={specimen.statusLabel} />
         <DetailTile label="到货日期" value={specimen.arrivalDate} />
         <DetailTile label="到货天数" value={`${specimen.daysInStore} 天`} />
-        <DetailTile label="缸位" value={specimen.locationLabel} />
         <DetailTile label="售价" value={formatMoney(specimen.price)} />
         <DetailTile label="产地" value={specimen.product.origin || "待确认"} />
       </div>
@@ -1750,7 +1716,6 @@ function SpecimenDetailPanel({
         {latestBio?.date && (
           <div className="mt-2 text-xs text-[#a99554]">
             {formatBioRecordTime(latestBio.date)}
-            {latestBio.operator ? ` · ${latestBio.operator}` : ""}
           </div>
         )}
       </div>

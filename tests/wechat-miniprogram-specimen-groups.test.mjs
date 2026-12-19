@@ -68,7 +68,7 @@ test("legacy keys and differences in full history or visible fields never collap
   assert.equal(catalog.groupSpecimens(model.specimens.map((item) => ({ ...item, specimenGroupKey: "" }))).length, 3);
   for (const change of [
     { specimenGroupKey: "different-full-history" }, { price: 160 }, { status: "healthy" },
-    { inDate: "2026-08-02" }, { location: "B / 2" }, { previewVideo: "/different.mp4" },
+    { inDate: "2026-08-02" }, { siteId: "jiangyin" }, { previewVideo: "/different.mp4" },
   ]) {
     const specimens = model.specimens.map((item, index) => index === 0 ? { ...item, ...change } : item);
     assert.equal(catalog.groupSpecimens(specimens).length, 2, JSON.stringify(change));
@@ -161,6 +161,8 @@ test("numbered or individually noted fish remain separate even when the full his
   assert.equal(catalog.groupSpecimens(catalog.buildViewModel(data).specimens).length, 3);
   data.stock.forEach((item) => { delete item.notes; });
   assert.equal(catalog.groupSpecimens(catalog.buildViewModel(data).specimens).length, 3, "legacy APIs without notes cannot prove there is no individual note");
+  const cached = catalog.buildViewModel(data).catalog;
+  assert.equal(catalog.groupSpecimens(catalog.buildViewModel(cached).specimens).length, 3, "normalized cache retains unknown note status");
 });
 
 test("stock cards show blue identifiers, red notes and location labels, but no inner city controls, tank position or status filters", async () => {

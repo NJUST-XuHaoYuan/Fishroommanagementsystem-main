@@ -84,16 +84,13 @@ Page({
     });
 
     try {
-      const catalog = useCache ? app.globalData.catalog : await fetchCatalog();
-      const viewModel = useCache
-        ? cachedViewModel
-        : buildViewModel(catalog);
+      const viewModel = useCache ? cachedViewModel : buildViewModel(await fetchCatalog());
       if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return;
 
-      app.globalData.catalog = catalog;
+      app.globalData.catalog = viewModel.catalog;
       app.globalData.catalogViewModel = viewModel;
       if (!useCache) app.globalData.loadedAt = Date.now();
-      this.catalog = catalog;
+      this.catalog = viewModel.catalog;
       this.fullViewModel = viewModel;
       this.applySiteFilter();
       this.setData({ loading: false, refreshing: false });

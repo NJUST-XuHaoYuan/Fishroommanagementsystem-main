@@ -128,6 +128,6 @@ test("public responses do not expose the policy rule lists", () => {
 test("group equality is based on full server-side history while public catalog media stays compact", () => {
   assert.match(catalogRoute, /\$\{PUBLIC_SPECIMEN_HISTORY_SQL\} AS specimen_history_digests/);
   assert.match(catalogBuilder, /publicSpecimenGroupKeys\(\s*sellableStock, state\.specimenHistoryDigests, authTokenSecret/);
-  assert.match(catalogBuilder, /specimenGroupKey: specimenGroupKeys\.get/);
+  assert.match(catalogBuilder, /specimenGroupKey: !notes && String\(item\?\.notes [^\n]+\s+\? "" : specimenGroupKeys\.get/);
   assert.match(catalogBuilder, /bioRecords: \[\.\.\.latestMediaByStockId\]/);
 });
