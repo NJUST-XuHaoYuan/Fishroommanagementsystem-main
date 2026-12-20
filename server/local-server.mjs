@@ -13,7 +13,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
-import { bindCreatedCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer } from "./customer-service.mjs";
+import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
@@ -9197,10 +9197,8 @@ async function manageMiniPoints(client, req, state, customerId, query, gift) {
 }
 
 function requireMembershipLinkPermission(req) {
-  const account = req.auth?.account;
-  const isSales = account?.accessRole === "staff" && hasModulePermission(account, "orders", "create");
-  if (isSales || (account?.accessRole === "admin" && isPersonnelAccountEnabled(account))) return;
-  throw new MembershipError(403, "仅有建单权限的销售或管理员可以处理会员关联");
+  if (canServeSalesCustomers(req.auth?.account, hasModulePermission)) return;
+  throw new MembershipError(403, "仅有建单权限的员工或管理员可以处理会员关联");
 }
 
 async function handleMembershipCustomerDetail(req, res, url) {

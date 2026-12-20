@@ -38,6 +38,7 @@ function fixtureState() {
     salesperson("resigned", "已离职", { employmentStatus: "resigned" }),
     salesperson("viewer", "非销售", { permissions: { customers: { update: true } } }),
     salesperson("finance", "财务", { accessRole: "finance" }),
+    salesperson("finance-only", "无建单权限的财务", { accessRole: "finance", permissions: {} }),
   ];
   fixture.customers = ["majority", "tie", "none", "cancel-only", "reject", "concurrent"].map(id => ({
     id, name: "同名客户", phone: "PRIVATE_PHONE", notes: "PRIVATE_NOTES",
@@ -124,7 +125,7 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
       await sleep(50);
     }
     assert.match(output, /Local Fishroom API\/static server:/);
-    for (const actor of ["admin", "alice", "bob", "viewer"]) {
+    for (const actor of ["admin", "alice", "bob", "viewer", "finance", "finance-only"]) {
       const login = await request("/api/auth/login", null, { username: actor, password: PRICING_TEST_PASSWORD });
       status(login, 200);
       tokens.set(actor, login.body.token);
@@ -218,7 +219,8 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     assert.doesNotMatch(JSON.stringify(alice), /PRIVATE_PHONE|PRIVATE_NOTES|order-majority-|order-tie-/);
     const candidates = alice.candidates.map(entry => entry.id);
     assert.ok(candidates.includes("bob") && candidates.includes("admin"));
-    for (const id of ["viewer", "finance", "resigned", "disabled"]) assert.ok(!candidates.includes(id));
+    assert.ok(candidates.includes("finance"));
+    for (const id of ["viewer", "finance-only", "resigned", "disabled"]) assert.ok(!candidates.includes(id));
   });
   await t.test("single-customer lookup returns only the selected binding and caller ownership", async () => {
     for (const actor of ["alice", "bob", "admin"]) {
@@ -235,7 +237,7 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
     status(await s.apply(null, "majority", "bob"), 401);
     status(await s.apply("admin", "majority", "bob"), 403);
     status(await s.apply("bob", "majority", "admin"), 403);
-    for (const target of ["alice", "disabled", "resigned", "finance", "viewer", "missing"]) {
+    for (const target of ["alice", "disabled", "resigned", "finance-only", "viewer", "missing"]) {
       const result = await s.apply("alice", "majority", target);
       assert.ok([400, 403, 409].includes(result.status), JSON.stringify(result));
     }
@@ -414,6 +416,20 @@ test("salespeople can request an assigned or unassigned member for themselves on
     assert.equal((await binding("tie", "alice")).canTakeOver, false);
     status(await takeover("alice", "tie", "bob", { miniProgramBound: true }), 409);
     assert.deepEqual(await s.requests("tie"), []);
+  });
+
+  await t.test("finance with sales access can take over and hand off a customer only after administrator approval", async () => {
+    assert.equal((await binding("reject", "finance")).canTakeOver, true);
+    assert.equal((await binding("reject", "finance-only")).canTakeOver, false);
+    status(await takeover("finance-only", "reject", "alice"), 403);
+    const { request } = ok(await takeover("finance", "reject", "alice"));
+    status(await s.review("finance", request.id), 403);
+    assert.equal(await ownerId("reject"), "alice");
+    ok(await s.review("admin", request.id));
+    assert.equal(await ownerId("reject"), "finance");
+    const transfer = ok(await s.apply("finance", "reject", "alice")).request;
+    ok(await s.review("admin", transfer.id));
+    assert.equal(await ownerId("reject"), "alice");
   });
 
   await t.test("the authenticated applicant is the sole recipient; pending and rejected requests confer no order rights", async () => {

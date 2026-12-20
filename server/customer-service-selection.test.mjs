@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ensureCustomerOrderOwner } from "./customer-service.mjs";
+import { canServeSalesCustomers, ensureCustomerOrderOwner } from "./customer-service.mjs";
 import { selectCustomerServiceOwners as select } from "./customer-service-selection.mjs";
 
 const personnel = [
@@ -13,6 +13,22 @@ const order = (id, owner, extra = {}) => ({
   status: "completed", date: "2026-12-01", contactPersonnelId: owner, ...extra,
 });
 const state = (orders, extra = {}) => ({ customers: [{ id: "customer" }], personnel, orders, ...extra });
+
+test("membership linking and service transfers require the same sales permission for staff and finance", () => {
+  const allowed = person => canServeSalesCustomers(person, (account, module, action) =>
+    account.permissions?.[module]?.[action] === true);
+  for (const accessRole of ["finance", "staff"]) {
+    const person = { ...personnel[0], accessRole, permissions: { orders: { create: true } } };
+    assert.equal(allowed(person), true);
+    assert.equal(allowed({ ...person, permissions: { orders: { update: true }, finance: { create: true } } }), false);
+    assert.equal(allowed({ ...person, accountEnabled: false }), false);
+    assert.equal(allowed({ ...person, employmentStatus: "resigned" }), false);
+    assert.equal(allowed({ ...person, accessRole: "unknown" }), false);
+  }
+  assert.equal(allowed({ ...personnel[0], accessRole: "admin" }), true);
+  assert.equal(allowed({ ...personnel[0], accessRole: "admin", accountEnabled: false }), false);
+  assert.equal(allowed(null), false);
+});
 
 test("counts non-cancelled orders across sites, regardless of value, items or completion", () => {
   const input = state([

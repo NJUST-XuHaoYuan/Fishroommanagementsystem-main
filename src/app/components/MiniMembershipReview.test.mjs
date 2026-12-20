@@ -37,7 +37,7 @@ const renderPicker = (options) => renderToStaticMarkup(createElement(picker.Memb
   customers, nickname: item.name, recommendations: matches, selectedId: "", query: "", ...options,
 }));
 
-test("only sales with order creation permission and administrators can open membership applications", () => {
+test("staff and finance accounts both need order creation permission for membership links, administrators retain access", () => {
   function render(role, create) {
     const user = { username: "demo", role, account: {
       username: "demo", accessRole: role, accountEnabled: true, permissions: { orders: { create } },
@@ -46,8 +46,8 @@ test("only sales with order creation permission and administrators can open memb
       createElement(review.MiniMembershipReview, { customers })));
   }
   assert.equal(render("staff", false), "");
-  assert.equal(render("finance", true), "");
-  for (const markup of [render("admin", false), render("staff", true)]) {
+  assert.equal(render("finance", false), "");
+  for (const markup of [render("admin", false), render("staff", true), render("finance", true)]) {
     assert.match(markup, /小程序会员关联/);
     assert.doesNotMatch(markup, /小鱼|13800000000|xiaoyu_demo/);
   }

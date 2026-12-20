@@ -2109,7 +2109,7 @@ function AdminApp() {
       .catch((error) => {
         if (cancelled) return;
         console.error("Failed to load authenticated account permissions:", error);
-        if (requestedRole === "staff") {
+        if (requestedRole !== "admin") {
           clearAuthSession();
           setStateBase((current) => userDependencyKey(current.user) === requestedUserKey
             ? { ...current, user: null }

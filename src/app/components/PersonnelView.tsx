@@ -1105,7 +1105,7 @@ export function PersonnelView({ embedded = false }: { embedded?: boolean } = {})
                           <SelectItem value="finance">财务</SelectItem>
                         </SelectContent>
                       </Select>
-                      {editing.accessRole === "finance" && <p className="text-xs leading-5 text-muted-foreground">自动拥有财务登记与核验权限，其他操作按权限配置；仅可处理下方授权区域的数据。</p>}
+                      {editing.accessRole === "finance" && <p className="text-xs leading-5 text-muted-foreground">财务账号保留已配置的员工权限，另可登记和核验款项。仅可处理下方授权区域的数据。</p>}
                     </div>
                     <div className="grid gap-2 sm:col-span-2 lg:col-span-3">
                       <label

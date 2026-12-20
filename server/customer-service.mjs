@@ -3,6 +3,15 @@ import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { resolveNewCustomerOrderOwner } from "./new-customer-approval.mjs";
 import { selectCustomerServiceOwners } from "./customer-service-selection.mjs";
 
+// Finance adds verification duties without taking away an employee's sales
+// permissions. Membership links and customer handoffs use the same eligibility.
+export function canServeSalesCustomers(account, hasPermission) {
+  if (!account || !isPersonnelAccountEnabled(account)) return false;
+  if (account.accessRole === "admin") return true;
+  return (account.accessRole === "staff" || account.accessRole === "finance") &&
+    hasPermission(account, "orders", "create");
+}
+
 // The saved profile is one of the two requirements for a wholesale order exemption.
 export function isWholesaleCustomer(customer) {
   return customer?.customerType === "B";
@@ -238,7 +247,7 @@ async function submit({ client, stateId, customers, actor, people, candidates, s
   const fromName = nameOf(people.get(fromId)) || binding?.owner_name || "";
   let linkKey = null;
   if (takeover) {
-    if (!candidates.has(actor.id)) fail(403, "只有在职且有建单权限的销售或管理员可申请接手");
+    if (!candidates.has(actor.id)) fail(403, "仅有建单权限的在职员工或管理员可申请接手");
     if (Object.hasOwn(body, "toId")) fail(400, "接收人只能是申请人本人");
     if (fromId === actor.id) fail(409, "你已是该客户的专属客服");
     if (body.expectedOwnerId !== fromId) fail(409, "客户的客服已变更，请刷新后重新申请");
@@ -250,7 +259,7 @@ async function submit({ client, stateId, customers, actor, people, candidates, s
   const toId = takeover ? actor.id : requiredId(body.toId);
   if (fromId === toId) fail(400, "请选择其他客服");
   const target = candidates.get(toId);
-  if (!target) fail(409, "接收人不可用，请重新选择在职销售或管理员");
+  if (!target) fail(409, "接收人不可用，请选择有建单权限的在职员工或管理员");
   const { rows: [row] } = await client.query(`INSERT INTO customer_service_requests
     (id, state_id, customer_id, customer_name, from_id, from_name, to_id, to_name, reason, takeover_link_key)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
@@ -337,8 +346,7 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
       }
       const candidates = new Map();
       for (const [id, person] of people) {
-        if (!person || !isPersonnelAccountEnabled(person)) continue;
-        if (person.accessRole !== "admin" && !(person.accessRole === "staff" && hasPermission(person, "orders", "create"))) continue;
+        if (!canServeSalesCustomers(person, hasPermission)) continue;
         candidates.set(id, { id, name: nameOf(person) });
       }
       const context = { client, stateId, customers, actor, people, candidates, linkedCustomerIds, serviceLinkKey, canReview: actor.accessRole === "admin" };

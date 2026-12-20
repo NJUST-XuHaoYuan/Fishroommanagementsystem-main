@@ -1,6 +1,6 @@
 import type { Role } from "../store";
 
-/** Membership association is a sales action; finance bits do not grant it. */
+/** Staff and finance accounts use the same sales permission for membership links. */
 export function canManageMiniMemberships(role: Role | undefined, canCreateOrders: boolean) {
-  return role === "admin" || (role === "staff" && canCreateOrders);
+  return role === "admin" || ((role === "staff" || role === "finance") && canCreateOrders);
 }

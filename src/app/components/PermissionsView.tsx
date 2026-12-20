@@ -348,9 +348,14 @@ export function PermissionsView({ embedded = false }: { embedded?: boolean } = {
                     ? `账号当前已停用，所配权限暂不生效；当前已选 ${permissionCount}/${totalPermissionCount} 项。`
                     : `先勾选需要的权限，再一次保存。当前已选 ${permissionCount}/${totalPermissionCount} 项。`}
                 </p>
-                {selected?.accessRole !== "admin" && <p className="mt-2 text-xs leading-5 text-muted-foreground">{selected?.accessRole === "finance"
-                  ? "财务岗位自动拥有财务登记与核验权限，删除权限需单独授权；其他模块按下方配置。"
-                  : "付款凭证与收退款由财务核验。如需承担财务工作，请先到人员管理将账号角色设为“财务”。"}</p>}
+                {selected?.accessRole !== "admin" && (
+                  <p className="mt-2 text-xs leading-5 text-muted-foreground">
+                    {selected?.accessRole === "finance"
+                      ? "财务账号可登记和核验款项，删除财务记录需单独授权。其他业务按下方配置，与普通账号一致。"
+                      : "付款凭证与收退款由财务核验。如需承担财务工作，请先到人员管理将账号角色设为“财务”。"}
+                    开启“订单管理”的“添加记录”权限后，可关联小程序会员，也可申请改绑。
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" onClick={() => applyAll(true)} disabled={!canEditPermissions}>

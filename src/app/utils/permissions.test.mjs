@@ -150,6 +150,20 @@ test("finance is a scoped non-admin role with registration and verification but 
   assert.equal(permissionsForRole("finance", permissionsWith("finance", "delete")).finance.delete, true);
 });
 
+test("finance accounts retain all configured staff operations with the same restrictions", () => {
+  for (const module of permissionModules.filter((key) => key !== "finance")) {
+    for (const action of ["create", "update", "delete"]) {
+      const configured = permissionsWith(module, action);
+      const staff = permissionsForRole("staff", configured);
+      const finance = permissionsForRole("finance", configured);
+      assert.deepEqual(finance, {
+        ...staff,
+        finance: { create: true, update: true, delete: false },
+      }, module + "." + action);
+    }
+  }
+});
+
 test("legacy staff finance permissions cannot grant verification or finance module access", () => {
   for (const action of ["create", "update", "delete"]) {
     const result = permissionStateForUser({

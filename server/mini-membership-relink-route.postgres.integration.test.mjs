@@ -24,7 +24,7 @@ const ok = result => assert.equal(result.status, 200, JSON.stringify(result.body
 const status = (result, expected) => assert.equal(result.status, expected, JSON.stringify(result.body));
 const APP_ID = "wx0000000000000001";
 const activeCases = ["main", "reject", "retry", "race", "race-decision", "occupied", "occupied-later", "stale", "deleted", "binding-changed", "member-gone", "aba", "revoked-submit", "revoked-review", "target-race-a", "target-race-b"];
-const pendingCases = ["first", "create", "reject", "finance", "revoked", "parallel"];
+const pendingCases = ["first", "create", "reject", "finance", "revoked", "parallel", "finance-sales"];
 async function startFixture(t) {
   const tag = `fishroom-relink-qa-${randomUUID().slice(0, 12)}`, password = randomUUID();
   const applicationName = `${tag}-api`, uploadDir = await mkdtemp(join(tmpdir(), "fishroom-relink-qa-"));
@@ -56,6 +56,7 @@ async function startFixture(t) {
     { ...adminTemplate, id: "revocable-admin", username: "revocable-admin" },
     ...["sales", "sales2", "revocable-sales", "revocable-link"].map(id => ({ ...template, id, username: id, name: id, permissions: { orders: { create: true, update: false, delete: false } } })),
     { ...template, id: "nonsales", username: "nonsales", permissions: { customers: { create: true, update: true, delete: true } } },
+    { ...template, id: "finance-only", username: "finance-only", accessRole: "finance", permissions: { customers: { update: true } } },
     { ...template, id: "finance", username: "finance", accessRole: "finance", permissions: { orders: { create: true }, customers: { update: true }, finance: { create: true, update: true } } },
   ];
   const customerIds = [...activeCases.flatMap(id => [`old-${id}`, `new-${id}`]), ...pendingCases.map(id => `first-${id}`), "shared-target", "spare", "other-customer"];
@@ -142,10 +143,10 @@ const relink = (name, extra = {}) => ({ mutationId: randomUUID(), expectedCustom
 
 test("membership binding and relink approval: real HTTP and isolated PostgreSQL", { skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000 }, async t => {
   const s = await startFixture(t), ledgerBefore = await s.ledgers();
-  await t.test("sales can list pending and first-link without customers.update; finance and nonsales cannot", async () => {
+  await t.test("sales can first-link without customers.update; staff and finance without orders.create cannot", async () => {
     const pendingPath = "/api/customers/mini-memberships";
     ok(await s.request(pendingPath, { token: s.tokens.sales }));
-    for (const role of ["finance", "nonsales"]) {
+    for (const role of ["finance-only", "nonsales"]) {
       status(await s.request(pendingPath, { token: s.tokens[role] }), 403);
       status(await s.firstReview("pending-finance", { action: "link", customerId: "first-finance", accessRole: "admin" }, role), 403);
       status(await s.active("", role), 403);
@@ -158,6 +159,23 @@ test("membership binding and relink approval: real HTTP and isolated PostgreSQL"
     status(await s.firstReview("pending-first", { action: "link", customerId: "spare" }), 409);
     status(await s.firstReview("pending-first", { action: "link", customerId: "spare" }, "admin"), 409);
     assert.equal((await s.memberRow("pending-first")).customer_id, "first-first");
+  });
+  await t.test("finance staff can link customers and request changes, but cannot perform administrative reviews", async () => {
+    ok(await s.request("/api/customers/mini-memberships", { token: s.tokens.finance }));
+    const key = "pending-finance-sales", customerId = "first-finance-sales";
+    status(await s.firstReview(key, { action: "create" }, "finance"), 403);
+    status(await s.firstReview(key, { action: "reject" }, "finance"), 403);
+    ok(await s.firstReview(key, { action: "link", customerId }, "finance"));
+    assert.equal((await s.memberRow(key)).reviewed_by, "finance");
+    const found = await s.active(customerId, "finance"); ok(found);
+    assert.ok(found.body.members.some(row => row.id === s.memberIds[key]));
+    const change = relink("finance", { expectedCustomerId: customerId, targetCustomerId: "first-finance" });
+    status(await s.submit(key, change, "finance-only"), 403);
+    ok(await s.submit(key, change, "finance"));
+    status(await s.review(change.mutationId, { action: "approve" }, "finance"), 403);
+    assert.equal((await s.memberRow(key)).customer_id, customerId);
+    ok(await s.review(change.mutationId));
+    assert.equal((await s.memberRow(key)).customer_id, "first-finance");
   });
   await t.test("first-link create and reject remain admin-only", async () => {
     status(await s.firstReview("pending-create", { action: "create" }), 403);
@@ -193,7 +211,9 @@ test("membership binding and relink approval: real HTTP and isolated PostgreSQL"
     assert.ok(!detail.body.orders.some(order => order.id === "hidden-order"));
     status(await s.request(path + "&targetOrderId=hidden-order", { token: s.tokens.sales }), 403);
     status(await s.request(path + "&targetOrderId=different-customer-order", { token: s.tokens.sales }), 404);
-    status(await s.request(path, { token: s.tokens.finance }), 403);
+    const finance = await s.request(path, { token: s.tokens.finance }); ok(finance);
+    assert.deepEqual(finance.body.orders, detail.body.orders);
+    status(await s.request(path, { token: s.tokens["finance-only"] }), 403);
     status(await s.request(path, { token: s.tokens.nonsales }), 403);
     assert.doesNotMatch(JSON.stringify(detail.body), /PRIVATE_/);
   });
