@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn, execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -19,6 +19,8 @@ const run = promisify(execFile);
 const path = "/api/customers/service-owners";
 const appId = "wx00000000000000a1";
 const membershipPath = "/api/customers/mini-memberships";
+const personalWechatPath = "/api/personnel/service-wechat";
+const serviceContactPath = "/api/mini/service-contact";
 const status = (response, expected) => assert.equal(response.status, expected, JSON.stringify(response.body));
 function ok(response) {
   status(response, 200);
@@ -108,6 +110,9 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
     const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
       method: body ? "POST" : "GET", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
     });
+    if (response.ok && [personalWechatPath, serviceContactPath].includes(endpoint)) {
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+    }
     return { status: response.status, body: await response.json() };
   }
   async function start() {
@@ -160,6 +165,13 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
     },
     originals: fixture,
     addMembership,
+    miniSession: async id => {
+      const token = `mfs_${randomBytes(32).toString("base64url")}`;
+      await pool.query("INSERT INTO mini_customer_sessions(token_hash,customer_id,expires_at) VALUES ($1,$2,now() + interval '1 hour')",
+        [createHash("sha256").update(token).digest("hex"), id]);
+      tokens.set(id, token);
+      return id;
+    },
     lookup: (customerId, actor = "alice") => request(`${path}?customerId=${encodeURIComponent(customerId)}`, actor),
     detail: async (orderId, actor = "alice") => ok(await request(`/api/orders/new-customer/detail?orderId=${encodeURIComponent(orderId)}`, actor)),
     setEnabled: async (id, enabled) => {
@@ -194,6 +206,76 @@ async function expectMembershipRequired(s, actor, customerId, stockItemId, extra
   assert.deepEqual(await s.appState(), before);
   assert.deepEqual(await s.owners(), owners);
 }
+
+test("personal service WeChat and the current Mini Program customer's approved service owner", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const s = await startFixture(t, fixtureState(), []);
+  const member = await s.miniSession(await s.addMembership("majority"));
+  const peer = await s.miniSession(await s.addMembership("tie"));
+  const expectId = async (endpoint, actor, serviceWechatId, body) =>
+    assert.deepEqual(ok(await s.request(endpoint, actor, body)), { ok: true, serviceWechatId });
+  const save = (actor, serviceWechatId) =>
+    expectId(personalWechatPath, actor, serviceWechatId.trim(), { serviceWechatId });
+  const contact = (actor, id) => expectId(serviceContactPath, actor, id);
+
+  await t.test("only the authenticated staff account can set or read its own number, independent of sales permissions", async () => {
+    for (const actor of [null, member]) {
+      status(await s.request(personalWechatPath, actor), 401);
+      status(await s.request(personalWechatPath, actor, { serviceWechatId: "other" }), 401);
+    }
+    await expectId(personalWechatPath, "alice", "");
+    await contact(member, "");
+    for (const actor of ["admin", "viewer", "finance-only", "bob"]) await save(actor, actor + "_wx");
+    await save("alice", "  Alice.1_x-Y  ");
+    await save("finance", "a".repeat(64));
+    for (const body of [
+      {}, { serviceWechatId: "overwrite", personnelId: "alice" },
+      ...[null, 123, ["abc"], "bad id", "bad/id", "a".repeat(65)].map(serviceWechatId => ({ serviceWechatId })),
+    ]) status(await s.request(personalWechatPath, "admin", body), 400);
+    status(await s.request(personalWechatPath + "?personnelId=alice", "admin"), 400);
+    status(await s.request(personalWechatPath + "?personnelId=alice", "admin", { serviceWechatId: "other" }), 400);
+    await s.restart();
+    await expectId(personalWechatPath, "admin", "admin_wx");
+    await expectId(personalWechatPath, "alice", "Alice.1_x-Y");
+  });
+
+  await t.test("only the current active membership and owner contact are exposed, never another customer's contact", async () => {
+    for (const actor of [null, "admin", await s.miniSession(await s.addMembership("reject", { application: "wx0000000000000002" }))]) {
+      status(await s.request(serviceContactPath, actor), 401);
+    }
+    status(await s.request(serviceContactPath + "?customerId=tie", member), 400);
+    await contact(await s.miniSession(await s.addMembership(null)), "");
+    await contact(await s.miniSession(await s.addMembership("majority", { stateId: "elsewhere" })), "");
+    await contact(await s.miniSession(await s.addMembership("none")), "");
+    await contact(member, "Alice.1_x-Y");
+    await contact(peer, "bob_wx");
+    await s.setEnabled("alice", false);
+    await contact(member, "");
+    await s.setEnabled("alice", true);
+    await save("alice", "");
+    await contact(member, "");
+    await save("alice", "new_alice");
+    await contact(member, "new_alice");
+  });
+
+  await t.test("handoff and membership relink change the contact only after approval, without a new login", async () => {
+    const { request } = ok(await s.apply("alice", "majority", "bob"));
+    await contact(member, "new_alice");
+    ok(await s.review("admin", request.id));
+    await contact(member, "bob_wx");
+    const mutationId = randomUUID();
+    ok(await s.request(`${membershipPath}/${member}/relink-requests`, "alice", {
+      mutationId, expectedCustomerId: "majority", targetCustomerId: "concurrent", reason: "核对会员归属",
+    }));
+    await contact(member, "bob_wx");
+    ok(await s.request(`${membershipPath}/relink-requests/${mutationId}/review`, "admin", { action: "approve" }));
+    await contact(member, "new_alice");
+    await contact(peer, "bob_wx");
+    ok(await s.request("/api/mini/logout", member, {}));
+    status(await s.request(serviceContactPath, member), 401);
+  });
+});
 
 test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
   skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,

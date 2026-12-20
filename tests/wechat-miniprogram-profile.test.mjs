@@ -27,7 +27,7 @@ function harness(extra = {}) {
     ...extra
   };
   vm.runInNewContext(script, {
-    require: id => id.endsWith("customer-auth") ? auth : {},
+    require: id => id.endsWith("customer-auth") ? auth : id.endsWith("service-contact") ? { refreshServiceContact() {} } : {},
     Page: p => { page = p; },
     wx: { showToast: opts => toasts.push(opts.title), showModal: opts => dialogs.push(opts) }
   });

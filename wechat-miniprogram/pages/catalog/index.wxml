@@ -25,7 +25,7 @@
 
   <view class="catalog-utilities">
     <view wx:if="{{serviceWechatId}}" class="catalog-service">
-      <text class="catalog-service-label">客服微信</text>
+      <text class="catalog-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</text>
       <text class="catalog-service-id" user-select="{{true}}">{{serviceWechatId}}</text>
       <button class="catalog-service-copy" size="mini" hover-class="catalog-service-copy-hover"
         disabled="{{copyingServiceWechat}}" aria-label="复制客服微信号 {{serviceWechatId}}"
@@ -33,6 +33,7 @@
         <text class="catalog-service-action">{{copyingServiceWechat ? '复制中' : '复制'}}</text>
       </button>
     </view>
+    <view wx:else class="catalog-service"><text class="catalog-service-label">正在获取客服微信…</text></view>
     <button wx:if="{{showCustomerTools}}" class="utility-button" size="mini" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
       <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text>
     </button>

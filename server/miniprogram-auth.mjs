@@ -56,7 +56,7 @@ export async function exchangeMiniProgramCode({ appId, appSecret, code, fetchImp
 // Customer identities and opaque sessions are separate from staff accounts,
 // staff cookies, app_state, orders and management permissions.
 export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identitySecret = "", readBody,
-  membership, readMembershipBody, profile, fetchImpl = fetch, now = Date.now }) {
+  membership, readMembershipBody, profile, serviceContact, fetchImpl = fetch, now = Date.now }) {
   const configured = /^wx[0-9a-f]{16}$/.test(appId) && Boolean(appSecret) && identitySecret.length >= 32;
   let schemaPromise;
   let rateWindow = 0;
@@ -171,6 +171,11 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
       if (path === "/api/mini/session" && req.method === "GET") {
         const current = await session(req);
         return reply(200, { ok: true, customer: customerView(current.id), expiresAt: current.expiresAt });
+      }
+      if (serviceContact && path === "/api/mini/service-contact" && req.method === "GET") {
+        const current = await session(req);
+        if (url.search) throw new MiniAuthError(400, "客服信息请求格式不正确");
+        return reply(200, { ok: true, serviceWechatId: await serviceContact(current) });
       }
       if (membership && path === "/api/mini/membership" && ["GET", "POST"].includes(req.method)) {
         const current = await session(req);

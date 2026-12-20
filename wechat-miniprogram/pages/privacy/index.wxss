@@ -38,6 +38,32 @@
   overflow-wrap: anywhere;
 }
 
+.privacy-contact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  gap: 12px;
+  color: var(--brand-dark);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.privacy-service-info { min-width: 0; word-break: break-all; }
+.privacy-service-label { color: var(--muted); font-size: 13px; font-weight: 400; }
+.privacy-contact .privacy-copy {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+  padding: 0 14px;
+  line-height: 44px;
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  font-size: 14px;
+  border-radius: 10px;
+}
+
 .privacy-page .privacy-link {
   display: flex;
   align-items: center;

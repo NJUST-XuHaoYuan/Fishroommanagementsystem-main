@@ -434,7 +434,7 @@
 .row-arrow { margin-left: auto; }
 .account-row.service-account { justify-content: space-between; padding: 14px 0; }
 .service-info { min-width: 0; }
-.service-id { color: var(--brand-dark); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.service-id { color: var(--brand-dark); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; word-break: break-all; }
 
 @media (max-width: 359px) {
   .membership-reference { gap: 8px; padding: 12px; }

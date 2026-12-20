@@ -82,11 +82,15 @@ test("native contact stays available to guests; detail sends current product con
   vm.runInNewContext(config, configContext);
   let page;
   let copied;
+  const wx = { setClipboardData: ({ data }) => { copied = data; } };
+  const service = { module: { exports: {} }, require: id => id === "./config" ? configContext.module.exports : {}, wx };
+  vm.runInNewContext(await readFile(new URL("utils/service-contact.js", root), "utf8"), service);
   vm.runInNewContext(account, {
-    require: (id) => id === "../../utils/config" ? configContext.module.exports : {},
+    require: id => id.endsWith("/config") ? configContext.module.exports : id.endsWith("/service-contact") ? service.module.exports : {},
     Page: (definition) => { page = definition; },
-    wx: { setClipboardData: ({ data }) => { copied = data; } }
+    wx
   });
+  page.setData = patch => Object.assign(page.data, patch);
   page.onCopyServiceAccount();
   assert.equal(copied, "marineforest2024");
 });

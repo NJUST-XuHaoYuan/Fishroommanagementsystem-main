@@ -6,6 +6,7 @@ import type {
   PersonnelSelfProfileForm,
 } from "../store";
 import { useStore } from "../store";
+import { ServiceWechatSetting } from "./ServiceWechatSetting";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { Input } from "./ui/input";
@@ -716,24 +717,6 @@ export function PersonalCenterView() {
     toast.success("密码已修改");
   };
 
-  if (loading) {
-    return (
-      <div className="mx-auto flex min-h-[45vh] w-full max-w-5xl items-center justify-center text-sm text-muted-foreground">
-        <Loader2 className="mr-2 size-4 animate-spin" />正在安全加载本人资料
-      </div>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <Card className="mx-auto w-full max-w-2xl items-center p-6 text-center" role="alert">
-        <AlertTriangle className="size-8 text-red-600" aria-hidden="true" />
-        <div><h2 className="font-semibold">本人资料暂时无法加载</h2><p className="mt-1 text-sm text-muted-foreground">{loadError}</p></div>
-        <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadProfile()}><RefreshCw className="size-4" />重新加载</Button>
-      </Card>
-    );
-  }
-
   const statusTone = pending
     ? "border-amber-200 bg-amber-50 text-amber-900"
     : request?.status === "rejected"
@@ -759,11 +742,24 @@ export function PersonalCenterView() {
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h2>个人中心</h2>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">按分区维护本人档案，检查完成后统一提交管理员审批</p>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">客服微信号单独保存，无需审批。个人档案修改需提交管理员审批。</p>
         </div>
-        <Badge variant="outline" className="w-fit">工号 {profile.personnelNo || profile.employment.personnelNo || "未设置"}</Badge>
+        {!loading && !loadError && <Badge variant="outline" className="w-fit">工号 {profile.personnelNo || profile.employment.personnelNo || "未设置"}</Badge>}
       </header>
 
+      {state.user && <ServiceWechatSetting key={state.user.username} username={state.user.username} />}
+
+      {loading ? (
+      <div className="mx-auto flex min-h-[45vh] w-full max-w-5xl items-center justify-center text-sm text-muted-foreground">
+        <Loader2 className="mr-2 size-4 animate-spin" />正在安全加载本人资料
+      </div>
+      ) : loadError ? (
+      <Card className="mx-auto w-full max-w-2xl items-center p-6 text-center" role="alert">
+        <AlertTriangle className="size-8 text-red-600" aria-hidden="true" />
+        <div><h2 className="font-semibold">本人资料暂时无法加载</h2><p className="mt-1 text-sm text-muted-foreground">{loadError}</p></div>
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => void loadProfile()}><RefreshCw className="size-4" />重新加载</Button>
+      </Card>
+      ) : (
       <div className="grid min-w-0 gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
         <aside className="hidden lg:block">
           <Card className="sticky top-4 gap-2 p-2">
@@ -932,7 +928,7 @@ export function PersonalCenterView() {
                     {([
                       ["phone", "联系电话", "tel", "tel", "tel"],
                       ["email", "邮箱", "email", "email", "email"],
-                      ["wechat", "微信号", "text", "text", "off"],
+                      ["wechat", "档案微信号（仅供内部联系）", "text", "text", "off"],
                     ] as const).map(([field, label, type, inputMode, autoComplete]) => (
                       <div key={field} className="grid gap-2">
                         <Label htmlFor={`profile-${field}`}>{label}<RequiredMark /></Label>
@@ -1054,6 +1050,7 @@ export function PersonalCenterView() {
           <p className="px-1 text-xs text-muted-foreground lg:hidden" aria-live="polite">当前分区：{activeSectionDefinition.title} · {sectionStatuses[activeSection].label}</p>
         </section>
       </div>
+      )}
 
       <Dialog open={Boolean(previewAttachment)} onOpenChange={(open) => !open && closePreview()}>
         <DialogContent className="sm:max-w-3xl">

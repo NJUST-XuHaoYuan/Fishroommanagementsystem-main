@@ -1,5 +1,6 @@
 const { fetchCatalog } = require("../../utils/api");
-const { showCustomerTools, serviceWechatId } = require("../../utils/config");
+const { showCustomerTools } = require("../../utils/config");
+const { refreshServiceContact, clearServiceContact, copyServiceWechat } = require("../../utils/service-contact");
 const { buildViewModel, filterProducts } = require("../../utils/catalog");
 const { getNavigationMetrics } = require("../../utils/navigation");
 const { handleCardImageError } = require("../../utils/card-video-preview");
@@ -19,7 +20,8 @@ function decodeKeyword(value) {
 Page({
   data: {
     showCustomerTools,
-    serviceWechatId,
+    serviceWechatId: "",
+    personalService: false,
     copyingServiceWechat: false,
     loading: true,
     refreshing: false,
@@ -45,6 +47,7 @@ Page({
   },
 
   onShow() {
+    refreshServiceContact(this);
     const site = getSiteSelection();
     if (site.id !== this.data.selectedSiteId) {
       this.setData({ selectedSiteId: site.id, selectedSiteName: site.label });
@@ -54,14 +57,17 @@ Page({
   },
 
   onHide() {
+    clearServiceContact(this);
     stopPublicCatalogRefresh(this);
   },
 
   onUnload() {
+    this._contactRequest = null;
     stopPublicCatalogRefresh(this);
   },
 
   onPullDownRefresh() {
+    refreshServiceContact(this);
     this.loadCatalog({ force: true, refreshing: true });
   },
 
@@ -193,26 +199,7 @@ Page({
     wx.navigateTo({ url: "/pages/account/index" });
   },
 
-  onCopyServiceWechat() {
-    if (this.data.copyingServiceWechat || !this.data.serviceWechatId) return;
-    this.setData({ copyingServiceWechat: true });
-    wx.setClipboardData({
-      data: this.data.serviceWechatId,
-      success: () => wx.showToast({
-        title: "已复制，可到微信添加朋友",
-        icon: "none",
-        duration: 2200,
-        mask: false
-      }),
-      fail: () => wx.showToast({
-        title: "复制失败，请长按微信号复制",
-        icon: "none",
-        duration: 2500,
-        mask: false
-      }),
-      complete: () => this.setData({ copyingServiceWechat: false })
-    });
-  },
+  onCopyServiceWechat: copyServiceWechat,
 
   onShareAppMessage() {
     const query = this.data.keyword.trim();

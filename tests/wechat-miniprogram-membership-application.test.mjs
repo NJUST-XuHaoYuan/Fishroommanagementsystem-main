@@ -34,7 +34,7 @@ function harness() {
   vm.runInNewContext(authSource, context);
   const auth = context.module.exports;
   vm.runInNewContext(pageSource, {
-    wx, require: id => id.endsWith("customer-auth") ? auth : {},
+    wx, require: id => id.endsWith("customer-auth") ? auth : id.endsWith("service-contact") ? { refreshServiceContact() {} } : {},
     Page: definition => { page = definition; }
   });
   page.setData = patch => {

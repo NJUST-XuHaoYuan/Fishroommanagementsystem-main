@@ -19,6 +19,7 @@
 .catalog-service {
   display: flex;
   min-width: 0;
+  max-width: 100%;
   margin-right: auto;
   align-items: center;
   gap: 6px;
@@ -33,6 +34,7 @@
 
 .catalog-service-id {
   min-width: 0;
+  word-break: break-all;
   color: var(--ink-soft);
   font-size: 14px;
   font-weight: 500;

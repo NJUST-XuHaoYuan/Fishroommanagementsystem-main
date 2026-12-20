@@ -38,7 +38,8 @@ function request(path, method = "GET", data, authenticated = false) {
       const status = Number(response.statusCode);
       const body = response.data || {};
       if (status >= 200 && status < 300 && body.ok === true) return resolve(body);
-      if (status === 401) clearSession();
+      // A delayed response for the previous login must not sign out a new one.
+      if (status === 401 && session && savedSession()?.token === session.token) clearSession();
       const unavailable = status === 404 || (path === "config" && status === 401);
       const unavailableMessage = path === "membership" || path === "profile" ? "会员服务暂不可用，请稍后重试" : "账号服务尚未上线，仍可浏览鱼单和咨询客服";
       reject(Object.assign(new Error(unavailable ? unavailableMessage : body.error || "账号服务暂时不可用"), { status }));
@@ -77,6 +78,18 @@ async function currentCustomer() {
   if (!savedSession()) return null;
   const result = await request("session", "GET", undefined, true);
   return result.customer;
+}
+
+// Guests need neither a request nor an automatic login. Never put staff
+// contact details in the shared public catalog or in persisted login data.
+function currentServiceWechat() {
+  const session = savedSession();
+  if (!session) return null;
+  return request("service-contact", "GET", undefined, true).then(result => {
+    if (savedSession()?.token !== session.token) return "";
+    const id = typeof result.serviceWechatId === "string" ? result.serviceWechatId.trim() : "";
+    return /^[A-Za-z0-9_.-]{1,64}$/.test(id) && /[A-Za-z0-9]/.test(id) ? id : "";
+  });
 }
 
 async function currentMembership() {
@@ -123,4 +136,4 @@ async function endSession(deleteAccount = false) {
   }
 }
 
-module.exports = { PRIVACY_VERSION, login, currentCustomer, currentMembership, applyForMembership, currentProfile, updateProfile, endSession };
+module.exports = { PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership, currentProfile, updateProfile, endSession };

@@ -4,7 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 const read = (path) => readFile(new URL(`../wechat-miniprogram/${path}`, import.meta.url), "utf8");
-const paths = ["utils/site-filter.js", "utils/config.js", "utils/catalog.js", "utils/public-catalog-refresh.js", "utils/navigation.js",
+const paths = ["utils/site-filter.js", "utils/config.js", "utils/catalog.js", "utils/service-contact.js", "utils/public-catalog-refresh.js", "utils/navigation.js",
   "utils/card-video-preview.js", "pages/catalog/index.js", "pages/products/index.js", "pages/specimens/index.js"];
 const sources = Object.fromEntries(await Promise.all(paths.map(async (path) => [path, await read(path)])));
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -66,6 +66,7 @@ function environment(initialCatalog = fixture(), preferredSite) {
     clearInterval(id) { state.timers.delete(id); },
   };
   const site = load(sources["utils/site-filter.js"], {}, globals);
+  const config = load(sources["utils/config.js"]);
   const dependencies = {
     "../../utils/api": { async fetchCatalog(...args) {
       state.requests.push(args);
@@ -74,7 +75,11 @@ function environment(initialCatalog = fixture(), preferredSite) {
       return state.catalog;
     } },
     "../../utils/catalog": catalog,
-    "../../utils/config": load(sources["utils/config.js"]),
+    "../../utils/config": config,
+    "../../utils/service-contact": load(sources["utils/service-contact.js"], {
+      "./config": config,
+      "./customer-auth": { currentServiceWechat: () => null }
+    }, globals),
     "../../utils/site-filter": site,
     "../../utils/navigation": load(sources["utils/navigation.js"], {}, globals),
     "../../utils/public-catalog-refresh": load(sources["utils/public-catalog-refresh.js"], {}, globals),
@@ -123,6 +128,7 @@ function pending() {
 test("home WeChat copy can retry independently of the adjacent member link", () => {
   const h = environment();
   const page = h.createPage("catalog");
+  page.onShow();
   const attempts = [], notices = [];
   h.wx.setClipboardData = (options) => attempts.push(options);
   h.wx.showToast = (options) => notices.push(options);

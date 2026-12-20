@@ -46,6 +46,7 @@ test("customer tools are disabled in real page data and hide every consultation 
     "../../utils/site-filter": siteFilter,
     "../../utils/public-catalog-refresh": {},
     "../../utils/customer-auth": {},
+    "../../utils/service-contact": {},
     "../../utils/contact-card": contact
   };
   const templates = {};

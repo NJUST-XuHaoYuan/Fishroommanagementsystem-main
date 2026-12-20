@@ -1,5 +1,6 @@
 const auth = require("../../utils/customer-auth");
 const { showCustomerTools, serviceWechatId } = require("../../utils/config");
+const { refreshServiceContact, clearServiceContact, copyServiceWechat } = require("../../utils/service-contact");
 const { returnToParent } = require("../../utils/navigation");
 
 const profileFields = [
@@ -44,17 +45,23 @@ function displayMembership(membership) {
 Page({
   data: {
     profileFields, ...emptyProfile,
-    showCustomerTools, serviceWechatId, customer: null, membership: null,
+    showCustomerTools, serviceWechatId, personalService: false, copyingServiceWechat: false,
+    customer: null, membership: null,
     checking: true, busy: false, applying: false, accepted: false, error: "",
     membershipError: "", ...emptyApplication(), copyingReference: false
   },
   onShow() { this.refreshAccount(); },
+  onHide() { clearServiceContact(this); },
+  onUnload() { this._contactRequest = null; },
   onBackTap() {
     if (this.data.savingProfile) return;
     this.confirmDiscard(() => returnToParent("pages/catalog/index"));
   },
   async refreshAccount() {
-    if (this.refreshingAccount || this.data.busy || this.data.applying || this.data.savingProfile || this.refreshingConflict) return;
+    if (this.refreshingAccount || this.data.busy || this.data.applying || this.data.savingProfile || this.refreshingConflict) {
+      if (this.data.customer) refreshServiceContact(this);
+      return;
+    }
     this.refreshingAccount = true;
     this.setData({ checking: true, error: "", membershipError: "" });
     try {
@@ -74,6 +81,7 @@ Page({
     }
   },
   async refreshMembership() {
+    refreshServiceContact(this);
     try {
       const membership = displayMembership(await auth.currentMembership());
       const previous = this.data.profile;
@@ -100,7 +108,9 @@ Page({
     }
   },
   clearAccount(error = "") {
+    this._contactRequest = null;
     this.setData({
+      serviceWechatId, personalService: false,
       ...emptyProfile, customer: null, membership: null, accepted: false, error, membershipError: "",
       ...emptyApplication()
     });
@@ -162,13 +172,7 @@ Page({
   },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
-  onCopyServiceAccount() {
-    wx.setClipboardData({
-      data: this.data.serviceWechatId,
-      success() { wx.showToast({ title: "已复制客服微信号", icon: "none", duration: 2200 }); },
-      fail() { wx.showToast({ title: "复制失败，请重试", icon: "none", duration: 2200 }); }
-    });
-  },
+  onCopyServiceAccount: copyServiceWechat,
   onCopyMembershipReference() {
     const { membership, copyingReference } = this.data;
     if (copyingReference || membership?.status !== "pending" || !membership.reference) return;

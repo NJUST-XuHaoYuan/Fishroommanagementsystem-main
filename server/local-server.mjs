@@ -13,7 +13,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
-import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer } from "./customer-service.mjs";
+import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer, miniServiceContact } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
@@ -709,6 +709,10 @@ const miniProgramAuth = createMiniProgramAuth({
   appId: miniProgramAppId,
   appSecret: process.env.WECHAT_MINIPROGRAM_APP_SECRET || "",
   identitySecret: miniIdentitySecret,
+  serviceContact: async current => {
+    await ensureSchema();
+    return miniServiceContact(pool, stateId, miniProgramAppId, current);
+  },
   profile: createMiniProfile({ pool, stateId, appId: miniProgramAppId, identitySecret: miniIdentitySecret, persist: persistMiniProfile }),
   readBody,
   membership: miniMemberships,

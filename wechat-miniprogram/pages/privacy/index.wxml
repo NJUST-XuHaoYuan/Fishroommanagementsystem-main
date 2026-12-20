@@ -17,6 +17,14 @@
   <view class="privacy-heading">咨询客服</view>
   <view class="privacy-text">客服会话由微信提供。您可主动发送商品卡片、文字和图片给商家；这些信息用于回答咨询。微信客服会话按微信的客服服务规则管理。请勿发送与咨询无关的敏感信息。</view>
   <view class="privacy-heading">联系我们</view>
-  <view class="privacy-text">关于账号和隐私的问题，请联系微信 marineforest2024。</view>
+  <view class="privacy-text">关于账号和隐私的问题，请通过微信联系客服。</view>
+  <view wx:if="{{serviceWechatId}}" class="privacy-contact">
+    <view class="privacy-service-info">
+      <view class="privacy-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</view>
+      <text user-select="{{true}}">{{serviceWechatId}}</text>
+    </view>
+    <button class="privacy-copy" size="mini" bindtap="onCopyServiceWechat" disabled="{{copyingServiceWechat}}" aria-label="复制客服微信号 {{serviceWechatId}}">{{copyingServiceWechat ? '复制中' : '复制'}}</button>
+  </view>
+  <view wx:else class="privacy-text">正在获取客服微信…</view>
   <button class="privacy-link" bindtap="onPrivacyContractTap">查看微信平台隐私保护指引 ›</button>
 </view>
