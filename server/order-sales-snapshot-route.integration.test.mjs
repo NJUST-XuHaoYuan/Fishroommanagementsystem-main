@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
-import { paymentProofFixture, PRICING_TEST_PASSWORD } from "./test-support/payment-proof-fixture.mjs";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { paymentProofFixture, PRICING_TEST_PASSWORD, evidencePng } from "./test-support/payment-proof-fixture.mjs";
 
 const ok = result => assert.equal(result.response.status, 200, JSON.stringify(result.body));
 const denied = result => assert.ok(result.response.status >= 400 && result.response.status < 500, JSON.stringify(result.body));
@@ -13,12 +15,16 @@ async function setup(t, customize = () => {}) {
   fixture.state.stock.push(...["second-original", "replacement-1", "replacement-2", "replacement-3", "new-order-fish"].map(id => ({ ...base, id, code: id, sold: false })));
   customize(fixture.state);
   const server = await startMutableRouteServer(fixture); t.after(server.stop);
+  await writeFile(join(server.uploadDir, "sale-receipt.png"), evidencePng());
   const token = await server.login("pricing-admin", PRICING_TEST_PASSWORD);
   return { ...server, write: (path, body) => server.request(path, { token, body }), read: path => server.request(path, { token }) };
 }
 
 test("real create captures agreement and later edit cannot rewrite it or use actual carrier fees", async t => {
-  const s = await setup(t);
+  const s = await setup(t, state => {
+    const owner = state.personnel.find(person => person.id === "pricing-admin");
+    Object.assign(state.orders[0], { contactPersonnelId: owner.id, contactPerson: owner.name });
+  });
   const old = (await s.readPersistedState()).orders[0];
   const input = { ...old, id: "sales-new", items: [{ stockItemId: "new-order-fish", productId: "price-product", price: 1000 }],
     shippingFeeMode: "prepaid", shippingFee: 30, discount: 10 };
@@ -58,7 +64,7 @@ test("real ordinary additions count in sales while subsequent returns, receipts 
   const repriced = await s.write("/api/orders/update", { ...returned.body.order, orderId: old.id, items: [{ ...returned.body.order.items[0], price: 1050 }] }); ok(repriced);
   assert.equal(repriced.body.order.salesAmountCurrent.amount, 1250, "editing the remaining fish must not subtract the prior return");
   const beforeReceipt = repriced.body.order;
-  const receipt = await s.write("/api/orders/payment", { orderId: old.id, action: "add", payment: { id: "sale-independent-receipt", type: "balance", amount: 100, time: "2026-11-18T11:00:00", paymentMethodId: "pm-wechat", channel: "wechat", account: "合成微信收款账户" } }); ok(receipt);
+  const receipt = await s.write("/api/orders/payment", { orderId: old.id, action: "add", payment: { id: "sale-independent-receipt", type: "balance", proof: ["/uploads/sale-receipt.png"], amount: 100, time: "2026-11-18T11:00:00", paymentMethodId: "pm-wechat", channel: "wechat", account: "合成微信收款账户" } }); ok(receipt);
   assert.deepEqual(receipt.body.order.salesAmountCurrent, beforeReceipt.salesAmountCurrent);
   assert.deepEqual(receipt.body.order.salesAmountRevisions, beforeReceipt.salesAmountRevisions);
 });
@@ -150,7 +156,7 @@ test("refund statement linking and unlinking retain the original business date a
 
 test("a receipt cannot be rewritten as a refund; separate actual refund captures server stage and generic creation cannot bypass it", async t => {
   const s = await setup(t);
-  const receipt = await s.write("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "convert", type: "balance", amount: 10, time: "2026-11-18T11:00:00", paymentMethodId: "pm-wechat", channel: "wechat", account: "合成微信收款账户" } }); ok(receipt);
+  const receipt = await s.write("/api/orders/payment", { orderId: "proof-order", action: "add", payment: { id: "convert", type: "balance", proof: ["/uploads/sale-receipt.png"], amount: 10, time: "2026-11-18T11:00:00", paymentMethodId: "pm-wechat", channel: "wechat", account: "合成微信收款账户" } }); ok(receipt);
   const order = receipt.body.order;
   const forged = { ...order, payments: [...order.payments, { id: "generic-refund", type: "refund", amount: 10, time: "2026-11-19T12:00:00" }] };
   denied(await s.write("/api/state/patch", { patch: { orders: [forged] }, basePatch: { orders: [order] } }));

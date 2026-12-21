@@ -312,25 +312,30 @@ function aggregatedSettlementRows(sql, values = []) {
   const requestedSiteId = String(values[1] ?? "");
   const filtersState = /\bstate_id\s*=\s*\$1\b/i.test(sql);
   const filtersSite = /\bsite_id\s*=\s*\$2\b/i.test(sql);
+  const filtersSites = /\bsite_id\s*=\s*ANY\(\$2::text\[\]\)/i.test(sql);
+  const groupBySite = /\bGROUP\s+BY\s+external_order_no\s*,\s*site_id\b/i.test(sql);
   const filtersPlatform = /\bplatform\s*=\s*'douyin'\b/i.test(sql);
   const grouped = new Map();
 
   for (const row of settlements) {
     if (filtersState && String(row?.state_id ?? "") !== requestedStateId) continue;
     if (filtersSite && String(row?.site_id ?? "") !== requestedSiteId) continue;
+    if (filtersSites && !values[1]?.includes(row?.site_id)) continue;
     if (filtersPlatform && String(row?.platform ?? "") !== "douyin") continue;
     const externalOrderNo = String(row?.external_order_no ?? "");
-    const current = grouped.get(externalOrderNo) ?? { income: 0, rowCount: 0 };
+    const key = groupBySite ? JSON.stringify([externalOrderNo, row.site_id]) : externalOrderNo;
+    const current = grouped.get(key) ?? { externalOrderNo, siteId: row.site_id, income: 0, rowCount: 0 };
     const income = typeof row?.data?.incomeTotal === "number" && Number.isFinite(row.data.incomeTotal)
       ? row.data.incomeTotal
       : 0;
     current.income += income;
     current.rowCount += 1;
-    grouped.set(externalOrderNo, current);
+    grouped.set(key, current);
   }
 
-  return [...grouped.entries()].map(([externalOrderNo, aggregate]) => ({
-    external_order_no: externalOrderNo,
+  return [...grouped.values()].map((aggregate) => ({
+    external_order_no: aggregate.externalOrderNo,
+    ...(groupBySite ? { site_id: aggregate.siteId } : {}),
     row_count: aggregate.rowCount,
     income_total: String(aggregate.income),
   }));

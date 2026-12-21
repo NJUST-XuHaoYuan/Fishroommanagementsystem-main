@@ -52,12 +52,13 @@ test("batch revenue metrics projects only the required app-state JSONB keys", ()
   ]);
 });
 
-test("batch revenue metrics aggregates only matched Douyin settlements for the requested state and site", () => {
+test("batch revenue metrics matches Douyin settlements by visible order site as well as reference", () => {
   const query = sqlTemplateContaining(route, "finance_platform_settlements");
-  assert.match(query, /WHERE\s+state_id\s*=\s*\$1\s+AND\s+site_id\s*=\s*\$2\s+AND\s+platform\s*=\s*'douyin'/i);
+  assert.match(query, /WHERE\s+state_id\s*=\s*\$1\s+AND\s+site_id\s*=\s*ANY\(\$2::text\[\]\)\s+AND\s+platform\s*=\s*'douyin'/i);
   assert.match(query, /SUM\s*\([\s\S]*?data\s*->\s*'incomeTotal'[\s\S]*?data\s*->>\s*'incomeTotal'[\s\S]*?\)/i);
-  assert.match(query, /GROUP\s+BY\s+external_order_no/i);
-  assert.match(route, /pool\.query\([\s\S]*?finance_platform_settlements[\s\S]*?\[stateId, siteId\]/);
+  assert.match(query, /GROUP\s+BY\s+external_order_no,\s*site_id/i);
+  assert.match(route, /const visibleSiteIds = visibleSiteIdsForAccount\(req.auth.account, state\)/);
+  assert.match(route, /pool\.query\([\s\S]*?finance_platform_settlements[\s\S]*?\[stateId, visibleSiteIds\]/);
   assert.match(route, /buildBatchRevenueMetrics\(\{[\s\S]*?platformSettlements:\s*settlementResult\.rows[\s\S]*?\}\)/);
 });
 

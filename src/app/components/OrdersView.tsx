@@ -69,7 +69,8 @@ import { ORIGINAL_VIDEO_ACCEPT, downloadMedia, uploadOriginalMedia } from "../ut
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { MediaVideo } from "./MediaVideo";
 import { authJsonHeaders } from "../utils/authSession";
-import { normalizeSiteId, visibleSitesForUser } from "../utils/sites";
+import { normalizeSiteId, siteName, visibleSitesForUser } from "../utils/sites";
+import { indexOrderTanks, latestOrderStockPhotos, orderGroupLabel } from "../utils/orderInventory";
 import { orderFishSearchCodes, rankOrderSearchRows } from "../utils/orderSearch";
 import { paymentClaimsForOrderScope } from "../utils/personalOrderWorkspace";
 import { canManageOrderBusiness, isMyOrder, orderBusinessContext } from "../utils/orderBusinessOwnership";
@@ -717,12 +718,7 @@ function activeShippedItemIds(orderId: string, shipments: Shipment[]): Set<strin
 }
 
 function subTankNameFromState(state: Store, id?: string): string {
-  if (!id) return "—";
-  for (const group of state.tankGroups) {
-    const tank = group.subTanks.find((entry) => entry.id === id);
-    if (tank) return `${group.name} / ${tank.name}`;
-  }
-  return "—";
+  return id ? currentTankLocationLabel(id, state.tankGroups, state.sites) : "—";
 }
 
 function isPickupShipment(shipment: Shipment): boolean {
@@ -1129,14 +1125,7 @@ export function exportOrdersExcel(orders: Order[], state: Store) {
   const stockItem = (id: string) => state.stock.find((entry) => entry.id === id);
   const batch = (id?: string) => state.batches.find((entry) => entry.id === id);
   const customer = (id: string) => customers.find((entry) => entry.id === id);
-  const subTankName = (id?: string) => {
-    if (!id) return "—";
-    for (const group of state.tankGroups) {
-      const tank = group.subTanks.find((entry) => entry.id === id);
-      if (tank) return `${group.name} / ${tank.name}`;
-    }
-    return "—";
-  };
+  const subTankName = (id?: string) => subTankNameFromState(state, id);
   const shipmentsForOrder = (orderId: string) => state.shipments.filter((shipment) => shipment.orderId === orderId);
   const shipmentForItem = (orderShipments: Shipment[], stockItemId: string) =>
     orderShipments.find((shipment) => (shipment.itemStockIds ?? []).includes(stockItemId));
@@ -2513,6 +2502,7 @@ function ReportDamageDialog({
     }
   }, [open, shipment?.id, order?.id]);
 
+  const replacementPhotos = useMemo(() => latestOrderStockPhotos(state.bioRecords), [state.bioRecords]);
   if (!shipment || !order) return null;
 
   const damagedItems = order.items.filter((item) => (shipment.itemStockIds ?? []).includes(item.stockItemId));
@@ -2539,22 +2529,9 @@ function ReportDamageDialog({
       product?.defaultPrice != null ? `默认售价 ¥${Number(product.defaultPrice).toFixed(2)}` : "",
       product?.notes ? `备注 ${product.notes}` : "",
     ].filter(Boolean).join(" · ");
-  const tankName = (subTankId?: string) => {
-    if (!subTankId) return "—";
-    for (const group of state.tankGroups) {
-      const tank = group.subTanks.find((item) => item.id === subTankId);
-      if (tank) return `${group.name} / ${tank.name}`;
-    }
-    return "—";
-  };
-  const tankContext = (subTankId?: string) => {
-    if (!subTankId) return null;
-    for (const group of state.tankGroups) {
-      const tank = group.subTanks.find((item) => item.id === subTankId);
-      if (tank) return { group, tank, name: `${group.name} / ${tank.name}` };
-    }
-    return null;
-  };
+  const replacementTanks = indexOrderTanks(state);
+  const tankContext = (subTankId: string) => replacementTanks.get(subTankId);
+  const tankName = (subTankId?: string) => subTankId ? tankContext(subTankId)?.name ?? "—" : "—";
   const replacementOptionLabel = (stock: StockItem) => {
     const product = getProduct(stock.productId);
     return [
@@ -2568,13 +2545,8 @@ function ReportDamageDialog({
       stock.notes ? `库存备注 ${stock.notes}` : "",
     ].filter(Boolean).join(" · ");
   };
-  const getReplacementIcon = (stock: StockItem) => {
-    const records = state.bioRecords
-      .filter((record) => record.stockItemId === stock.id && record.photos.length > 0)
-      .sort((a, b) => a.date.localeCompare(b.date));
-    if (records.length > 0) return records[records.length - 1].photos.at(-1) ?? "";
-    return getProduct(stock.productId)?.imageUrl ?? "";
-  };
+  const getReplacementIcon = (stock: StockItem) =>
+    replacementPhotos.get(stock.id)?.url ?? getProduct(stock.productId)?.imageUrl ?? "";
   const availableReplacementOptions = (item: OrderItem, subTankId?: string) =>
     state.stock.filter((stock) =>
       !stock.sold &&
@@ -2589,7 +2561,7 @@ function ReportDamageDialog({
       const ctx = tankContext(stock.subTankId);
       if (!ctx) continue;
       const current = map.get(ctx.group.id);
-      map.set(ctx.group.id, { name: ctx.group.name, count: (current?.count ?? 0) + 1 });
+      map.set(ctx.group.id, { name: ctx.groupLabel, count: (current?.count ?? 0) + 1 });
     }
     return [...map.entries()].map(([id, info]) => ({ id, ...info }));
   };
@@ -3083,7 +3055,7 @@ function ReportDamageDialog({
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                补发可以从当前所有未售且还在有效缸位里的库存鱼中选择；按缸组、子缸、具体鱼逐级选择，避免选错。
+                补发可以跨场地选鱼。请核对场地、缸组和子缸后，再选择补发鱼。
               </p>
                 </div>
                 <div className="grid gap-2">
@@ -3245,7 +3217,7 @@ function StockItemDetailDialog({
                     <div key={r.id} className="rounded-lg border p-3 text-sm">
                       <div className="text-xs text-muted-foreground mb-1">{stockTransferRecordLabel(r.sourceType)} {formatBioRecordTime(r.date)}</div>
                       <p>{r.text}</p>
-                      {r.photos.length > 0 && (
+                      {Array.isArray(r.photos) && r.photos.length > 0 && (
                         <div className="flex gap-2 mt-2 flex-wrap">
                           {r.photos.map((img, i) => (
                             <MediaPreviewTrigger key={i} src={img} mediaType="image" title={`养殖记录照片 ${i + 1}`} ariaLabel={`预览养殖记录照片 ${i + 1}`}
@@ -3395,14 +3367,7 @@ function StockPickerBioDialog({
   const orderReleaseHistory = useStockOrderReleaseHistory(stockItemId, open);
   if (!open || !stockItemId) return null;
 
-  const subTankName = (subTankId?: string) => {
-    if (!subTankId) return "—";
-    for (const group of state.tankGroups) {
-      const tank = group.subTanks.find((entry) => entry.id === subTankId);
-      if (tank) return `${group.name} / ${tank.name}`;
-    }
-    return "—";
-  };
+  const subTankName = (id?: string) => subTankNameFromState(state, id);
   const tankName = subTankName(item?.subTankId);
   const shippedOutStockIds = getInventoryOutStockIds(state);
 
@@ -4112,6 +4077,7 @@ function ItemsWithShipments({
   canReturnItem?: boolean;
   flat?: boolean;
 }) {
+  const { state } = useStore();
   const [detailId, setDetailId] = useState<string | null>(null);
   const [proofShipment, setProofShipment] = useState<{ shipment: Shipment; number: number } | null>(null);
   const [pickingShipmentId, setPickingShipmentId] = useState<string | null>(null);
@@ -4172,6 +4138,9 @@ function ItemsWithShipments({
         <td className="px-4 py-2.5 text-sm text-muted-foreground">
           {inventoryRemoved ? "已从库存移除" : s?.tankTransfer?.status === "in_transit" ? "移缸在途" : s?.tankTransfer?.status === "dispatched"
             ? `在途直接出库 · ${s.tankTransfer.dispatchSiteName || s.tankTransfer.dispatchSiteId || "—"}` : s ? subTankName(s.subTankId) : "—"}
+          {item.saleSiteId && item.saleSiteId !== stockLocationSnapshot(s, state.tankGroups)?.siteId && (
+            <div className="text-xs">成交场地 {siteName(state, item.saleSiteId)}</div>
+          )}
         </td>
         <td className="px-4 py-2.5 text-sm text-right">¥{item.price.toFixed(2)}</td>
         <td className="px-4 py-2.5 text-sm text-right">
@@ -6046,31 +6015,16 @@ function StockPickerDialog({
     }
   }, [open]);
 
-  const getProduct = (id: string) => state.products.find((p) => p.id === id);
+  const products = useMemo(() => new Map(state.products.map(product => [product.id, product])), [state.products]);
+  const getProduct = (id: string) => products.get(id);
+  const tanks = useMemo(() => indexOrderTanks(state), [state.tankGroups, state.sites]);
+  const tankLabel = (id: string) => tanks.get(id)?.name ?? "未知缸位";
 
-  const tankContextBySubId = (subTankId: string) => {
-    for (const group of state.tankGroups) {
-      const tank = group.subTanks.find((entry) => entry.id === subTankId);
-      if (tank) return { group, tank };
-    }
-    return null;
-  };
+  const latestPhotos = useMemo(() => latestOrderStockPhotos(state.bioRecords), [state.bioRecords]);
+  if (!open) return null;
 
-  const tankLabel = (subTankId: string) => {
-    const ctx = tankContextBySubId(subTankId);
-    return ctx ? `${ctx.group.name} / ${ctx.tank.name}` : "未知缸位";
-  };
-
-  const getItemIcon = (itemId: string, productId: string) => {
-    const recs = state.bioRecords
-      .filter((r) => r.stockItemId === itemId && r.photos.length > 0)
-      .sort((a, b) => a.date.localeCompare(b.date));
-    if (recs.length > 0) {
-      const last = recs[recs.length - 1];
-      return last.photos[last.photos.length - 1];
-    }
-    return getProduct(productId)?.imageUrl ?? "";
-  };
+  const getItemIcon = (itemId: string, productId: string) =>
+    latestPhotos.get(itemId)?.url ?? getProduct(productId)?.imageUrl ?? "";
 
   const groupByProduct = (items: typeof state.stock) => {
     const map = new Map<string, typeof items>();
@@ -6084,42 +6038,36 @@ function StockPickerDialog({
 
   const shippedOutStockIds = getInventoryOutStockIds(state);
   const isAvail = (s: StockItem) =>
-    !s.sold && !excludeIds.has(s.id) && isPhysicallyInTank(s, shippedOutStockIds);
+    !s.sold && !excludeIds.has(s.id) && tanks.has(s.subTankId) && isPhysicallyInTank(s, shippedOutStockIds);
   const unavailableReason = (s: StockItem) => {
     if (excludeIds.has(s.id)) return "已在当前订单或已选列表中";
     if (s.tankTransfer?.status === "in_transit") return "移缸在途，签收入缸后才可选鱼";
     if (s.sold) return "已被订单占用";
+    if (!tanks.has(s.subTankId)) return "缸位或场地不可用，请先核对";
     if (!isPhysicallyInTank(s, shippedOutStockIds)) return "已不在缸内或已出库";
     return "不可添加";
   };
 
-  const availableGroups = state.tankGroups.filter((g) =>
-    g.subTanks.some((t) => state.stock.some((s) => s.subTankId === t.id && isAvail(s)))
-  );
-
-  const selectedGroup = state.tankGroups.find((g) => g.id === groupId);
-  const availableSubTanks = (selectedGroup?.subTanks ?? []).filter((t) =>
-    state.stock.some((s) => s.subTankId === t.id && isAvail(s))
-  );
-
-  const availableItems = subTankId
-    ? state.stock.filter((s) => s.subTankId === subTankId && isAvail(s))
-    : [];
-
+  const available = state.stock.filter(isAvail);
+  const counts = new Map<string, number>();
+  const pickedBySite = new Map<string, number>();
+  for (const item of available) {
+    counts.set(item.subTankId, (counts.get(item.subTankId) ?? 0) + 1);
+    if (picked.has(item.id)) {
+      const site = tanks.get(item.subTankId)!.group.siteId!;
+      pickedBySite.set(site, (pickedBySite.get(site) ?? 0) + 1);
+    }
+  }
+  const availableGroups = state.tankGroups.filter(g => g.subTanks.some(t => counts.has(t.id)));
+  const selectedGroup = availableGroups.find(g => g.id === groupId);
+  const availableSubTanks = (selectedGroup?.subTanks ?? []).filter(t => counts.has(t.id));
+  const availableItems = subTankId ? available.filter(s => s.subTankId === subTankId) : [];
   const grouped = groupByProduct(availableItems);
-  const availableAllItems = state.stock
-    .filter(isAvail)
-    .slice()
-    .sort((a, b) =>
-      tankLabel(a.subTankId).localeCompare(tankLabel(b.subTankId), "zh-Hans-CN") ||
-      (getProduct(a.productId)?.name ?? "").localeCompare(getProduct(b.productId)?.name ?? "", "zh-Hans-CN") ||
-      String(a.code ?? "").localeCompare(String(b.code ?? ""), "zh-Hans-CN")
-    );
   const searchTerm = normalizeSearchText(searchInput);
   const itemMatchesSearch = (s: StockItem) => {
     if (!searchTerm) return false;
     const p = getProduct(s.productId);
-    const ctx = tankContextBySubId(s.subTankId);
+    const ctx = tanks.get(s.subTankId);
     return [
       s.code,
       s.id,
@@ -6127,13 +6075,18 @@ function StockPickerDialog({
       p?.name,
       p?.size,
       p?.origin,
+      ctx?.name,
       ctx?.group.name,
       ctx?.tank.name,
       ctx ? `${ctx.group.name}/${ctx.tank.name}` : "",
       ctx ? `${ctx.group.name}${ctx.tank.name}` : "",
     ].some((value) => normalizeSearchText(value).includes(searchTerm));
   };
-  const searchItems = searchTerm ? availableAllItems.filter(itemMatchesSearch) : [];
+  const searchItems = searchTerm ? available.filter(itemMatchesSearch).sort((a, b) =>
+    tankLabel(a.subTankId).localeCompare(tankLabel(b.subTankId), "zh-Hans-CN") ||
+    (getProduct(a.productId)?.name ?? "").localeCompare(getProduct(b.productId)?.name ?? "", "zh-Hans-CN") ||
+    String(a.code ?? "").localeCompare(String(b.code ?? ""), "zh-Hans-CN")
+  ) : [];
   const groupedSearchItems = groupByProduct(searchItems);
 
   const toggleFish = (id: string) =>
@@ -6240,7 +6193,8 @@ function StockPickerDialog({
     }
   };
 
-  const selectAll = () => setPicked(new Set(availableItems.map((s) => s.id)));
+  const selectAll = () =>
+    setPicked((current) => new Set([...current, ...availableItems.map((s) => s.id)]));
   const selectAllSearchResults = () =>
     setPicked((current) => new Set([...current, ...searchItems.map((s) => s.id)]));
   const clearAll = () => setPicked(new Set());
@@ -6304,7 +6258,7 @@ function StockPickerDialog({
                       pickByFishCode();
                     }
                   }}
-                  placeholder="搜索缸位 / 商品名 / 编号 / 备注，多个编号用空格"
+                  placeholder="搜索场地 / 缸位 / 商品名 / 编号 / 备注"
                   className="h-9 pl-9"
                 />
               </div>
@@ -6314,7 +6268,7 @@ function StockPickerDialog({
               </Button>
             </div>
             <p className="mt-1.5 text-xs text-muted-foreground">
-              输入会即时模糊筛选；回车或点击“编号选中”会按明确编号加入。
+              可跨场地选鱼，切换缸位会保留已选。多个编号用空格隔开，按回车选中。
             </p>
           </div>
 
@@ -6433,14 +6387,14 @@ function StockPickerDialog({
                 {availableGroups.map((g) => (
                   <button
                     key={g.id}
-                    onClick={() => { setGroupId(g.id); setSubTankId(""); setPicked(new Set()); }}
+                    onClick={() => { setGroupId(g.id); setSubTankId(""); }}
                     className={`px-3 py-1.5 rounded-md text-sm font-medium border transition-colors ${
                       groupId === g.id
                         ? "bg-sky-600 text-white border-sky-600"
                         : "bg-background border-border hover:bg-muted"
                     }`}
                   >
-                    {g.name}
+                    {orderGroupLabel(state, g)}
                   </button>
                 ))}
               </div>
@@ -6453,11 +6407,11 @@ function StockPickerDialog({
               <div className="text-xs font-medium text-muted-foreground">② 选择子缸</div>
               <div className="flex flex-wrap gap-2">
                 {availableSubTanks.map((t) => {
-                  const cnt = state.stock.filter((s) => s.subTankId === t.id && isAvail(s)).length;
+                  const cnt = counts.get(t.id);
                   return (
                     <button
                       key={t.id}
-                      onClick={() => { setSubTankId(t.id); setPicked(new Set()); }}
+                      onClick={() => { setSubTankId(t.id); }}
                       className={`px-3 py-1.5 rounded-md text-sm font-medium border transition-colors flex items-center gap-1.5 ${
                         subTankId === t.id
                           ? "bg-sky-500 text-white border-sky-500"
@@ -6479,14 +6433,11 @@ function StockPickerDialog({
           {subTankId && (
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
-                <div className="text-xs font-medium text-muted-foreground">③ 选择生物（可多选）</div>
+                <div className="text-xs font-medium text-muted-foreground">③ 选择鱼只</div>
                 <div className="flex items-center gap-3">
+                  <button onClick={selectAll} className="text-xs text-sky-600 hover:underline">全选本缸</button>
                   {picked.size > 0 && (
-                    <span className="text-xs text-emerald-600 font-medium">已选 {picked.size} 条</span>
-                  )}
-                  <button onClick={selectAll} className="text-xs text-sky-600 hover:underline">全选</button>
-                  {picked.size > 0 && (
-                    <button onClick={clearAll} className="text-xs text-muted-foreground hover:underline">清除</button>
+                    <button onClick={clearAll} className="text-xs text-muted-foreground hover:underline">清空全部</button>
                   )}
                 </div>
               </div>
@@ -6569,6 +6520,11 @@ function StockPickerDialog({
         </div>
 
         <DialogFooter className="pt-3 border-t">
+          {pickedBySite.size > 0 && (
+            <span className="mr-auto self-center text-xs text-muted-foreground" aria-live="polite">
+              {Array.from(pickedBySite, ([id, count]) => `${siteName(state, id)} ${count} 条`).join(" · ")}
+            </span>
+          )}
           <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
           <Button onClick={confirm} disabled={picked.size === 0}>
             <Plus className="size-4 mr-1" />
@@ -6685,13 +6641,7 @@ function NewOrderDialog({
     setSubmitAttempted(false);
   };
 
-  const subTankName = (id: string) => {
-    for (const g of state.tankGroups) {
-      const t = g.subTanks.find((x) => x.id === id);
-      if (t) return `${g.name} / ${t.name}`;
-    }
-    return "—";
-  };
+  const subTankName = (id: string) => subTankNameFromState(state, id);
 
   const addFromPicker = (items: OrderPickerItem[]) => {
     setSelectedItems((prev) => {
@@ -6815,7 +6765,11 @@ function NewOrderDialog({
     if (!Number.isFinite(discount) || discount < 0) return "请填写有效的折扣金额";
     if (amountDue < 0) return "折扣过大，订单应收不能为负数";
     if (belowMinimumReturn) return `商品折后金额必须高于最低回厂价合计 ¥${minimumReturnTotal.toFixed(2)}`;
-    if ([...selectedItems.keys()].some(id => !state.stock.some(item => item.id === id))) return "已选商品数据已变化，请移除后重新添加";
+    const shippedOutStockIds = getInventoryOutStockIds(state);
+    if ([...selectedItems.keys()].some(id => {
+      const stock = state.stock.find(item => item.id === id);
+      return !stock || stock.sold || !isPhysicallyInTank(stock, shippedOutStockIds);
+    })) return "已选商品已售、移缸在途或库存状态有变化，请重新选择商品";
     return "";
   };
   const continueToShipping = () => {
@@ -7639,11 +7593,7 @@ export function OrdersView({
     const productMap = new Map(state.products.map((product) => [product.id, product]));
     const stockMap = new Map(state.stock.map((stock) => [stock.id, stock]));
     const batchMap = new Map(state.batches.map((batch) => [batch.id, batch]));
-    const subTankMap = new Map(
-      state.tankGroups.flatMap((group) =>
-        group.subTanks.map((tank) => [tank.id, `${group.name} / ${tank.name}`] as const)
-      )
-    );
+    const subTankMap = indexOrderTanks(state);
     const shipmentsByOrder = new Map<string, Shipment[]>();
     for (const shipment of state.shipments) {
       shipmentsByOrder.set(shipment.orderId, [...(shipmentsByOrder.get(shipment.orderId) ?? []), shipment]);
@@ -7676,7 +7626,8 @@ export function OrdersView({
           batch?.supplier,
           batch?.arrivalDate,
           batch?.notes,
-          stock ? subTankMap.get(stock.subTankId) : undefined,
+          stock ? subTankMap.get(stock.subTankId)?.name : undefined,
+          item.saleSiteId ? siteName(state, item.saleSiteId) : undefined,
           stock?.inDate,
           stock?.notes,
           stock?.lossReason,
@@ -7713,7 +7664,7 @@ export function OrdersView({
       ].filter(Boolean).join(" ");
       return { ...order, searchText, fishSearchCodes, fishDisplayCodes };
     });
-  }, [customers, orderList, state.batches, state.products, state.shipments, state.stock, state.tankGroups]);
+  }, [customers, orderList, state.batches, state.products, state.shipments, state.sites, state.stock, state.tankGroups]);
 
 	  const filteredOrders = useMemo(() => {
 	    return orderRows.filter((o) => {

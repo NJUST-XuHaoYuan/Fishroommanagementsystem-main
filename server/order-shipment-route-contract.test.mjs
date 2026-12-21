@@ -61,8 +61,13 @@ test("refund, return and delete refresh current account permissions while holdin
 });
 
 test("order and shipment success payloads always build site-filtered collections", () => {
+  // The retired cash-only endpoint always fails and has no success collection.
+  const retired = routeBlock("/api/orders/payment-claim");
+  assert.match(retired, /throw httpError\(400, .*"PAYMENT_PROOF_EVIDENCE_REQUIRED"\)/);
+  assert.doesNotMatch(retired, /sendJson\(req, res, 200,/);
   for (const path of [
-    "/api/orders/payment-claim",
+    "/api/orders/create",
+    "/api/orders/update",
     "/api/orders/payment",
     "/api/orders/refund",
     "/api/orders/return-item",

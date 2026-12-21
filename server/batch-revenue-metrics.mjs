@@ -82,6 +82,11 @@ function customerShippingChargeCents(order = {}, shipments = []) {
   );
 }
 
+// A platform reference can occur independently on different site ledgers.
+function settlementKey(siteId, orderNo) {
+  return JSON.stringify([String(siteId ?? "").trim() || "nanjing", orderNo]);
+}
+
 function platformIncomeByExternalOrderNo(rows = []) {
   const incomeByOrderNo = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -90,10 +95,11 @@ function platformIncomeByExternalOrderNo(rows = []) {
       record?.externalOrderNo ?? row?.external_order_no
     );
     if (!externalOrderNo) continue;
-    const current = incomeByOrderNo.get(externalOrderNo) ?? { incomeCents: 0, rowCount: 0 };
+    const key = settlementKey(row?.site_id ?? record?.siteId, externalOrderNo);
+    const current = incomeByOrderNo.get(key) ?? { incomeCents: 0, rowCount: 0 };
     current.incomeCents += moneyToCents(record?.incomeTotal ?? row?.income_total);
     current.rowCount += Math.max(1, Math.trunc(finiteNumber(row?.row_count ?? 1)));
-    incomeByOrderNo.set(externalOrderNo, current);
+    incomeByOrderNo.set(key, current);
   }
   return incomeByOrderNo;
 }
@@ -183,6 +189,7 @@ export function buildBatchRevenueMetrics({
   orders = [],
   shipments = [],
   platformSettlements = [],
+  includeItem = () => true,
 } = {}) {
   const metrics = new Map(
     (Array.isArray(batches) ? batches : [])
@@ -205,6 +212,9 @@ export function buildBatchRevenueMetrics({
     }
   }
   const platformIncome = platformIncomeByExternalOrderNo(platformSettlements);
+  // Orders now span all authorized sites. Avoid rescanning all shipments twice
+  // for every order when calculating freight and allocating damage refunds.
+  const shipmentsByOrder = Map.groupBy(Array.isArray(shipments) ? shipments : [], shipment => String(shipment?.orderId ?? ""));
   const diagnostics = {
     unassignedItemCount: 0,
     unassignedSalesNetCents: 0,
@@ -217,9 +227,12 @@ export function buildBatchRevenueMetrics({
 
     const items = sourceItems.map((item) => {
       const stockItemId = String(item?.stockItemId ?? "");
-      const stockItem = stockById.get(stockItemId);
+      // Reshipment changes the fish to pick, not which batch earned the sale.
+      const saleStockItemId = String(item?.saleStockItemId ?? "").trim() || stockItemId;
+      const stockItem = stockById.get(saleStockItemId);
       return {
         stockItemId,
+        saleStockItemId,
         batchId: String(stockItem?.batchId ?? item?.batchId ?? "").trim(),
         grossCents: nonNegativeCents(item?.price),
         discountCents: 0,
@@ -227,19 +240,20 @@ export function buildBatchRevenueMetrics({
         salesNetCents: 0,
       };
     });
+    const orderShipments = shipmentsByOrder.get(String(order?.id ?? "")) ?? [];
     allocateOrderDiscount(items, nonNegativeCents(order?.discount));
-    allocateDamageRefunds(order, items, shipments);
+    allocateDamageRefunds(order, items, orderShipments);
 
     const productDue = items.reduce((sum, item) => sum + item.salesNetCents, 0);
     if (!(productDue > 0)) continue;
     const orderDue = productDue +
-      customerShippingChargeCents(order, shipments) +
+      customerShippingChargeCents(order, orderShipments) +
       nonNegativeCents(order?.packagingFee);
     const platformOrderNo = String(order?.source ?? "").trim() === "平台下单"
       ? normalizeExternalOrderNo(order?.platformOrderNo) ||
         normalizeExternalOrderNo(order?.douyinOrderNo)
       : "";
-    const matchedPlatformIncome = platformOrderNo ? platformIncome.get(platformOrderNo) : undefined;
+    const matchedPlatformIncome = platformOrderNo ? platformIncome.get(settlementKey(order.siteId, platformOrderNo)) : undefined;
     const usesPlatformSettlement = Boolean(matchedPlatformIncome?.rowCount);
     const verifiedNetPayment = usesPlatformSettlement
       ? matchedPlatformIncome.incomeCents
@@ -264,6 +278,8 @@ export function buildBatchRevenueMetrics({
     );
 
     items.forEach((item, index) => {
+      // Other sites still share discounts and payments, but are not orphans.
+      if (!includeItem(item, sourceItems[index], order)) return;
       const metric = metrics.get(item.batchId);
       if (!metric) {
         diagnostics.unassignedItemCount += 1;

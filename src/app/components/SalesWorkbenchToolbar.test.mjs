@@ -42,7 +42,8 @@ test("workbench defaults to collection while ordinary order management keeps its
 test("an administrator's workbench lists only their unpaid orders while normal order management remains complete", () => {
   const makeOrder = (id, owner, extra = {}) => ({ id, orderNo: id, siteId: "nanjing", date: "2026-11-26", source: "私域线上", status: "confirmed", customerId: "customer", contactPersonnelId: owner,
     items: [{ stockItemId: `fish-${id}`, productId: "product", price: 100 }], payments: [], shippingFee: 0, packagingFee: 0, discount: 0, notes: "", ...extra });
-  const state = { ...initialState, user: { username: "admin-a", role: "admin" },
+  const state = { ...initialState, user: { username: "admin-a", role: "admin",
+    account: { personnelId: "owner-a", username: "admin-a", accessRole: "admin", accountEnabled: true, permissions: {} } },
     personnel: [{ id: "owner-a", username: "admin-a", name: "管理员甲", accountEnabled: true }, { id: "owner-b", username: "staff-b", name: "员工乙", accountEnabled: true }],
     orders: [makeOrder("OWN-UNPAID", "owner-a"), makeOrder("OTHER-UNPAID", "owner-b"), makeOrder("OWN-PAID", "owner-a", { paymentClaims: [{ id: "proof", amount: 100, status: "pending" }] })],
     shipments: [], stock: [], products: [{ id: "product", name: "示例鱼" }], customers: [{ id: "customer", name: "示例客户" }] };

@@ -676,6 +676,9 @@ export type OrderSource = typeof ORDER_SOURCE_OPTIONS[number];
 
 export type OrderItem = {
   stockItemId: string;
+  /** 成交时的缸位场地和补发前原鱼。均由服务端保存。 */
+  saleSiteId?: string;
+  saleStockItemId?: string;
   /** 下单时固化的鱼只编码，库存记录删除后仍用于订单检索。 */
   fishCode?: string;
   productId: string;
@@ -834,7 +837,7 @@ export type Order = {
     amount: number; revision: number; updatedAt: string;
     source: "created" | "legacy" | "order_edit" | "historical_repair";
     legacy: boolean;
-    itemPrices: Array<{ stockItemId: string; price: number }>;
+    itemPrices: Array<{ stockItemId: string; price: number; saleSiteId?: string }>;
   };
   salesAmountRevisions?: Array<{
     revision: number; source: "order_edit" | "historical_repair"; changedAt: string; operator: string;

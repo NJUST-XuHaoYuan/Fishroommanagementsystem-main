@@ -6,6 +6,8 @@ import { crossSiteFulfillmentFixture, FULFILLMENT_TEST_PASSWORD } from "./test-s
 const ok = (result) => assert.equal(result.response.status, 200, JSON.stringify(result.body));
 async function setup(t, options = {}) {
   const fixture = crossSiteFulfillmentFixture(options);
+  const owner = fixture.state.personnel.find(person => person.id === (options.owner || "dual-editor"));
+  Object.assign(fixture.state.orders[0], { contactPersonnelId: owner.id, contactPerson: owner.name });
   const server = await startMutableRouteServer(fixture); t.after(() => server.stop());
   const admin = await server.login("pricing-admin", FULFILLMENT_TEST_PASSWORD);
   const dual = await server.login("dual-editor", FULFILLMENT_TEST_PASSWORD);
@@ -36,20 +38,25 @@ for (const [origin, destination] of [["nanjing", "jiangyin"], ["jiangyin", "nanj
   }
 }
 
-test("order editors cannot add arbitrary fish from the moved fish's destination or change original order site", async (t) => {
-  const s = await setup(t); const before = await s.readPersistedState(); const original = before.orders[0];
-  for (const extra of [
-    { items: [...original.items, { stockItemId: "unrelated-fish", productId: "price-product", price: 200 }] },
-    { siteId: "jiangyin" },
-  ]) {
-    const result = await s.request("/api/orders/update", { token: s.admin, body: { ...original, orderId: original.id, ...extra } });
-    assert.equal(result.response.status, 400, JSON.stringify(result.body));
-  }
-  const after = await s.readPersistedState(); assert.deepEqual(after.orders, before.orders); assert.deepEqual(after.stock, before.stock);
+test("authorized editors can add a destination fish without reassigning the order or the previous sale", async (t) => {
+  const s = await setup(t);
+  const original = (await s.readPersistedState()).orders[0];
+  const update = (extra) => s.request("/api/orders/update", { token: s.admin, body: { ...original, orderId: original.id, ...extra } });
+  assert.equal((await update({ siteId: "jiangyin" })).response.status, 400);
+  const result = await update({ items: [...original.items, {
+    stockItemId: "unrelated-fish", saleSiteId: "nanjing", productId: "price-product", price: 200,
+  }] });
+  ok(result);
+  const { order } = result.body;
+  assert.equal(order.siteId, "nanjing");
+  assert.equal(order.items[0].saleSiteId, undefined, "historic sale uses its original order site");
+  assert.equal(order.items[1].saleSiteId, "jiangyin");
+  assert.equal(order.salesAmountCurrent.itemPrices[1].saleSiteId, "jiangyin");
+  assert.equal(order.salesAmountCurrent.amount, 388);
 });
 
 test("original-site-only editor cannot change a retained fish now in an unauthorized physical site", async (t) => {
-  const s = await setup(t); const staff = await s.login("pricing-editor", FULFILLMENT_TEST_PASSWORD);
+  const s = await setup(t, { owner: "pricing-editor" }); const staff = await s.login("pricing-editor", FULFILLMENT_TEST_PASSWORD);
   const before = await s.readPersistedState(); const order = before.orders[0];
   const result = await s.request("/api/orders/update", { token: staff, body: {
     ...order, orderId: order.id, items: order.items.map((item) => ({ ...item, price: 999 })),

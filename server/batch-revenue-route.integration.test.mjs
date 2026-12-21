@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
+import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
 
 const localServerPath = fileURLToPath(new URL("./local-server.mjs", import.meta.url));
 const pgLoaderPath = fileURLToPath(new URL("./test-support/pg-stub-loader.mjs", import.meta.url));
@@ -351,4 +352,52 @@ test("an admin request sees the other site's independent aggregate only", async 
     unassignedItemCount: 0,
     unassignedSalesNet: 0,
   });
+});
+
+test("mixed-site sales retain full-order allocations, original batch membership and ledger permissions", async t => {
+  const fixture = structuredClone(databaseFixture);
+  // Both ledgers have the same reference, but NJ received 20 and JY received 700.
+  fixture.state.orders = [
+    {
+      id: "nj-mixed", siteId: "nanjing", source: "平台下单", platformOrderNo: "SHARED-42",
+      items: [
+        { stockItemId: "stock-nj-a", saleSiteId: "nanjing", price: 100 },
+        { stockItemId: "stock-jy", saleSiteId: "jiangyin", price: 300 },
+      ],
+      discount: 40,
+    },
+    {
+      id: "jy-other", siteId: "jiangyin", source: "平台下单", platformOrderNo: "SHARED-42",
+      items: [{ stockItemId: "stock-nj-b", saleSiteId: "nanjing", price: 1000 }],
+    },
+    {
+      id: "nj-missing", siteId: "nanjing",
+      items: [{ stockItemId: "missing", saleSiteId: "jiangyin", price: 50 }],
+    },
+  ];
+  fixture.state.shipments = [{
+    id: "nj-refund", siteId: "nanjing", orderId: "nj-mixed", status: "damaged",
+    damageResolution: "refund", damageRefundAmount: 60, damageItemStockIds: ["stock-jy"],
+  }];
+  const server = await startMutableRouteServer(fixture);
+  t.after(server.stop);
+  const admin = await server.login("route-admin", TEST_PASSWORD);
+  const staff = await server.login("route-staff", TEST_PASSWORD);
+  const read = async (token, siteId) => {
+    const { response, body } = await server.request(`/api/batches/revenue-metrics?siteId=${siteId}`, { token });
+    assert.equal(response.status, 200, JSON.stringify(body));
+    return body;
+  };
+  const nj = await read(admin, "nanjing");
+  const jy = await read(admin, "jiangyin");
+  const totals = result => result.metrics.map(m => [m.batchId, m.salesNet, m.verifiedReceived, m.platformReceived]);
+  assert.deepEqual(totals(nj), [["batch-nj-a", 90, 6, 6], ["batch-nj-b", 1000, 700, 700]]);
+  assert.deepEqual(totals(jy), [["batch-jy", 210, 14, 14]]);
+  assert.deepEqual(nj.diagnostics, { unassignedItemCount: 0, unassignedSalesNet: 0 });
+  assert.deepEqual(jy.diagnostics, { unassignedItemCount: 1, unassignedSalesNet: 50 });
+
+  const limited = await read(staff, "nanjing");
+  assert.deepEqual(totals(limited), [["batch-nj-a", 90, 6, 6], ["batch-nj-b", 0, 0, 0]]);
+  assert.deepEqual(limited.diagnostics, { unassignedItemCount: 0, unassignedSalesNet: 0 });
+  assert.doesNotMatch(JSON.stringify(limited), /batch-jy|stock-jy|jy-other|nj-mixed|SHARED-42/);
 });

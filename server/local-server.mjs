@@ -162,6 +162,7 @@ import {
   applyOrderSalesAmountRevision, ORDER_SALES_METADATA_FIELDS,
   assertRefundMetadataUnchanged, refundMetadataSnapshot, refundMetadataForOrder,
 } from "./order-sales-snapshots.mjs";
+import { ordersForSalesSite, salesForSite } from "./order-site-sales.mjs";
 import {
   shipmentFulfillmentCorrectionDetail, applyShipmentFulfillmentCorrection,
   fulfillmentCorrectionBlocksProgress, assertFulfillmentCorrectionAllowsProgress,
@@ -2135,11 +2136,12 @@ function buildDashboardSummary(state = {}, options = {}) {
   const species = Array.isArray(scopedState.species) ? scopedState.species : [];
   const stock = Array.isArray(scopedState.stock) ? scopedState.stock : [];
   const tankGroups = Array.isArray(scopedState.tankGroups) ? scopedState.tankGroups : [];
-  const orders = Array.isArray(scopedState.orders) ? scopedState.orders : [];
+  const operationalOrders = Array.isArray(scopedState.orders) ? scopedState.orders : [];
+  const { orders, shipments: salesShipments } = salesForSite(state.orders, state.shipments, siteId);
   const shipments = Array.isArray(scopedState.shipments) ? scopedState.shipments : [];
   const personnel = Array.isArray(scopedState.personnel) ? scopedState.personnel : [];
   const customers = Array.isArray(scopedState.customers) ? scopedState.customers : [];
-  const shipmentsByOrderId = indexShipmentsByOrder(shipments);
+  const shipmentsByOrderId = indexShipmentsByOrder(salesShipments);
   const productById = new Map(products.map((product) => [product?.id, product]));
   const speciesById = new Map(species.map((item) => [item?.id, item]));
   const inTankFishStock = stock
@@ -2157,7 +2159,7 @@ function buildDashboardSummary(state = {}, options = {}) {
   });
   const financeOptions = {
     orders,
-    shipments,
+    shipments: salesShipments,
     shipmentsByOrderId,
     isPaymentVerified,
     amountForOrder: calcAmountDueForOrder,
@@ -2231,7 +2233,7 @@ function buildDashboardSummary(state = {}, options = {}) {
     healthyFishUnpricedCount: healthyFishInventory.unpricedCount,
     tankGroupCount: tankGroups.length,
     subTankCount: tankGroups.reduce((count, group) => count + (Array.isArray(group?.subTanks) ? group.subTanks.length : 0), 0),
-    activeOrders: orders.filter((order) => !["cancelled", "completed", "damaged"].includes(order?.status)).length,
+    activeOrders: operationalOrders.filter((order) => !["cancelled", "completed", "damaged"].includes(order?.status)).length,
     totalRevenue: orders
       .filter((order) => order?.status !== "cancelled" && order?.status !== "damaged")
       .reduce((sum, order) => sum + (Array.isArray(order?.items) ? order.items : []).reduce((itemSum, item) => itemSum + Number(item?.price || 0), 0), 0),
@@ -6125,7 +6127,7 @@ function stockMatchesLookupCode(stockItem = {}, lookupCode = "") {
     .some((token) => token === code);
 }
 
-function findOrderStockItemByInput(state = {}, input = {}, expectedSiteId = DEFAULT_SITE_ID) {
+function findOrderStockItemByInput(state = {}, input = {}, visibleSiteIds) {
   const rawStockId = String(input.stockItemId ?? "").trim();
   const rawLookupCode = String(input.fishCode ?? input.code ?? rawStockId).trim();
   if (!rawStockId && !rawLookupCode) throw new Error("Order item stockItemId is required");
@@ -6137,32 +6139,28 @@ function findOrderStockItemByInput(state = {}, input = {}, expectedSiteId = DEFA
   if (byId) return byId;
 
   const codeMatches = rawLookupCode
-    ? stock.filter((item) => stockMatchesLookupCode(item, rawLookupCode))
+    ? stock.filter((item) => stockMatchesLookupCode(item, rawLookupCode) && stockMatchesAnyVisibleSite(state, item, visibleSiteIds))
     : [];
   if (codeMatches.length === 0) {
     throw new Error(`库存鱼不存在或已被删除：${rawLookupCode || rawStockId}`);
   }
 
-  const siteMatches = codeMatches.filter((item) => stockSiteId(state, item) === expectedSiteId);
-  if (siteMatches.length === 1) return siteMatches[0];
-  if (siteMatches.length > 1) {
-    throw new Error(`鱼编号「${rawLookupCode}」对应 ${siteMatches.length} 条库存鱼，请从搜索结果中点选具体鱼`);
+  if (codeMatches.length > 1) {
+    throw new Error(`鱼编号「${rawLookupCode}」对应 ${codeMatches.length} 条库存鱼，请从搜索结果中点选具体鱼`);
   }
-  throw new Error("不能跨场地选择库存鱼");
+  return codeMatches[0];
 }
 
 function normalizeOrderItemInput(state = {}, input = {}, options = {}) {
-  const expectedSiteId = normalizeSiteId(options.siteId);
-  const stockItem = findOrderStockItemByInput(state, input, expectedSiteId);
-  const stockId = String(stockItem?.id ?? "").trim();
-  if (stockSiteId(state, stockItem) !== expectedSiteId) {
-    throw new Error("不能跨场地选择库存鱼");
-  }
-  const stockInOtherOrders = options.activeOrderIds ?? orderActiveStockIds(state, options.excludeOrderId);
-  const stockInShipments = options.activeShipmentIds ?? shipmentActiveStockIds(state, options.excludeShipmentId);
-  if (stockInOtherOrders.has(stockId)) throw new Error("所选鱼已被其他订单占用，请刷新后重选");
+  const { visibleSiteIds, stockInOtherOrders, stockInShipments, shippedIds } = options;
+  const selected = findOrderStockItemByInput(state, input, visibleSiteIds);
+  const stockId = String(selected?.id ?? "").trim();
+  // Capture the physical site under the order write lock. Neither the active
+  // site nor an item field supplied by the client establishes a sale's site.
+  const { stock: stockItem, siteId: saleSiteId } = resolveOrderFulfillmentStock(state, stockId, { visibleSiteIds });
+  if (stockItem.sold || stockInOtherOrders.has(stockId)) throw new Error("所选鱼已被其他订单占用，请刷新后重选");
   if (stockInShipments.has(stockId)) throw new Error("所选鱼已出库或发货，不能再次加入订单");
-  if (!isPhysicallyInTank(stockItem, shippedOutStockIds(state))) throw new Error("所选鱼已不在缸内，不能加入订单");
+  if (!isPhysicallyInTank(stockItem, shippedIds)) throw new Error("所选鱼已不在缸内，不能加入订单");
 
   const productId = String(stockItem.productId ?? input.productId ?? "").trim();
   const product = findProductById(state, productId);
@@ -6170,6 +6168,7 @@ function normalizeOrderItemInput(state = {}, input = {}, options = {}) {
   const minReturnPriceExempt = sickMinimumReturnExemption(stockItem);
   return {
     stockItemId: stockId,
+    saleSiteId,
     fishCode: String(stockItem?.code ?? "").trim(),
     productId,
     price,
@@ -6321,13 +6320,21 @@ function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null,
   const currentItemIds = new Set((Array.isArray(currentOrder?.items) ? currentOrder.items : [])
     .map((item) => String(item?.stockItemId ?? ""))
     .filter(Boolean));
+  let selection;
   const items = itemsInput.map((item) => {
     const stockId = String(item?.stockItemId ?? "").trim();
     if (!currentItemIds.has(stockId)) {
-      return normalizeOrderItemInput(state, item, {
-        siteId,
-        excludeOrderId: currentOrder?.id ?? "",
-      });
+      selection ??= {
+        visibleSiteIds,
+        stockInOtherOrders: orderActiveStockIds(state, currentOrder?.id ?? ""),
+        stockInShipments: shipmentActiveStockIds(state),
+        shippedIds: shippedOutStockIds(state),
+      };
+      const added = normalizeOrderItemInput(state, item, selection);
+      // Reinstating a previously removed line restores the existing sale.
+      const prior = currentOrder?.salesAmountCurrent?.itemPrices?.find(row => row.stockItemId === added.stockItemId);
+      if (prior) added.saleSiteId = prior.saleSiteId || normalizeSiteId(currentOrder.siteId);
+      return added;
     }
     const matchingStock = (Array.isArray(state.stock) ? state.stock : [])
       .filter((stock) => String(stock?.id ?? "") === stockId);
@@ -6350,6 +6357,8 @@ function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null,
     const minReturnPriceExempt = sickMinimumReturnExemption(stockItem, existingItem);
     return {
       stockItemId: stockId,
+      ...(existingItem?.saleSiteId ? { saleSiteId: existingItem.saleSiteId } : {}),
+      ...(existingItem?.saleStockItemId ? { saleStockItemId: existingItem.saleStockItemId } : {}),
       ...(fishCode ? { fishCode } : {}),
       productId,
       price: normalizeMoney(item.price ?? existingItem?.price, "Order item price"),
@@ -6722,6 +6731,8 @@ function orderMutableFieldsComparable(order = {}, state = {}, currentOrder = nul
       const minReturnPriceExempt = sickMinimumReturnExemption(stockItem, existingItem);
       return {
         stockItemId,
+        ...(item?.saleSiteId ? { saleSiteId: item.saleSiteId } : {}),
+        ...(item?.saleStockItemId ? { saleStockItemId: item.saleStockItemId } : {}),
         ...(fishCode ? { fishCode } : {}),
         productId,
         price: normalizeMoney(item?.price, "Order item price"),
@@ -12566,9 +12577,21 @@ async function handleApi(req, res, url) {
         requestedSiteId,
         "不能查看未授权场地的采购批次"
       );
-      const scopedState = siteFilteredState(state, siteId);
+      // A batch can be sold on an order opened elsewhere. Keep the complete
+      // authorized order for allocation, then count only this batch site's fish.
+      const visibleSiteIds = visibleSiteIdsForAccount(req.auth.account, state);
+      const batches = state.batches.filter(batch => matchesSite(batch, siteId));
+      const batchSites = new Map(state.batches.map(batch => [String(batch?.id ?? "").trim(), normalizeSiteId(batch?.siteId)]));
+      const orders = state.orders.filter(order => matchesAnyVisibleSite(order, visibleSiteIds));
+      const orderIds = new Set(orders.map(order => order?.id));
+      const restrictedStockIds = new Set();
+      const stock = state.stock.filter(item => {
+        if (visibleSiteIds.includes(stockSiteId(state, item))) return true;
+        restrictedStockIds.add(String(item?.id ?? ""));
+        return false;
+      });
       const settlementResult = await pool.query(
-        `SELECT external_order_no,
+        `SELECT external_order_no, site_id,
                 COUNT(*)::int AS row_count,
                 COALESCE(SUM(
                   CASE
@@ -12578,23 +12601,26 @@ async function handleApi(req, res, url) {
                   END
                 ), 0)::text AS income_total
          FROM finance_platform_settlements
-         WHERE state_id = $1 AND site_id = $2 AND platform = 'douyin'
-         GROUP BY external_order_no`,
-        [stateId, siteId]
+         WHERE state_id = $1 AND site_id = ANY($2::text[]) AND platform = 'douyin'
+         GROUP BY external_order_no, site_id`,
+        [stateId, visibleSiteIds]
       );
       const result = buildBatchRevenueMetrics({
-        batches: scopedState.batches,
-        stock: scopedState.stock,
-        orders: scopedState.orders,
-        shipments: scopedState.shipments,
+        batches,
+        stock,
+        orders,
+        shipments: state.shipments.filter(shipment => orderIds.has(shipment?.orderId) &&
+          (!shipment?.siteId || matchesAnyVisibleSite(shipment, visibleSiteIds))),
         platformSettlements: settlementResult.rows,
+        includeItem: (item, line, order) => !restrictedStockIds.has(item.saleStockItemId) &&
+          (batchSites.get(item.batchId) ?? normalizeSiteId(line?.saleSiteId || order.siteId)) === siteId,
       });
       // Batch membership survives a transfer. Use the authoritative full stock
       // and lifecycle state, but disclose values only for authorized locations.
       const valuations = buildBatchStockValuations({
         ...state,
-        batches: scopedState.batches,
-        visibleSiteIds: visibleSiteIdsForAccount(req.auth?.account, state),
+        batches,
+        visibleSiteIds,
       });
       const valuationByBatch = new Map(valuations.metrics.map((metric) => [metric.batchId, metric]));
       result.metrics = result.metrics.map((metric) => ({ ...metric, valuation: valuationByBatch.get(metric.batchId) }));
@@ -12719,7 +12745,7 @@ async function handleApi(req, res, url) {
       species: scopedState.species,
       products: scopedState.products,
       stock: scopedState.stock,
-      orders: scopedState.orders,
+      orders: ordersForSalesSite(visibleState.orders, normalizeSiteScope(url.searchParams.get("siteId") ?? ALL_SITE_ID)),
       outStockIds: shippedOutStockIds(scopedState),
     });
     if (!focus) {
@@ -13987,7 +14013,7 @@ async function handleApi(req, res, url) {
       requireOrderPermissionForAuth(req, "create");
       const creator = req.auth.account;
       const orderInput = normalizeOrderMutationInput(state, body.customerId && !body.contactPersonnelId && !body.contactPerson
-        ? { ...body, contactPersonnelId: creator.id } : body);
+        ? { ...body, contactPersonnelId: creator.id } : body, null, { visibleSiteIds: visibleSiteIdsForAccount(creator, state) });
       requireVisibleSiteForAuth(req, state, orderInput.siteId, "不能在未授权场地创建订单");
       const orderId = resolveCreateRecordId({
         records: state.orders,
@@ -15646,7 +15672,7 @@ async function handleApi(req, res, url) {
           if (stockItem.lost) throw new Error("已损耗商品不能补发");
           if (blockedShipmentIds.has(replacementStockItemId)) throw new Error("补发库存已经出库或发货，请刷新后重试");
           if (!isPhysicallyInTank(stockItem, shippedIds)) throw new Error("补发库存已不在缸内，不能补发");
-          if (stockSiteId(state, stockItem) !== normalizeSiteId(order.siteId)) throw new Error("不能跨场地选择补发库存鱼");
+          resolveOrderFulfillmentStock(state, replacementStockItemId, { visibleSiteIds: visibleSiteIdsForAccount(req.auth.account, state) });
         }
         const damageReplacements = snapshotDamageReplacements({
           replacements: [...replacementMap.entries()].map(([originalStockItemId, replacementStockItemId]) => ({
@@ -15656,7 +15682,10 @@ async function handleApi(req, res, url) {
           stock: nextStock,
           products: state.products,
           tankGroups: state.tankGroups,
-        });
+        }).map(replacement => ({
+          ...replacement,
+          originalSaleSiteId: orderItems.find(item => item.stockItemId === replacement.originalStockItemId)?.saleSiteId || normalizeSiteId(order.siteId),
+        }));
         if (damageReplacements.some(item => item.replacementSalePrice == null || !Number.isFinite(Number(item.replacementSalePrice)) || Number(item.replacementSalePrice) < 0)) {
           throw new Error("补发鱼缺少有效售价，请先核对商品或单鱼定价");
         }
@@ -15683,6 +15712,7 @@ async function handleApi(req, res, url) {
             const replacementStock = nextStock.find((stockItem) => String(stockItem?.id ?? "") === replacementStockItemId);
             return {
               ...orderItem,
+              saleStockItemId: orderItem.saleStockItemId || orderItem.stockItemId,
               stockItemId: replacementStockItemId,
               productId: replacementStock?.productId ?? orderItem.productId,
               fishCode: String(replacementStock?.code ?? "").trim() || undefined,

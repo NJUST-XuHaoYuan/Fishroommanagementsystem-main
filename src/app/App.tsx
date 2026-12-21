@@ -45,6 +45,7 @@ import { buildFinanceOrderNavigation, financeNavigationViewerKey, type FinanceOr
 import { isViewStateReady } from "./utils/viewReadiness";
 import type { LoadedViewState } from "./utils/viewReadiness";
 import { authJsonHeaders, clearAuthSession, getAuthSessionExpiresAt, getValidAuthSession, saveAuthSession } from "./utils/authSession";
+import { orderInventoryForUser } from "./utils/orderInventory";
 import { DEFAULT_SITE_ID, DEFAULT_SITES, canUserAccessSite, getSites, matchesSite, normalizeSiteId, normalizeVisibleSiteIds, visibleSitesForUser } from "./utils/sites";
 import { changedObjectKeys, hasStateVersionChanged, isCurrentStateRequest, latestStateVersion, mapArrayCopyOnWrite } from "./utils/stateMutation";
 import { maintenanceSaveFailure } from "./utils/maintenanceMutation";
@@ -2307,10 +2308,12 @@ function AdminApp() {
     ? accessibleSiteIds[0] ?? DEFAULT_SITE_ID
     : activeSiteId;
 
-  const visibleState = useMemo(
-    () => state.user ? scopedStoreForSite(state, scopedSiteId) : state,
-    [state, scopedSiteId]
-  );
+  const showOrderInventory = view === "orders" || view === "workbenchSales";
+  const visibleState = useMemo(() => {
+    if (!state.user) return state;
+    const scoped = scopedStoreForSite(state, scopedSiteId);
+    return showOrderInventory ? { ...scoped, ...orderInventoryForUser(state) } : scoped;
+  }, [state, scopedSiteId, showOrderInventory]);
 
   const renderView = () => {
     if (isMobileWorkbench && view === "finance") return <section className="mx-auto max-w-xl space-y-4 rounded-lg border bg-background p-5"><h2 className="text-base font-semibold">请在电脑端办理财务业务</h2><p className="text-sm leading-6 text-muted-foreground">手机端可创建订单。订单收银、付款凭证核验和发货，请登录电脑端继续办理。</p><button type="button" className="min-h-[44px] rounded-md border px-4 text-sm font-medium" onClick={() => handleSetView("orders")}>打开订单建单</button></section>;

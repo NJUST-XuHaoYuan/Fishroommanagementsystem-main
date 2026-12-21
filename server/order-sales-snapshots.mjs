@@ -24,9 +24,17 @@ export function effectiveOrderSalesAmount(order = {}) {
   return { amount: originalOrderSalesAmount(order), legacy: true };
 }
 
+// A replacement fulfills an existing sale. Keep one entry under the original
+// stock ID even when the new fish ships from another site.
+const saleId = item => text(item.saleStockItemId) || text(item.stockItemId);
 function accountedItemPrices(order = {}) {
-  const prices = new Map(list(order.salesAmountCurrent?.itemPrices).map(item => [text(item.stockItemId), money(item.price)]));
-  for (const item of list(order.items)) if (text(item.stockItemId) && !prices.has(text(item.stockItemId))) prices.set(text(item.stockItemId), money(item.price));
+  const prices = new Map();
+  for (const item of [...list(order.salesAmountCurrent?.itemPrices), ...list(order.items)]) {
+    const stockItemId = saleId(item);
+    if (!stockItemId || prices.has(stockItemId)) continue;
+    prices.set(stockItemId, { stockItemId, price: money(item.price),
+      ...(item.saleSiteId ? { saleSiteId: item.saleSiteId } : {}) });
+  }
   return prices;
 }
 
@@ -35,7 +43,7 @@ function currentSalesBaseline(order, capturedAt, source) {
   return {
     amount: sale.amount, revision: 0, updatedAt: text(capturedAt), source,
     legacy: source === "legacy" || sale.legacy,
-    itemPrices: [...accountedItemPrices(order)].map(([stockItemId, price]) => ({ stockItemId, price })),
+    itemPrices: [...accountedItemPrices(order).values()],
   };
 }
 
@@ -73,14 +81,19 @@ export function applyOrderSalesAmountRevision(before = {}, after = {}, { time, o
   for (const item of list(after.items)) {
     const stockItemId = text(item.stockItemId);
     const previous = beforeItems.get(stockItemId);
-    const beforePrice = previous ? money(previous.price) : knownPrices.get(stockItemId);
+    const originalId = saleId(item);
+    const known = knownPrices.get(originalId);
+    const beforePrice = previous ? money(previous.price) : known?.price;
     const afterPrice = money(item.price);
     if (!previous || cents(beforePrice) !== cents(afterPrice)) {
       const delta = cents(afterPrice) - cents(beforePrice);
       deltaCents += delta;
       itemChanges.push({ stockItemId, change: previous ? "repriced" : beforePrice == null ? "added" : "restored", beforePrice: beforePrice ?? null, afterPrice, delta: delta / 100 });
     }
-    if (stockItemId) knownPrices.set(stockItemId, afterPrice);
+    if (originalId) {
+      const saleSiteId = known?.saleSiteId || item.saleSiteId;
+      knownPrices.set(originalId, { stockItemId: originalId, price: afterPrice, ...(saleSiteId ? { saleSiteId } : {}) });
+    }
   }
   for (const item of list(before.items)) {
     if (!afterIds.has(text(item.stockItemId))) itemChanges.push({ stockItemId: text(item.stockItemId), change: "removed_preserved", beforePrice: money(item.price), afterPrice: null, delta: 0 });
@@ -103,7 +116,7 @@ export function applyOrderSalesAmountRevision(before = {}, after = {}, { time, o
     delta: money(afterAmount - beforeAmount), itemChanges, feeChanges,
     ...(cents(afterAmount) - cents(beforeAmount) !== deltaCents ? { unclampedDelta: deltaCents / 100 } : {}) };
   return { ...protectedOrder,
-    salesAmountCurrent: { ...current, amount: afterAmount, revision, updatedAt: text(time), source: "order_edit", itemPrices: [...knownPrices].map(([stockItemId, price]) => ({ stockItemId, price })) },
+    salesAmountCurrent: { ...current, amount: afterAmount, revision, updatedAt: text(time), source: "order_edit", itemPrices: [...knownPrices.values()] },
     salesAmountRevisions: [...protectedOrder.salesAmountRevisions, change],
   };
 }
@@ -178,5 +191,6 @@ export function refundMetadataForOrder(order = {}, shipments = [], { time, stage
   const items = list(order.items).filter(item => !selected || selected.has(text(item.stockItemId)));
   return { refundStage, refundOccurredAt: text(time), refundShipmentId: "", refundItems: items.map(item => ({
     stockItemId: text(item.stockItemId), productId: text(item.productId), fishCode: text(item.fishCode), salePrice: money(item.price),
+    ...(item.saleSiteId ? { saleSiteId: item.saleSiteId } : {}),
   })) };
 }

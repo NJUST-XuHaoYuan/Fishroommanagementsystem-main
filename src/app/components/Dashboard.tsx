@@ -2301,6 +2301,7 @@ function AdminDashboard() {
           </dl>
           <details className="order-last mt-3 border-t pt-3 text-sm leading-6 text-muted-foreground">
             <summary className="w-fit cursor-pointer rounded-sm font-medium text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">统计口径与日期</summary>
+            <p className="mt-2">销售额按每条鱼成交时所在的场地统计，移缸不改变归属。历史订单缺少成交场地时沿用原订单场地。跨场地订单按商品金额比例分摊优惠和费用，各场地分别计 1 单，全部场地合计只计 1 单。</p>
             <p className="mt-2">订单金额按下单日计入，包含商品、包装费和约定的寄付运费，扣除折扣。加鱼和改价会更新成交额，取消、退货或报损不冲减原成交额。</p>
             <p className="mt-1">实收金额按收款日统计，含待财务核验的收款。补传凭证不重复计入，已驳回的申请不计入实收。退款单列，不从实收中扣减。</p>
             <p className="mt-1">实际退款含运费退差，按退款日统计。发货前计入「退款金额」，发货后计入「报损补发」。补发按补发日的鱼只售价计入「报损补发」。只调减应收、没有实际退款时，不计退款。</p>

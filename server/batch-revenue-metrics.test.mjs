@@ -410,6 +410,24 @@ test("reports each batch's earliest valid stock-in date without exposing stock r
   assert.equal(Object.hasOwn(metricById(result, "b1"), "stock"), false);
 });
 
+test("reshipments keep the original fish's batch while refunds identify the replacement", () => {
+  const result = buildBatchRevenueMetrics({
+    batches: [batch("original"), batch("replacement")],
+    stock: [stockItem("s1", "original"), stockItem("s2", "replacement")],
+    orders: [{
+      id: "reshipped", items: [item("s2", 110, { saleStockItemId: "s1" })],
+      payments: [payment(110), payment(10, "verified", "refund")],
+    }],
+    shipments: [{
+      orderId: "reshipped", status: "damaged", damageResolution: "refund",
+      damageItemStockIds: ["s2"], damageRefundAmount: 10,
+    }],
+  });
+  assert.equal(metricById(result, "original").salesNet, 100);
+  assert.equal(metricById(result, "original").verifiedReceived, 100);
+  assert.equal(metricById(result, "replacement").itemCount, 0);
+});
+
 test("reports items whose procurement batch cannot be assigned without leaking rows", () => {
   const result = buildBatchRevenueMetrics({
     batches: [batch("known")],
