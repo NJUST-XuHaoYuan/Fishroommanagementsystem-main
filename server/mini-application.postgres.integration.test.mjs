@@ -234,6 +234,7 @@ test("membership registration and candidate matching with isolated PostgreSQL an
     const user = await applicant(), reference = await apply(user);
     const duplicate = expect(await request(mini, user.token, { ...form, phone: "13900000000", address: "重复修改" })).membership;
     assert.equal(duplicate.reference, reference);
+    assert.equal(duplicate.memberNo, undefined);
     const [record] = await lookup(reference);
     assert.equal(record.address, form.address);
     assert.equal(record.phone, form.phone);
@@ -245,7 +246,11 @@ test("membership registration and candidate matching with isolated PostgreSQL an
     assert.deepEqual((await data()).customers, before);
     const { profile } = expect(await request("/api/mini/profile", user.token));
     for (const key of ["name", "wechat", "phone", "address"]) assert.equal(profile[key], original[key]);
-    assert.equal(expect(await request(mini, user.token)).membership.status, "active");
+    const active = expect(await request(mini, user.token)).membership;
+    assert.equal(active.status, "active");
+    assert.match(active.memberNo, /^MF\d{8}$/);
+    assert.equal(expect(await request(mini, user.token)).membership.memberNo, active.memberNo);
+    assert.doesNotMatch(JSON.stringify(active), /customerId|openid|member_serial|miniCustomerId|identity_hash/i);
     assert.deepEqual(await lookup(reference), []);
     expect(await review(user.id, admin, { action: "create", reference }), 409);
   });

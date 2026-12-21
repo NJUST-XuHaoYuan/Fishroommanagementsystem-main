@@ -5,6 +5,7 @@ import { useStore, type Customer } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { confirmWrite } from "../utils/writeConfirm";
+import { isMemberNumber } from "./MemberNumber";
 import { SearchableSelect } from "./SearchableSelect";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -42,6 +43,7 @@ type Transfer = {
 type OwnerData = {
   actorId: string;
   bindings: Binding[];
+  memberNumbers?: { customerId: string; memberNo: string }[];
   candidates: { id: string; name: string }[];
   requests: Transfer[];
   canReview: boolean;
@@ -136,6 +138,15 @@ export function useCustomerServiceOwners() {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [user, version, customers?.length]);
 
+  const memberNumbers = useMemo(() => {
+    const result = new Map<string, string>();
+    if (!loading && !error && Array.isArray(data?.memberNumbers)) {
+      for (const row of data.memberNumbers) {
+        if (row?.customerId && isMemberNumber(row.memberNo)) result.set(row.customerId, row.memberNo);
+      }
+    }
+    return result;
+  }, [data, loading, error]);
   const owners = useMemo(() => new Map(data?.bindings.map(binding => [binding.customerId, binding])), [data]);
   const pending = useMemo(() => new Set(data?.requests.filter(r => r.status === "pending").map(r => r.customerId)), [data]);
   const canReview = user?.role === "admin" && data?.canReview === true;
@@ -175,7 +186,7 @@ export function useCustomerServiceOwners() {
         )}
     </div>;
   }
-  return { owners, renderOwner, toolbar, refresh, loaded: Boolean(data && !error && !loading) };
+  return { owners, memberNumbers, renderOwner, toolbar, refresh, loaded: Boolean(data && !error && !loading) };
 }
 
 function TransfersDialog({ view, data, canReview, loading, loadError, refresh, close }: {

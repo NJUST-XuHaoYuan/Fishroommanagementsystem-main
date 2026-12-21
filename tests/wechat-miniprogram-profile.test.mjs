@@ -15,7 +15,7 @@ const edit = (page, key, value) => page.onProfileInput({ currentTarget: { datase
 
 function harness(extra = {}) {
   let page;
-  const calls = [], toasts = [], dialogs = [];
+  const calls = [], toasts = [], dialogs = [], copies = [];
   const auth = {
     currentCustomer: async () => ({ id: "self" }),
     currentMembership: async () => active,
@@ -29,7 +29,7 @@ function harness(extra = {}) {
   vm.runInNewContext(script, {
     require: id => id.endsWith("customer-auth") ? auth : id.endsWith("service-contact") ? { refreshServiceContact() {} } : {},
     Page: p => { page = p; },
-    wx: { showToast: opts => toasts.push(opts.title), showModal: opts => dialogs.push(opts) }
+    wx: { showToast: opts => toasts.push(opts.title), showModal: opts => dialogs.push(opts), setClipboardData: opts => copies.push(opts) }
   });
   page.setData = obj => {
     for (const [key, value] of Object.entries(obj)) {
@@ -38,8 +38,78 @@ function harness(extra = {}) {
       else page.data[field] = value;
     }
   };
-  return { page, auth, calls, dialogs, toasts };
+  return { page, auth, calls, dialogs, toasts, copies };
 }
+
+test("active member number is selectable above the balance and copies independently of the application reference", async () => {
+  const area = template.split("membership.status === 'active'")[1].split("当前积分")[0];
+  assert.match(area, /wx:if="\{\{membership\.memberNo\}\}"/);
+  assert.match(area, /会员编号[\s\S]*<text user-select="\{\{true\}\}">\{\{membership\.memberNo\}\}<\/text>/);
+  assert.match(area, /bindtap="onCopyMemberNo"/);
+  const { page, auth, copies, toasts } = harness({ currentMembership: async () =>
+    ({ ...active, memberNo: "MF00001234", reference: "ABC123" }) });
+  await page.refreshAccount();
+  assert.equal(page.data.membership.memberNo, "MF00001234");
+  assert.equal(page.data.membership.points, active.points);
+  page.onCopyMembershipReference();
+  page.onCopyMemberNo();
+  page.onCopyMemberNo();
+  assert.deepEqual(copies.map(c => c.data), ["MF00001234"]);
+  copies[0].fail();
+  copies[0].complete();
+  assert.match(toasts.at(-1), /长按/);
+  page.onCopyMemberNo();
+  copies[1].success();
+  copies[1].complete();
+  assert.equal(toasts.at(-1), "已复制会员编号");
+  page.onEditProfile();
+  assert.ok(!("memberNo" in page.data.profileDraft));
+  auth.currentCustomer = async () => ({ id: "second" });
+  auth.currentMembership = async () => ({ status: "pending", reference: "DEF456" });
+  await page.refreshAccount();
+  page.onCopyMemberNo();
+  page.onCopyMembershipReference();
+  assert.deepEqual(copies.map(c => c.data), ["MF00001234", "MF00001234", "DEF456"]);
+});
+
+test("account changes, sign-out, unavailable or invalid member numbers never expose the previous number", async () => {
+  const { page, auth, copies } = harness({ currentMembership: async () => ({ ...active, memberNo: "MF00000012" }) });
+  await page.refreshAccount();
+  auth.currentCustomer = async () => ({ id: "different" });
+  auth.currentMembership = async () => ({ ...active, memberNo: "MF00000025" });
+  const refresh = page.refreshAccount();
+  page.onCopyMemberNo();
+  await refresh;
+  page.onCopyMemberNo();
+  copies[0].complete();
+  for (const memberNo of [undefined, "", "12345678", "MF123A5678", "private-id"]) {
+    auth.currentMembership = async () => ({ ...active, memberNo });
+    await page.refreshAccount();
+    assert.equal(page.data.membership.memberNo, "");
+    assert.equal(page.data.membership.points, active.points);
+    page.onCopyMemberNo();
+  }
+  auth.currentCustomer = async () => null;
+  await page.refreshAccount();
+  assert.equal(page.data.membership, null);
+  page.onCopyMemberNo();
+  assert.deepEqual(copies.map(c => c.data), ["MF00000025"]);
+});
+
+test("a delayed membership response cannot return the previous account's number to a new session", async () => {
+  let request;
+  const session = { token: "mfs_" + "a".repeat(43), expiresAt: Date.now() + 360000, customer: { id: "first" } };
+  let current = session;
+  const context = { module: { exports: {} }, require: () => ({ buildUrl: path => path, getApiBaseUrl: () => "local" }),
+    wx: { getStorageSync: () => current, request: opts => { request = opts; } } };
+  vm.runInNewContext(authSource, context);
+  const pending = context.module.exports.currentMembership();
+  assert.equal(request.url, "/api/mini/membership");
+  assert.equal(request.header.Authorization, "Bearer " + session.token);
+  current = { ...session, token: "mfs_" + "b".repeat(43), customer: { id: "second" } };
+  request.success({ statusCode: 200, data: { ok: true, membership: { ...active, memberNo: "MF00000012" } } });
+  await assert.rejects(pending, { status: 401 });
+});
 
 test("account hides logout and deletion actions, with working privacy access and explicit profile submit", async () => {
   assert.doesNotMatch(template, /退出登[录陆]|注销账号|onLogoutTap|onDeleteTap/);

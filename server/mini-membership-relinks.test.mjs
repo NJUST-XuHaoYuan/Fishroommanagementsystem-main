@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview, membershipRelinkRequestView, createMiniMembershipRelinks } from "./mini-membership-relinks.mjs";
+import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview, membershipRelinkRequestView, createMiniMembershipRelinks } from "./mini-membership-relinks.mjs";
 import { readMembershipBody } from "./mini-membership.mjs";
 
 const input = { mutationId: "ABCDEF00-1234-1234-1234-123456789ABC", miniCustomerId: "12345678-1234-1234-1234-ABCDEF012345",
@@ -72,4 +72,13 @@ test("stored customer IDs also require exact matching without whitespace repair"
   await assert.rejects(() => service.submit(submitClient, { ...input, customers, requestedBy: "销售", requestedById: "sales" }),
     error => error?.code === "MEMBERSHIP_RELINK_CUSTOMER_UNAVAILABLE");
   assert.equal(queries, 2);
+});
+
+test("member number exact searches take precedence before the result limit", () => {
+  const rows = Array.from({ length: 60 }, (_, i) => ({ memberNo: "MF" + (10000001 + i) }));
+  for (const key of ["MF10000060", "mf10000060", "10000060"]) {
+    assert.deepEqual(limitMemberMatches(rows, key, 30), [rows[59], ...rows.slice(0, 29)]);
+  }
+  assert.deepEqual(limitMemberMatches(rows, "10000002", 3), [rows[1], rows[0], rows[2]]);
+  assert.deepEqual(limitMemberMatches(rows, "1000", 50), rows.slice(0, 50));
 });

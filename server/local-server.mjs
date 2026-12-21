@@ -17,7 +17,7 @@ import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner,
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
-import { normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
+import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
 import { normalizePointRequestReview } from "./mini-point-requests.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
@@ -9098,7 +9098,7 @@ async function ensureSchema() {
 const handleCustomerService = createCustomerServiceHandler({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
   isBoundForOrder: miniMemberships.isBoundForOrder, serviceLinkKey: miniMemberships.serviceLinkKey,
-  linkedCustomerIds: async client => miniProgramAppId ? (await miniMemberships.activeMembers(client)).map(member => member.id) : [],
+  linkedMembers: client => miniProgramAppId ? miniMemberships.activeMembers(client) : [],
 });
 
 const handlePaymentProofApi = createPaymentProofHandler({
@@ -9189,13 +9189,13 @@ async function manageMiniPoints(client, req, state, customerId, query, gift) {
     const byId = mapRecordsById(customers);
     const key = query.trim().slice(0, 100).toLowerCase();
     const linked = await miniMemberships.activeMembers(client);
-    const matches = linked.flatMap((member) => {
+    const matches = limitMemberMatches(linked.flatMap((member) => {
       const customer = byId.get(member.id);
-      if (!customer || (key && ![member.name, member.reference, customer.name, customer.phone, customer.wechat, customer.douyin]
+      if (!customer || (key && ![member.memberNo, member.name, member.reference, customer.name, customer.phone, customer.wechat, customer.douyin]
         .some((value) => String(value ?? "").toLowerCase().includes(key)))) return [];
       const { miniCustomerId: _miniCustomerId, ...publicMember } = member;
       return [{ ...publicMember, customerName: customer.name }];
-    }).slice(0, 30);
+    }), key, 30);
     const balances = await miniMemberships.readPoints(client, matches.map((member) => member.id));
     return { members: matches.map((member) => ({ ...member, points: balances.get(member.id).points })) };
   }
@@ -9207,7 +9207,7 @@ async function manageMiniPoints(client, req, state, customerId, query, gift) {
   const requests = await miniMemberships.pointRequests.list(client, customerId);
   if (matches.length !== 1 || (!member && !submission?.legacyGift && !requests.length)) throw new MembershipError(404, "该客户尚未关联会员或档案已不可用");
   const { points, giftEntries } = (await miniMemberships.readPoints(client, [customerId])).get(customerId);
-  return { member: { id: customerId, name: member?.name ?? matches[0].name, customerName: matches[0].name, reference: member?.reference, points },
+  return { member: { id: customerId, name: member?.name ?? matches[0].name, customerName: matches[0].name, reference: member?.reference, memberNo: member?.memberNo, points },
     giftEntries, requests, ...(submission || {}) };
 }
 
@@ -9241,6 +9241,10 @@ async function handleMembershipCustomerDetail(req, res, url) {
       billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
       damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
     }));
+    if (detail.kind === "customer" && miniProgramAppId) {
+      const [member] = await miniMemberships.activeMembers(client, detail.customer.id);
+      if (member) detail.customer.memberNo = member.memberNo;
+    }
     await client.query("COMMIT");
     sendJson(req, res, 200, detail, headers);
   } catch (error) {

@@ -36,6 +36,12 @@ const schema = `
     ADD COLUMN IF NOT EXISTS application_wechat TEXT,
     ADD COLUMN IF NOT EXISTS application_phone TEXT,
     ADD COLUMN IF NOT EXISTS application_address TEXT;
+  -- Issue once per mini account, not per application reference or customer
+  -- file. PostgreSQL allocates existing rows on migration and concurrent
+  -- inserts atomically. Unapproved applications never expose this number.
+  ALTER TABLE mini_memberships ADD COLUMN IF NOT EXISTS member_serial INTEGER
+    GENERATED ALWAYS AS IDENTITY (MINVALUE 10000001 MAXVALUE 99999999 NO CYCLE);
+  CREATE UNIQUE INDEX IF NOT EXISTS mini_memberships_serial_unique ON mini_memberships (member_serial);
   CREATE UNIQUE INDEX IF NOT EXISTS mini_memberships_customer_unique
     ON mini_memberships (state_id, customer_id) WHERE status = 'active';
   CREATE INDEX IF NOT EXISTS mini_memberships_pending_idx
@@ -128,14 +134,14 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
   }
 
   async function customerMembership(miniCustomerId) {
-    const { rows: [row] } = await pool.query(`SELECT name, status, reference, customer_id
+    const { rows: [row] } = await pool.query(`SELECT name, status, reference, customer_id, 'MF' || member_serial::text AS "memberNo"
       FROM mini_memberships WHERE state_id = $1 AND mini_customer_id = $2`, [stateId, miniCustomerId]);
     if (!row) return null;
     const { name, reference, status, customer_id: customerId } = row;
     const { points, entries } = status === "active"
       ? (await readPoints(pool, [customerId])).get(customerId)
       : { points: 0, entries: [] };
-    return { name, reference, status, points, entries };
+    return { name, reference, status, ...(status === "active" ? { memberNo: row.memberNo } : {}), points, entries };
   }
 
   async function apply(miniCustomerId, body) {
@@ -281,7 +287,8 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
   }
 
   async function activeMembers(client, customerId = null, lock = false) {
-    const { rows } = await client.query(`SELECT m.customer_id AS id, m.name, m.reference, m.mini_customer_id AS "miniCustomerId" FROM mini_memberships m
+    const { rows } = await client.query(`SELECT m.customer_id AS id, m.name, m.reference,
+        'MF' || m.member_serial::text AS "memberNo", m.mini_customer_id AS "miniCustomerId" FROM mini_memberships m
       JOIN mini_customers c ON c.id = m.mini_customer_id
       WHERE m.state_id = $1 AND c.app_id = $2 AND m.status = 'active' AND ($3::text IS NULL OR m.customer_id = $3)
       ORDER BY m.reviewed_at DESC, m.customer_id${lock ? " FOR KEY SHARE OF m" : ""}`, [stateId, appId, customerId]);

@@ -33,13 +33,25 @@ function pointsEntryTitle({ kind, orderNo }) {
 
 function displayMembership(membership) {
   if (membership?.status !== "active") return membership;
-  const entries = membership.entries.map((entry, index) => {
+  const memberNo = typeof membership.memberNo === "string" && /^MF[0-9]{8}$/.test(membership.memberNo) ? membership.memberNo : "";
+  const entries = (membership.entries || []).map((entry, index) => {
     const timestamp = new Date(entry.createdAt).getTime();
     const date = Number.isFinite(timestamp) ? new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) : "";
     const reason = entry.kind === "gift" && typeof entry.reason === "string" ? entry.reason.trim() : "";
     return { title: pointsEntryTitle(entry), reason, points: entry.points, date, key: `${entry.orderNo}-${entry.createdAt}-${index}` };
   });
-  return { ...membership, entries };
+  return { ...membership, memberNo, entries };
+}
+
+function copyMembershipCode(page, value, label) {
+  if (!value || !page.data.customer || page.data.checking || page.data.copyingMembershipCode) return;
+  page.setData({ copyingMembershipCode: true });
+  wx.setClipboardData({
+    data: value,
+    success() { wx.showToast({ title: "已复制" + label, icon: "none", duration: 2200, mask: false }); },
+    fail() { wx.showToast({ title: "复制失败，可长按编号复制", icon: "none", duration: 2500, mask: false }); },
+    complete: () => page.setData({ copyingMembershipCode: false })
+  });
 }
 
 Page({
@@ -48,7 +60,7 @@ Page({
     showCustomerTools, serviceWechatId, personalService: false, copyingServiceWechat: false,
     customer: null, membership: null,
     checking: true, busy: false, applying: false, accepted: false, error: "",
-    membershipError: "", ...emptyApplication(), copyingReference: false
+    membershipError: "", ...emptyApplication(), copyingMembershipCode: false
   },
   onShow() { this.refreshAccount(); },
   onHide() { clearServiceContact(this); },
@@ -173,16 +185,13 @@ Page({
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
   onCopyServiceAccount: copyServiceWechat,
+  onCopyMemberNo() {
+    const { membership } = this.data;
+    if (membership?.status === "active") copyMembershipCode(this, membership.memberNo, "会员编号");
+  },
   onCopyMembershipReference() {
-    const { membership, copyingReference } = this.data;
-    if (copyingReference || membership?.status !== "pending" || !membership.reference) return;
-    this.setData({ copyingReference: true });
-    wx.setClipboardData({
-      data: membership.reference,
-      success() { wx.showToast({ title: "已复制申请编号", icon: "none", duration: 2200, mask: false }); },
-      fail() { wx.showToast({ title: "复制失败，请重试", icon: "none", duration: 2500, mask: false }); },
-      complete: () => this.setData({ copyingReference: false })
-    });
+    const { membership } = this.data;
+    if (membership?.status === "pending") copyMembershipCode(this, membership.reference, "申请编号");
   },
   async onLoginTap() {
     if (this.data.busy || this.data.checking) return;

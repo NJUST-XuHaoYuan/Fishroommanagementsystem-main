@@ -52,9 +52,19 @@
     </block>
     <view wx:elif="{{busy && !membership}}" class="membership-copy" role="status">正在查询会员状态</view>
     <block wx:elif="{{membership && membership.status === 'active'}}">
-      <view class="points-summary member-balance">
-        <text>当前积分</text>
-        <text class="points-total">{{membership.points}} 分</text>
+      <view class="member-balance">
+        <view wx:if="{{membership.memberNo}}" class="member-number">
+          <view class="membership-reference-value">
+            <view class="service-label">会员编号</view>
+            <text user-select="{{true}}">{{membership.memberNo}}</text>
+          </view>
+          <button class="account-copy" size="mini" bindtap="onCopyMemberNo" disabled="{{copyingMembershipCode}}"
+            aria-label="复制会员编号 {{membership.memberNo}}">复制编号</button>
+        </view>
+        <view class="points-summary">
+          <text>当前积分</text>
+          <text class="points-total">{{membership.points}} 分</text>
+        </view>
       </view>
       <view class="profile-section">
         <view class="profile-heading">
@@ -108,7 +118,7 @@
           <text user-select="{{true}}">{{membership.reference}}</text>
         </view>
         <button class="account-copy" size="mini" aria-label="复制申请编号" bindtap="onCopyMembershipReference"
-          disabled="{{copyingReference || !membership.reference}}">复制</button>
+          disabled="{{copyingMembershipCode || !membership.reference}}">复制</button>
       </view>
       <button class="membership-link {{busy ? 'is-disabled' : ''}}" bindtap="refreshAccount" disabled="{{busy}}">刷新审核状态</button>
     </block>

@@ -16,10 +16,12 @@ import {
   MembershipCustomerPicker,
   membershipContactDetails,
 } from "./MembershipCustomerPicker";
+import { MemberNumber } from "./MemberNumber";
 
 const path = "/api/customers/mini-memberships";
 type Member = {
   id: string;
+  memberNo?: string;
   name: string;
   reference: string;
   customerId: string;
@@ -319,6 +321,7 @@ export function MembershipLinkedAccounts({
           <h3 className="font-semibold [overflow-wrap:anywhere]">
             {selected.name}
           </h3>
+          <MemberNumber value={selected.memberNo} />
           <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
             申请编号 {selected.reference}
           </p>
@@ -411,7 +414,7 @@ export function MembershipLinkedAccounts({
           className="min-h-11 min-w-0"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="小程序昵称、申请编号或客户资料"
+          placeholder="会员编号、昵称、申请编号或客户资料"
         />
         <Button type="submit" className="min-h-11">
           搜索
@@ -464,8 +467,9 @@ export function MembershipLinkedAccounts({
                   <h4 className="text-sm font-semibold [overflow-wrap:anywhere]">
                     {member.name}
                   </h4>
+                  <MemberNumber value={member.memberNo} />
                   <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                    {member.reference} · {date(member.linkedAt)}
+                    申请编号 {member.reference} · {date(member.linkedAt)}
                   </p>
                 </div>
                 {member.pendingRequestId && (

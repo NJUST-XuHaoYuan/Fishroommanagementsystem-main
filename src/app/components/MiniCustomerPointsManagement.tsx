@@ -10,9 +10,10 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
+import { MemberNumber, isMemberNumber } from "./MemberNumber";
 import { usePermission } from "../utils/permissions";
 
-type PointsMember = { id: string; name: string; customerName: string; points: number };
+type PointsMember = { id: string; memberNo?: string; name: string; customerName: string; points: number };
 type MemberIdentity = Pick<PointsMember, "id" | "name" | "customerName">;
 type GiftEntry = { id: string; points: number; reason: string; createdAt: string; grantedBy: string };
 type PointRequest = {
@@ -350,7 +351,10 @@ function PointsManagementSession({ customers }: { customers: Customer[] }) {
     event.preventDefault();
     if (!detail || ticket || saving || !pointsAreValid || !reason || reason.length > maxGiftReasonLength) return;
     const { id, name, customerName } = detail.member;
-    const identity = contactDetails(customersById.get(id)) || `档案 ${id.slice(-8)}`;
+    const identity = [
+      isMemberNumber(detail.member.memberNo) && `会员编号 ${detail.member.memberNo}`,
+      contactDetails(customersById.get(id)) || `档案 ${id.slice(-8)}`,
+    ].filter(Boolean).join("\n");
     if (!confirmWrite("提交积分赠送申请？", `会员：${recipientName({ name, customerName })}\n${identity}\n积分：${pointNumber.format(points)}\n原因：${reason}\n管理员审核通过后才会增加积分。`)) return;
     let mutationId: string;
     try {
@@ -389,7 +393,7 @@ function PointsManagementSession({ customers }: { customers: Customer[] }) {
               <label htmlFor={searchId} className="text-sm font-medium">搜索会员</label>
               <div className="relative">
                 <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input id={searchId} ref={search} className="min-h-11 pl-9 pr-11" value={query} placeholder="昵称、客户名、申请编号或联系方式"
+                <Input id={searchId} ref={search} className="min-h-11 pl-9 pr-11" value={query} placeholder="会员编号、昵称、客户名、申请编号或联系方式"
                   autoComplete="off" spellCheck={false} onChange={(event) => setQuery(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing || !firstResult.current || !["ArrowDown", "Enter"].includes(event.key)) return;
@@ -416,6 +420,7 @@ function PointsManagementSession({ customers }: { customers: Customer[] }) {
                       onClick={() => choose(item)}>
                       <span className="min-w-0">
                         <span className="block break-words text-sm font-medium">{recipientName(item)}</span>
+                        <MemberNumber value={item.memberNo} />
                         <span className="block break-words text-xs text-muted-foreground">{contactDetails(customersById.get(item.id)) || `档案 ${item.id.slice(-8)}`}</span>
                       </span>
                       <span className="flex shrink-0 items-center gap-2 text-sm tabular-nums">
@@ -435,6 +440,7 @@ function PointsManagementSession({ customers }: { customers: Customer[] }) {
             {member && <div className="flex items-start justify-between gap-3 rounded-md border bg-muted/40 p-3">
               <div className="min-w-0">
                 <h3 ref={detailHeading} tabIndex={-1} className="break-words font-semibold">{recipientName(member)}</h3>
+                <MemberNumber value={detail?.member.memberNo} />
                 <p className="mt-1 break-words text-xs text-muted-foreground">{contactDetails(customersById.get(memberId)) || `档案 ${memberId.slice(-8)}`}</p>
               </div>
               {detail && <div className="shrink-0 text-right">

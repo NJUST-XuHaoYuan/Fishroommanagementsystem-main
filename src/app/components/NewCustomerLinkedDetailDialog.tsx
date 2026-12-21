@@ -9,6 +9,7 @@ import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
 import { ReadonlyOrderContent, type ReadonlyOrderDetail } from "./BatchOrderDialog";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { isMemberNumber } from "./MemberNumber";
 import { Skeleton } from "./ui/skeleton";
 
 export type NewCustomerLinkedTarget =
@@ -16,7 +17,7 @@ export type NewCustomerLinkedTarget =
   | { kind: "customer"; customerId: string };
 
 type CustomerDetails = {
-  id: string; name: string; customerType: string; addedDate: string; phone: string;
+  id: string; name: string; memberNo?: string; customerType: string; addedDate: string; phone: string;
   wechat: string; douyin: string; source: string; address: string; notes: string;
 };
 type CustomerOrder = { id: string; orderNo: string; date: string; statusLabel: string; siteName: string };
@@ -29,7 +30,9 @@ export function ApprovalCustomerContent({ customer, orders, onOpenOrder, members
   membershipReview?: boolean;
 }) {
   const fields = [
-    ["客户名称", customer.name], ...(membershipReview ? [["档案编号", customer.id]] : []),
+    ["客户名称", customer.name],
+    ...(membershipReview && isMemberNumber(customer.memberNo) ? [["会员编号", customer.memberNo]] : []),
+    ...(membershipReview ? [["档案编号", customer.id]] : []),
     ["客户类型", customer.customerType === "B" ? "B端（批发）" : customer.customerType === "C" ? "C端（零售）" : ""],
     ["添加时间", customer.addedDate], ["来源", customer.source], ["手机号", customer.phone],
     ["微信号", customer.wechat], ["抖音号", customer.douyin], ["常用地址", customer.address],

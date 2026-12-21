@@ -2,6 +2,15 @@ const text = value => String(value ?? "").trim();
 const fail = (statusCode, code, message) => { throw Object.assign(new Error(message), { statusCode, code }); };
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
+// Prefer the unique member over coincidental matches in names or phone
+// numbers, even when that member falls outside the first page.
+export function limitMemberMatches(matches, query, limit) {
+  const digits = /^(?:mf)?([0-9]{8})$/i.exec(query)?.[1];
+  const index = digits ? matches.findIndex(row => row.memberNo === "MF" + digits) : -1;
+  if (index <= 0) return matches.slice(0, limit);
+  return [matches[index], ...matches.slice(0, Math.min(index, limit - 1)), ...matches.slice(index + 1, limit)];
+}
+
 export const MINI_MEMBERSHIP_RELINKS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS mini_membership_relink_requests (
     state_id TEXT NOT NULL,
@@ -111,7 +120,7 @@ export function createMiniMembershipRelinks({ stateId, appId }) {
   async function listActive(client, { customers = [], query = "" } = {}) {
     const search = text(query).toLowerCase();
     if (search.length > 100) fail(400, "MEMBERSHIP_RELINK_INVALID", "搜索内容不能超过 100 个字符");
-    const { rows } = await client.query(`SELECT m.mini_customer_id AS id, m.name, m.reference,
+    const { rows } = await client.query(`SELECT m.mini_customer_id AS id, m.name, m.reference, 'MF' || m.member_serial::text AS "memberNo",
       m.customer_id AS "customerId", m.reviewed_at AS "linkedAt", r.mutation_id AS "pendingRequestId"
       FROM mini_memberships m JOIN mini_customers c ON c.id = m.mini_customer_id
       LEFT JOIN mini_membership_relink_requests r ON r.state_id = m.state_id AND r.mini_customer_id = m.mini_customer_id AND r.status = 'pending'
@@ -123,12 +132,13 @@ export function createMiniMembershipRelinks({ stateId, appId }) {
       if (typeof id !== "string") continue;
       customersById.set(id, customersById.has(id) ? null : customer);
     }
-    return rows.flatMap(member => {
+    const matches = rows.flatMap(member => {
       const customer = customersById.get(member.customerId);
-      if (search && ![member.name, member.reference, customer?.name, customer?.phone, customer?.wechat, customer?.douyin]
+      if (search && ![member.memberNo, member.name, member.reference, customer?.name, customer?.phone, customer?.wechat, customer?.douyin]
         .some(value => text(value).toLowerCase().includes(search))) return [];
       return [{ ...member, customerName: text(customer?.name) || "客户档案已不可用", pendingRequestId: member.pendingRequestId ?? null }];
-    }).slice(0, 50);
+    });
+    return limitMemberMatches(matches, search, 50);
   }
 
   async function list(client) {

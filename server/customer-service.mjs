@@ -209,7 +209,7 @@ function requestView(row) {
   };
 }
 
-async function overview({ client, stateId, people, customers, actor, candidates, canReview, linkedCustomerIds }) {
+async function overview({ client, stateId, people, customers, actor, candidates, canReview, linkedMembers, canManagePoints }) {
   const { rows } = await client.query(`SELECT customer_id, owner_id, owner_name, source
     FROM customer_service_owners WHERE state_id = $1`, [stateId]);
   const { rows: requests } = await client.query(`SELECT * FROM customer_service_requests
@@ -220,7 +220,13 @@ async function overview({ client, stateId, people, customers, actor, candidates,
   const { rows: pendingRows } = await client.query(`SELECT customer_id FROM customer_service_requests
     WHERE state_id=$1 AND status='pending'`, [stateId]);
   const pending = new Set(pendingRows.map(row => row.customer_id));
-  const linked = new Set(candidates.has(actor.id) ? await linkedCustomerIds(client) : []);
+  // The customer list needs the complete lookup, including unassigned
+  // members. Points access does not grant permission to claim customers.
+  const canTakeOver = candidates.has(actor.id);
+  const members = canTakeOver || canManagePoints ? await linkedMembers(client) : [];
+  const linked = new Set(canTakeOver ? members.map(member => member.id) : []);
+  const memberNumbers = members.filter(member => customers.get(member.id) && member.memberNo)
+    .map(member => ({ customerId: member.id, memberNo: member.memberNo }));
   const assignments = new Map(rows.map(row => [row.customer_id, row]));
   const bindings = [];
   for (const [customerId, customer] of customers) {
@@ -237,7 +243,7 @@ async function overview({ client, stateId, people, customers, actor, candidates,
       canTakeOver: !isMine && !waiting && linked.has(customerId),
     });
   }
-  return { actorId: actor.id, bindings, candidates: [...candidates.values()], requests: requests.map(requestView), canReview };
+  return { actorId: actor.id, bindings, memberNumbers, candidates: [...candidates.values()], requests: requests.map(requestView), canReview };
 }
 
 async function submit({ client, stateId, customers, actor, people, candidates, serviceLinkKey }, body) {
@@ -354,7 +360,7 @@ export async function miniServiceContact(pool, stateId, appId, session) {
   return rows.length === 1 && isPersonnelAccountEnabled(rows[0]) ? rows[0].wechat_id : "";
 }
 
-export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder, linkedCustomerIds, serviceLinkKey }) {
+export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder, linkedMembers, serviceLinkKey }) {
   const path = "/api/customers/service-owners";
   const reviewPath = /^\/api\/customers\/service-owners\/requests\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/review$/i;
   return async (req, res, url) => {
@@ -413,7 +419,8 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
         if (!canServeSalesCustomers(person, hasPermission)) continue;
         candidates.set(id, { id, name: nameOf(person) });
       }
-      const context = { client, stateId, customers, actor, people, candidates, linkedCustomerIds, serviceLinkKey, canReview: actor.accessRole === "admin" };
+      const context = { client, stateId, customers, actor, people, candidates, linkedMembers, serviceLinkKey,
+        canManagePoints: hasPermission(actor, "customers", "update"), canReview: actor.accessRole === "admin" };
       const result = listing ? await overview(context)
         : submitting ? await submit(context, body) : await review(context, reviewing[1], body);
       await client.query("COMMIT");

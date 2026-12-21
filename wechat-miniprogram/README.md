@@ -57,6 +57,7 @@ git merge-base --is-ancestor origin/codex/current-base HEAD
 - `pages/specimens/index`：当前商品的可选库存、编号、单条备注和状态标签，并兼容旧品种链接。
 - `pages/detail/index`：商品详情、编号、维护时间轴与携带商品卡片的悬浮客服。
 - `pages/account/index`：微信登录、会员登记、个人资料与积分。退出登录和注销账号入口已隐藏，后端会话接口保留。
+- 正式会员在当前积分上方查看会员编号，可点“复制编号”或长按复制。编号来自 `GET /api/mini/membership` 的 `memberNo`，仅在当前账号登录后展示，不存入本地缓存。待核实期间仍显示申请编号。
 - 正式会员通过 `GET /api/mini/profile` 查询关联客户的用户名、微信号、联系电话和地址。保存时 `POST /api/mini/profile` 仅提交资料版本和改动的字段。关联或资料变化后须重新核对，不按姓名、微信号或电话重新绑定。个人资料只留在当前页面内存中。
 - `pages/privacy/index`：轻量登录与客服相关隐私说明。
 

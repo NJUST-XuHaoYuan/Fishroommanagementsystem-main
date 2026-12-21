@@ -264,6 +264,7 @@
 .membership-placeholder { color: var(--muted); font-size: 15px; }
 
 .membership-reference,
+.member-number,
 .points-summary,
 .points-entry {
   display: flex;
@@ -273,15 +274,14 @@
 }
 
 .membership-reference,
-.points-summary {
-  margin-top: 16px;
+.member-balance {
   padding: 14px 16px;
   border-radius: var(--radius);
   background: var(--brand-soft);
   color: var(--brand-dark);
 }
 
-.membership-reference { margin-bottom: 8px; }
+.membership-reference { margin: 16px 0 8px; }
 
 .membership-reference-value {
   min-width: 0;
@@ -300,7 +300,8 @@
   line-height: 20px;
 }
 
-.membership-reference .service-label { color: var(--brand-dark); }
+.membership-reference .service-label,
+.member-number .service-label { color: var(--brand-dark); }
 
 .account-page .account-copy {
   display: flex;
@@ -321,7 +322,8 @@
   transition: background-color var(--motion), color var(--motion);
 }
 
-.membership-reference .account-copy {
+.membership-reference .account-copy,
+.member-number .account-copy {
   background: var(--brand);
   color: var(--surface);
 }
@@ -350,7 +352,12 @@
   line-height: 24px;
 }
 
-.member-balance { margin-top: 0; }
+.member-number {
+  padding-bottom: 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--brand-border);
+}
+.member-number .membership-reference-value { font-size: 20px; letter-spacing: 0.5px; }
 .profile-section { margin-top: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line-soft); }
 .profile-heading { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
 .profile-heading .points-heading { margin-top: 0; }
@@ -437,6 +444,8 @@
 .service-id { color: var(--brand-dark); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; word-break: break-all; }
 
 @media (max-width: 359px) {
+  .member-balance,
   .membership-reference { gap: 8px; padding: 12px; }
+  .member-number .membership-reference-value { font-size: 18px; }
   .membership-reference-value { font-size: 15px; }
 }

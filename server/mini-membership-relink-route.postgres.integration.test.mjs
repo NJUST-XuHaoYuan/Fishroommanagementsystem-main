@@ -55,6 +55,7 @@ async function startFixture(t) {
     { ...adminTemplate, id: "admin2", username: "admin2" },
     { ...adminTemplate, id: "revocable-admin", username: "revocable-admin" },
     ...["sales", "sales2", "revocable-sales", "revocable-link"].map(id => ({ ...template, id, username: id, name: id, permissions: { orders: { create: true, update: false, delete: false } } })),
+    { ...template, id: "observer", username: "observer", permissions: {} },
     { ...template, id: "nonsales", username: "nonsales", permissions: { customers: { create: true, update: true, delete: true } } },
     { ...template, id: "finance-only", username: "finance-only", accessRole: "finance", permissions: { customers: { update: true } } },
     { ...template, id: "finance", username: "finance", accessRole: "finance", permissions: { orders: { create: true }, customers: { update: true }, finance: { create: true, update: true } } },
@@ -74,6 +75,9 @@ async function startFixture(t) {
   await pool.query("INSERT INTO app_state(id,data) VALUES ('main',$1::jsonb)", [JSON.stringify(fixture)]);
   const memberships = createMiniMemberships({ pool, stateId: "main", appId: APP_ID, calculateOrderPoints: (order, shipments) => calculateMembershipOrderPoints(order, shipments, { paid: (order.payments ?? []).reduce((sum, p) => sum + Number(p.amount), 0), customerShippingFee: 0 }) });
   await memberships.ensureSchema(() => pool.query(MINI_AUTH_SCHEMA));
+  // Start the API against the previous table shape, populated with both
+  // approved accounts and pending applications.
+  await pool.query("ALTER TABLE mini_memberships DROP COLUMN member_serial");
   const memberIds = {}, references = {};
   for (const key of [...activeCases.map(id => `active-${id}`), ...pendingCases.map(id => `pending-${id}`)]) {
     const miniId = randomUUID(), ref = randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase(); memberIds[key] = miniId; references[key] = ref;
@@ -143,6 +147,37 @@ const relink = (name, extra = {}) => ({ mutationId: randomUUID(), expectedCustom
 
 test("membership binding and relink approval: real HTTP and isolated PostgreSQL", { skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000 }, async t => {
   const s = await startFixture(t), ledgerBefore = await s.ledgers();
+  await t.test("upgrade and restart allocate stable member numbers without exposing private identities", async () => {
+    const snapshot = async () => (await s.pool.query("SELECT mini_customer_id, member_serial, reference, customer_id, reviewed_at FROM mini_memberships ORDER BY mini_customer_id")).rows;
+    const before = await snapshot();
+    assert.equal(new Set(before.map(row => row.member_serial)).size, before.length);
+    assert.ok(before.every(row => /^[1-9]\d{7}$/.test(row.member_serial)));
+    assert.equal((await s.balance("pending-first")).memberNo, undefined);
+    const again = createMiniMemberships({ pool: s.pool, stateId: "main", appId: APP_ID });
+    await again.ensureSchema(() => s.pool.query(MINI_AUTH_SCHEMA));
+    assert.deepEqual(await snapshot(), before);
+    const info = await s.balance("active-main");
+    assert.match(info.memberNo, /^MF\d{8}$/);
+    assert.notEqual(info.memberNo, info.reference);
+    for (const query of [info.memberNo.toLowerCase(), info.memberNo.slice(2)]) {
+      const listing = await s.active(query); ok(listing);
+      assert.equal(listing.body.members.length, 1);
+      assert.equal(listing.body.members[0].customerId, "old-main");
+      assert.equal(listing.body.members[0].memberNo, info.memberNo);
+      const points = await s.request("/api/customers/mini-points?query=" + query, { token: s.tokens.nonsales }); ok(points);
+      assert.equal(points.body.members.length, 1);
+      assert.equal(points.body.members[0].memberNo, info.memberNo);
+    }
+    const points = await s.request("/api/customers/mini-points/old-main", { token: s.tokens.nonsales }); ok(points);
+    assert.equal(points.body.member.memberNo, info.memberNo);
+    for (const role of ["sales", "admin", "nonsales", "finance-only", "observer"]) {
+      const owners = await s.request("/api/customers/service-owners", { token: s.tokens[role] }); ok(owners);
+      if (role === "observer") assert.deepEqual(owners.body.memberNumbers, []);
+      else assert.deepEqual(owners.body.memberNumbers.find(row => row.customerId === "old-main"),
+        { customerId: "old-main", memberNo: info.memberNo });
+      if (role === "nonsales" || role === "finance-only") assert.ok(!owners.body.bindings.some(row => row.canTakeOver));
+    }
+  });
   await t.test("sales can first-link without customers.update; staff and finance without orders.create cannot", async () => {
     const pendingPath = "/api/customers/mini-memberships";
     ok(await s.request(pendingPath, { token: s.tokens.sales }));
@@ -207,6 +242,7 @@ test("membership binding and relink approval: real HTTP and isolated PostgreSQL"
   await t.test("sales detail is read-only and filters history by site without crossing customer identity", async () => {
     const path = "/api/customers/mini-memberships/customer-detail?customerId=old-main";
     const detail = await s.request(path, { token: s.tokens.sales }); ok(detail);
+    assert.equal(detail.body.customer.memberNo, (await s.balance("active-main")).memberNo);
     assert.ok(detail.body.orders.some(order => order.id === "old-automatic"));
     assert.ok(!detail.body.orders.some(order => order.id === "hidden-order"));
     status(await s.request(path + "&targetOrderId=hidden-order", { token: s.tokens.sales }), 403);
@@ -235,11 +271,17 @@ test("membership binding and relink approval: real HTTP and isolated PostgreSQL"
   });
   await t.test("approval switches visible customer points without migrating gifts, awards or orders", async () => {
     assert.equal((await s.balance("active-main")).points, 118);
+    const { memberNo } = await s.balance("active-main");
     const body = relink("main"); ok(await s.submit("active-main", body));
+    assert.equal((await s.active(memberNo)).body.members[0].customerId, "old-main");
     assert.equal((await s.balance("active-main")).points, 118);
     const approved = await s.review(body.mutationId); ok(approved);
     assert.equal(approved.body.request.status, "approved"); assert.equal((await s.memberRow("active-main")).customer_id, "new-main");
     assert.equal((await s.balance("active-main")).points, 80);
+    assert.equal((await s.balance("active-main")).memberNo, memberNo);
+    assert.equal((await s.active(memberNo)).body.members[0].customerId, "new-main");
+    const refreshed = await s.request("/api/customers/service-owners", { token: s.tokens.sales });
+    assert.deepEqual(refreshed.body.memberNumbers.filter(row => row.memberNo === memberNo), [{ customerId: "new-main", memberNo }]);
     assert.deepEqual(await s.ledgers(), ledgerBefore);
     const retry = await s.review(body.mutationId); ok(retry); assert.equal(retry.body.idempotent, true);
     status(await s.review(body.mutationId, { action: "reject", note: "另一个决议" }), 409);

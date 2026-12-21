@@ -104,3 +104,37 @@ test("manual searches keep bound matches disabled and distinguish nickname-only 
   assert.match(relink, /老客户乙/);
   assert.doesNotMatch(relink, /老客户甲|推荐匹配|已关联/);
 });
+
+test("customer list finds an exact member number before matching a phone, retaining existing searches", async () => {
+  const { customerSearchRank } = await server.ssrLoadModule("/src/app/components/CustomersView.tsx");
+  const row = { id: "archive", name: "客户甲", wechat: "Demo" };
+  const no = "MF10002345";
+  for (const query of [no, "mf10002345", " 10002345 "]) {
+    assert.equal(customerSearchRank(row, query, "", no), 0);
+  }
+  assert.ok(customerSearchRank({ ...row, phone: "13810002345" }, "10002345", "") > 0);
+  assert.equal(customerSearchRank(row, "2345", "", no), 1);
+  assert.equal(customerSearchRank(row, no, ""), Infinity);
+  assert.equal(customerSearchRank(row, no, "", "MF10002346"), Infinity);
+  assert.equal(customerSearchRank(row, "客服乙", "客服乙"), 1);
+  assert.equal(customerSearchRank(row, "demo", ""), 1);
+  assert.equal(customerSearchRank(row, "客户甲", ""), 1);
+  assert.equal("memberNo" in row, false);
+});
+
+test("assigned numbers appear in linked member details independently of the archive ID", async () => {
+  const { MemberNumber } = await server.ssrLoadModule("/src/app/components/MemberNumber.tsx");
+  const { ApprovalCustomerContent } = await server.ssrLoadModule("/src/app/components/NewCustomerLinkedDetailDialog.tsx");
+  const render = (memberNo, membershipReview) => renderToStaticMarkup(createElement(ApprovalCustomerContent, {
+    customer: { id: "archive-1", name: "甲", memberNo }, membershipReview, orders: [],
+  }));
+  const linked = render("MF10002345", true);
+  assert.match(linked, /会员编号.*MF10002345/);
+  assert.match(linked, /档案编号.*archive-1/);
+  assert.doesNotMatch(render("MF10002345", false), /会员编号|MF10002345/);
+  assert.match(renderToStaticMarkup(createElement(MemberNumber, { value: "MF10002345" })), /会员编号.*MF10002345/);
+  for (const value of [undefined, null, "", "archive-1", "MF1234", "A4DF42E5283743FD"]) {
+    assert.doesNotMatch(render(value, true), /会员编号/);
+    assert.equal(renderToStaticMarkup(createElement(MemberNumber, { value })), "");
+  }
+});

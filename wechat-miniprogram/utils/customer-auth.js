@@ -37,6 +37,10 @@ function request(path, method = "GET", data, authenticated = false) {
     success(response) {
       const status = Number(response.statusCode);
       const body = response.data || {};
+      // Never show another login's member number or profile after switching accounts.
+      if (session && ["session", "membership", "profile"].includes(path) && savedSession()?.token !== session.token) {
+        return reject(Object.assign(new Error("登录状态已变更，请重新进入会员中心"), { status: 401 }));
+      }
       if (status >= 200 && status < 300 && body.ok === true) return resolve(body);
       // A delayed response for the previous login must not sign out a new one.
       if (status === 401 && session && savedSession()?.token === session.token) clearSession();

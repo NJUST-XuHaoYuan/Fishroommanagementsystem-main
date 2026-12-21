@@ -5,6 +5,7 @@ import { useCustomerServiceOwners } from "./CustomerServiceOwners";
 import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
 import { customerDraft, mergeCustomerEdit } from "../utils/customerProfileEdit";
 import { MiniCustomerPointsManagement } from "./MiniCustomerPointsManagement";
+import { MemberNumber } from "./MemberNumber";
 import { MiniMembershipReview } from "./MiniMembershipReview";
 import { canManageMiniMemberships } from "../utils/miniMembershipPermissions";
 import { Button } from "./ui/button";
@@ -71,6 +72,15 @@ function CustomerTypeBadge({ type }: { type?: CustomerType }) {
 
 type CustomerRow = Customer & { customerTypeText: string };
 const searchKeys: (keyof CustomerRow)[] = ["name", "customerType", "customerTypeText", "phone", "wechat", "douyin", "address", "notes"];
+
+// Exact member numbers should outrank coincidental matches in a phone or note.
+export function customerSearchRank(row: CustomerRow, query: string, ownerText: string, memberNo?: string) {
+  const term = query.trim().toLowerCase();
+  const number = memberNo?.toLowerCase();
+  if (number && (term === number || term === number.slice(2))) return 0;
+  return number?.includes(term) || ownerText.toLowerCase().includes(term) ||
+    searchKeys.some(key => String(row[key] ?? "").toLowerCase().includes(term)) ? 1 : Infinity;
+}
 
 function SourceBadge({ source, sourceList }: { source: string; sourceList: string[] }) {
   if (!source) return <span className="text-muted-foreground text-xs">—</span>;
@@ -399,6 +409,8 @@ function CustomerList() {
   const permission = usePermission("customers");
   const orderPermission = usePermission("orders");
   const canManageMemberships = canManageMiniMemberships(state.user?.role, orderPermission.canCreate);
+  const canSeeMemberNumbers = canManageMemberships || permission.canUpdate;
+  const memberNumber = (id: string) => canSeeMemberNumbers ? service.memberNumbers.get(id) : undefined;
 
   const [editing, setEditing] = useState<Customer | null>(null);
   const original = useRef<Customer | null>(null);
@@ -507,7 +519,7 @@ function CustomerList() {
         <div className="grid w-full grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           {service.toolbar}
           {canManageMemberships && (
-            <div key={state.user?.username} className="contents">
+            <div key={`membership-${state.user?.username}`} className="contents">
               <MiniMembershipReview customers={customers} onClose={service.refresh} />
             </div>
           )}
@@ -525,19 +537,20 @@ function CustomerList() {
         searchKeys={searchKeys}
         searchRank={(row, query) => {
           const owner = service.owners.get(row.id);
-          const term = query.trim().toLowerCase();
           const ownerText = owner?.ownerId ? owner.ownerName + (owner.isMine ? " 我的客户" : "") : service.loaded ? "未分配 未绑定" : "";
-          return ownerText.toLowerCase().includes(term) || searchKeys.some(key => String(row[key] ?? "").toLowerCase().includes(term))
-            ? 0 : Infinity;
+          return customerSearchRank(row, query, ownerText, memberNumber(row.id));
         }}
-        searchPlaceholder="搜索客户、客服、电话或微信等"
+        searchPlaceholder={canSeeMemberNumbers ? "搜索会员编号、客户、客服、电话或微信" : "搜索客户、客服、电话或微信等"}
         onAdd={permission.canCreate ? () => openEditor(empty()) : undefined}
         addLabel="新增客户"
         columns={[
           {
             key: "name",
             title: "客户名称",
-            render: (r) => <span className="font-medium">{r.name}</span>,
+            render: (r) => <>
+              <span className="font-medium">{r.name}</span>
+              <MemberNumber value={memberNumber(r.id)} />
+            </>,
           },
           {
             key: "serviceOwner",
@@ -628,6 +641,7 @@ function CustomerList() {
         <DialogContent aria-describedby={undefined} className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editing?.id ? "编辑客户" : "新增客户"}</DialogTitle>
+            {editing?.id && <MemberNumber value={memberNumber(editing.id)} />}
             {!editing?.id && <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。{orderPermission.canCreate
               ? membershipHint
               : "你的账号没有建单权限。如需下单，请先申请将客户转交给有建单权限的同事。"}</p>}
