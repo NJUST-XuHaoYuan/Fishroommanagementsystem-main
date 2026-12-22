@@ -31,8 +31,18 @@ function pointsEntryTitle({ kind, orderNo }) {
   return kind === "order" ? "订单积分" : "积分调整";
 }
 
+function storedBalanceText(fen) {
+  // Zero is a real balance. Missing or invalid data must never become ¥0.00.
+  if (!Number.isSafeInteger(fen) || fen < 0) return "";
+  const digits = String(fen).padStart(3, "0");
+  const yuan = digits.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `¥${yuan}.${digits.slice(-2)}`;
+}
+
 function displayMembership(membership) {
-  if (membership?.status !== "active") return membership;
+  if (!membership) return null;
+  const { storedValue, ...details } = membership;
+  if (membership.status !== "active") return { ...details, storedBalanceText: "" };
   const memberNo = typeof membership.memberNo === "string" && /^MF[0-9]{8}$/.test(membership.memberNo) ? membership.memberNo : "";
   const entries = (membership.entries || []).map((entry, index) => {
     const timestamp = new Date(entry.createdAt).getTime();
@@ -40,7 +50,7 @@ function displayMembership(membership) {
     const reason = entry.kind === "gift" && typeof entry.reason === "string" ? entry.reason.trim() : "";
     return { title: pointsEntryTitle(entry), reason, points: entry.points, date, key: `${entry.orderNo}-${entry.createdAt}-${index}` };
   });
-  return { ...membership, memberNo, entries };
+  return { ...details, memberNo, entries, storedBalanceText: storedBalanceText(storedValue?.balanceFen) };
 }
 
 function copyMembershipCode(page, value, label) {
@@ -63,6 +73,11 @@ Page({
     membershipError: "", ...emptyApplication(), copyingMembershipCode: false
   },
   onShow() { this._contactHidden = false; this.refreshAccount(); },
+  async onPullDownRefresh() {
+    try {
+      if (this.data.customer && !this.data.profileDraft) await this.refreshAccount();
+    } finally { wx.stopPullDownRefresh(); }
+  },
   onHide() { this._contactHidden = true; clearServiceContact(this); },
   onUnload() { this._contactHidden = true; this._contactRequest = null; },
   onBackTap() {
@@ -112,6 +127,8 @@ Page({
           });
         } catch (error) {
           if (error.status === 401) throw error;
+          // A binding can change between the membership and profile reads.
+          if (error.status === 403 || error.status === 409) this.setData({ "membership.storedBalanceText": "" });
           this.setData({ profileError: error.message || "暂时无法读取个人资料" });
         }
       }

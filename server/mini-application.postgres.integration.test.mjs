@@ -166,6 +166,15 @@ test("membership registration and candidate matching with isolated PostgreSQL an
     }
   });
 
+  await t.test("the stored-value notice retains contact validation and the reference guard", async () => {
+    const user = await applicant();
+    const updated = { ...form, privacyVersion: "2026-12-22" };
+    expect(await request(mini, user.token, { ...updated, phone: "" }), 400);
+    const reference = await apply(user, updated);
+    expect(await review(user.id, admin, { action: "reject" }), 409);
+    expect(await review(user.id, admin, { action: "reject", reference }));
+  });
+
   await t.test("a valid mini session, fresh consent, four bounded fields and valid contact formats are required", async () => {
     const user = await applicant();
     for (const token of [null, admin, foreign.token]) expect(await request(mini, token, form), 401);

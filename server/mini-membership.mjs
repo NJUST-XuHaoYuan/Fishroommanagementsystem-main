@@ -3,8 +3,12 @@ import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-mem
 import { createMiniPointRequests, MINI_POINT_REQUESTS_SCHEMA } from "./mini-point-requests.mjs";
 import { createMiniMembershipRelinks, MINI_MEMBERSHIP_RELINKS_SCHEMA } from "./mini-membership-relinks.mjs";
 import { createApplicationMatcher, mobileKey } from "./mini-application-matches.mjs";
+import { STORED_VALUE_SCHEMA } from "./customer-stored-value.mjs";
 
-export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-15";
+export const MINI_MEMBERSHIP_PRIVACY_VERSION = "2026-12-22";
+// Both versions collect the same four contact fields. Keep the released client
+// working and require a fresh application reference for reviews of either one.
+const CONTACT_VERSIONS = new Set(["2026-12-15", MINI_MEMBERSHIP_PRIVACY_VERSION]);
 const NICKNAME_PRIVACY_VERSION = "2026-12-11";
 const LEGACY_MEMBERSHIP_PRIVACY_VERSION = "2026-12-10";
 export const MAX_ORDER_POINTS = 1_000_000;
@@ -60,6 +64,7 @@ const schema = `
   ${MINI_GIFT_POINTS_SCHEMA}
   ${MINI_POINT_REQUESTS_SCHEMA}
   ${MINI_MEMBERSHIP_RELINKS_SCHEMA}
+  ${STORED_VALUE_SCHEMA}
 `;
 
 const reference = () => randomBytes(8).toString("hex").toUpperCase();
@@ -93,7 +98,7 @@ export function applicationInput(body) {
     }
     return { name, existingCustomer: legacy ? body.existingCustomer : null };
   }
-  if (body.privacyVersion !== MINI_MEMBERSHIP_PRIVACY_VERSION) {
+  if (!CONTACT_VERSIONS.has(body.privacyVersion)) {
     throw new MembershipError(400, "请阅读并同意最新会员隐私说明");
   }
   if (Object.keys(body).some(key => !["name", "wechat", "phone", "address", "privacyVersion"].includes(key))) {
@@ -133,7 +138,7 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     return schemaReady;
   }
 
-  async function customerMembership(miniCustomerId) {
+  async function customerMembership(miniCustomerId, tokenHash) {
     const { rows: [row] } = await pool.query(`SELECT name, status, reference, customer_id, 'MF' || member_serial::text AS "memberNo"
       FROM mini_memberships WHERE state_id = $1 AND mini_customer_id = $2`, [stateId, miniCustomerId]);
     if (!row) return null;
@@ -141,7 +146,32 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     const { points, entries } = status === "active"
       ? (await readPoints(pool, [customerId])).get(customerId)
       : { points: 0, entries: [] };
-    return { name, reference, status, ...(status === "active" ? { memberNo: row.memberNo } : {}), points, entries };
+    const membership = { name, reference, status, ...(status === "active" ? { memberNo: row.memberNo } : {}), points, entries };
+    if (status === "active" && tokenHash) {
+      // Recheck the session and current binding after reading order points. A
+      // concurrent relink must not return the previous archive's money or points.
+      const { rows: [linked] } = await pool.query(`
+        SELECT m.customer_id, latest.enabled, latest.balance_fen,
+          CASE WHEN latest.enabled THEN (
+            SELECT count(*) = 1 AND bool_and(item->'id' = to_jsonb(m.customer_id))
+            FROM app_state a CROSS JOIN LATERAL jsonb_array_elements(a.data->'customers') item
+            WHERE a.id=m.state_id AND btrim(item->>'id', E' \\t\\r\\n\\f') = m.customer_id
+          ) ELSE true END AS unique_archive
+        FROM mini_customer_sessions s
+        JOIN mini_customers c ON c.id=s.customer_id AND c.app_id=$1
+        LEFT JOIN mini_memberships m ON m.mini_customer_id=c.id AND m.state_id=$2 AND m.status='active'
+        LEFT JOIN LATERAL (
+          SELECT enabled, balance_fen FROM customer_stored_value_entries
+          WHERE state_id=m.state_id AND customer_id=m.customer_id ORDER BY version DESC LIMIT 1
+        ) latest ON true
+        WHERE c.id=$3 AND s.token_hash=$4 AND s.expires_at > clock_timestamp()`,
+      [appId, stateId, miniCustomerId, tokenHash]);
+      if (!linked) throw new MembershipError(401, "登录已过期，请重新登录");
+      if (linked.customer_id !== customerId) throw new MembershipError(409, "关联的客户档案已变化，请刷新重试");
+      if (!linked.unique_archive) throw new MembershipError(409, "客户档案异常，请联系客服核实");
+      if (linked.enabled) membership.storedValue = { balanceFen: Number(linked.balance_fen) };
+    }
+    return membership;
   }
 
   async function apply(miniCustomerId, body) {
@@ -203,7 +233,7 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     if (!application) throw new MembershipError(404, "找不到该会员申请");
     if (application.status !== "pending") throw new MembershipError(409, "该申请已处理，请刷新列表");
     // A rejected user can reapply using the same account ID but a new reference.
-    if ((reference !== undefined || application.consent_version === MINI_MEMBERSHIP_PRIVACY_VERSION)
+    if ((reference !== undefined || CONTACT_VERSIONS.has(application.consent_version))
         && reference !== application.reference) {
       throw new MembershipError(409, "申请编号已变化，请刷新后重新核实");
     }

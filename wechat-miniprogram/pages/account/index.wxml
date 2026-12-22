@@ -16,6 +16,7 @@
       <view class="account-identity">
         <view class="account-brand-name">海洋森林</view>
         <view wx:if="{{checking}}" class="account-status" role="status">正在确认账号状态</view>
+        <view wx:elif="{{membership && membership.storedBalanceText}}" class="account-status">储值会员</view>
         <view wx:else class="account-status">微信已登录</view>
       </view>
     </view>
@@ -60,6 +61,10 @@
           </view>
           <button class="account-copy" size="mini" bindtap="onCopyMemberNo" disabled="{{copyingMembershipCode}}"
             aria-label="复制会员编号 {{membership.memberNo}}">复制编号</button>
+        </view>
+        <view wx:if="{{membership.storedBalanceText}}" class="points-summary stored-balance">
+          <text>储值余额</text>
+          <text class="points-total">{{membership.storedBalanceText}}</text>
         </view>
         <view class="points-summary">
           <text>当前积分</text>

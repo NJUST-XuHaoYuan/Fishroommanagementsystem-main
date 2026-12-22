@@ -344,6 +344,9 @@
   overflow-wrap: anywhere;
 }
 
+.stored-balance { margin-bottom: 6px; }
+.stored-balance .points-total { margin-left: auto; }
+
 .points-heading {
   margin-top: 24px;
   color: var(--ink);

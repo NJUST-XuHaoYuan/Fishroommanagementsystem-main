@@ -180,10 +180,11 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
       }
       if (membership && path === "/api/mini/membership" && ["GET", "POST"].includes(req.method)) {
         const current = await session(req);
+        if (url.search) throw new MiniAuthError(400, "会员信息请求格式不正确");
         await membership.ensureSchema(ensureSchema);
         const record = req.method === "POST"
           ? await membership.apply(current.id, await readMembershipBody(req, readBody, 8192))
-          : await membership.customerMembership(current.id);
+          : await membership.customerMembership(current.id, current.tokenHash);
         return reply(200, { ok: true, membership: record });
       }
       if (profile && path === "/api/mini/profile" && ["GET", "POST"].includes(req.method)) {

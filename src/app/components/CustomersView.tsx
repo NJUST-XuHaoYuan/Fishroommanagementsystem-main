@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import { useStore, Customer, CustomerType, uid } from "../store";
 import { DataTable } from "./common";
 import { useCustomerServiceOwners } from "./CustomerServiceOwners";
+import { useCustomerStoredValue } from "./CustomerStoredValue";
 import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
 import { customerDraft, mergeCustomerEdit } from "../utils/customerProfileEdit";
 import { MiniCustomerPointsManagement } from "./MiniCustomerPointsManagement";
@@ -405,6 +406,8 @@ export function CustomersView() {
 function CustomerList() {
   const { state, saveStateTransform } = useStore();
   const service = useCustomerServiceOwners();
+  const storedValue = useCustomerStoredValue();
+  const [search, setSearch] = useState("");
   const today = new Date().toISOString().slice(0, 10);
   const permission = usePermission("customers");
   const orderPermission = usePermission("orders");
@@ -517,6 +520,7 @@ function CustomerList() {
           <p className="text-sm text-muted-foreground">仅 B 端客户下批发单可免绑小程序。其他客户建单前请先关联会员。老客请使用原档案，避免重复建档。</p>
         </div>
         <div className="grid w-full grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
+          {storedValue.toolbar}
           {service.toolbar}
           {canManageMemberships && (
             <div key={`membership-${state.user?.username}`} className="contents">
@@ -532,8 +536,13 @@ function CustomerList() {
         </div>
       </div>
 
+      {storedValue.dialog}
       <DataTable<CustomerRow>
-        data={customers}
+        key={storedValue.filter ? "stored-value" : "all"}
+        data={storedValue.filter ? customers.filter(c => storedValue.isMember(c.id)) : customers}
+        emptyMessage={storedValue.filter ? storedValue.emptyMessage : undefined}
+        searchValue={search}
+        onSearchChange={setSearch}
         searchKeys={searchKeys}
         searchRank={(row, query) => {
           const owner = service.owners.get(row.id);
@@ -550,6 +559,7 @@ function CustomerList() {
             render: (r) => <>
               <span className="font-medium">{r.name}</span>
               <MemberNumber value={memberNumber(r.id)} />
+              {storedValue.render(r)}
             </>,
           },
           {

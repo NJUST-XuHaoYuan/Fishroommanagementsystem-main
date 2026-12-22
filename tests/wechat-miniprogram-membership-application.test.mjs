@@ -96,7 +96,7 @@ test("only new or rejected applicants submit once, forwarding the four fields an
     const [request] = requests;
     assert.equal(request.url, "/api/mini/membership");
     assert.equal(request.header.Authorization, "Bearer " + session.token);
-    assert.deepEqual({ ...request.data }, { ...sample, phone, privacyVersion: "2026-12-15" });
+    assert.deepEqual({ ...request.data }, { ...sample, phone, privacyVersion: "2026-12-22" });
     assert.equal(page.data.membership.reference, pending.reference);
     assert.ok(Object.values(page.data.applicationDraft).every(value => value === ""));
     assert.equal(page.data.applicationAccepted, false);

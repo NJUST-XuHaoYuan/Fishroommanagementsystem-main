@@ -15,7 +15,7 @@ const edit = (page, key, value) => page.onProfileInput({ currentTarget: { datase
 
 function harness(extra = {}) {
   let page;
-  const calls = [], toasts = [], dialogs = [], copies = [];
+  const calls = [], toasts = [], dialogs = [], copies = [], stops = [];
   const auth = {
     currentCustomer: async () => ({ id: "self" }),
     currentMembership: async () => active,
@@ -29,7 +29,8 @@ function harness(extra = {}) {
   vm.runInNewContext(script, {
     require: id => id.endsWith("customer-auth") ? auth : id.endsWith("service-contact") ? { refreshServiceContact() {} } : {},
     Page: p => { page = p; },
-    wx: { showToast: opts => toasts.push(opts.title), showModal: opts => dialogs.push(opts), setClipboardData: opts => copies.push(opts) }
+    wx: { showToast: opts => toasts.push(opts.title), showModal: opts => dialogs.push(opts),
+      setClipboardData: opts => copies.push(opts), stopPullDownRefresh: () => stops.push(true) }
   });
   page.setData = obj => {
     for (const [key, value] of Object.entries(obj)) {
@@ -38,8 +39,71 @@ function harness(extra = {}) {
       else page.data[field] = value;
     }
   };
-  return { page, auth, calls, dialogs, toasts, copies };
+  return { page, auth, calls, dialogs, toasts, copies, stops };
 }
+
+test("active stored-value members see exact yuan, including zero, separately from points and outside the profile editor", async () => {
+  const { page, auth, calls } = harness();
+  assert.match(template, /membership\.storedBalanceText\}\}" class="account-status">储值会员/);
+  const summary = template.split('class="member-balance"')[1].split('class="profile-section"')[0];
+  assert.match(summary, /会员编号[\s\S]*wx:if="\{\{membership\.storedBalanceText\}\}"[\s\S]*储值余额[\s\S]*\{\{membership\.storedBalanceText\}\}[\s\S]*当前积分/);
+  for (const [balanceFen, expected] of [[0, "¥0.00"], [1, "¥0.01"], [805, "¥8.05"], [268050, "¥2,680.50"], [9999999999, "¥99,999,999.99"]]) {
+    auth.currentMembership = async () => ({ ...active, memberNo: "MF10000123", storedValue: { balanceFen } });
+    await page.refreshAccount();
+    assert.equal(page.data.membership.storedBalanceText, expected);
+    assert.equal(page.data.membership.memberNo, "MF10000123");
+    assert.equal(page.data.membership.points, 102);
+    assert.ok(!("storedValue" in page.data.membership));
+  }
+  page.onEditProfile();
+  assert.deepEqual(Object.keys(page.data.profileDraft).sort(), ["address", "name", "phone", "wechat"]);
+  await submit(page, { name: "小海", storedValue: { balanceFen: 100 }, balanceFen: 100, storedBalanceText: "¥1.00" });
+  assert.deepEqual(calls.at(-1), ["v1", { name: "小海" }]);
+  assert.equal(page.data.membership.storedBalanceText, "¥99,999,999.99");
+});
+
+test("ordinary, pending and rejected accounts and malformed amounts never show a stored-value badge or a fictitious zero balance", async () => {
+  const { page, auth } = harness();
+  for (const membership of [
+    active,
+    ...["pending", "rejected"].map(status => ({ status, storedValue: { balanceFen: 1 } })),
+    ...[null, {}, ...[null, "0", true, 1.5, -1, Number.MAX_SAFE_INTEGER + 1].map(balanceFen => ({ balanceFen }))]
+      .map(storedValue => ({ ...active, storedValue }))
+  ]) {
+    auth.currentMembership = async () => membership;
+    await page.refreshAccount();
+    assert.equal(page.data.membership.storedBalanceText, "");
+    assert.ok(!("storedValue" in page.data.membership));
+  }
+});
+
+test("pull refresh replaces a linked balance and clears stale amounts on binding errors, account changes or failed reads", async () => {
+  assert.equal(JSON.parse(await read("pages/account/index.json")).enablePullDownRefresh, true);
+  const { page, auth, stops } = harness({ currentMembership: async () => ({ ...active, storedValue: { balanceFen: 500 } }) });
+  await page.refreshAccount();
+  assert.equal(page.data.membership.storedBalanceText, "¥5.00");
+  auth.currentMembership = async () => ({ ...active, storedValue: { balanceFen: 0 } });
+  const refreshing = page.onPullDownRefresh();
+  assert.equal(page.data.checking, true);
+  await refreshing;
+  assert.equal(page.data.membership.storedBalanceText, "¥0.00");
+  for (const status of [403, 409]) {
+    auth.currentProfile = async () => { throw responseError(status); };
+    await page.onPullDownRefresh();
+    assert.equal(page.data.membership.storedBalanceText, "");
+  }
+  auth.currentProfile = async () => sample;
+  await page.onPullDownRefresh();
+  assert.equal(page.data.membership.storedBalanceText, "¥0.00");
+  auth.currentCustomer = async () => ({ id: "different" });
+  auth.currentMembership = async () => active;
+  await page.onPullDownRefresh();
+  assert.equal(page.data.membership.storedBalanceText, "");
+  auth.currentMembership = async () => { throw responseError(503); };
+  await page.onPullDownRefresh();
+  assert.equal(page.data.membership, null);
+  assert.equal(stops.length, 6);
+});
 
 test("active member number is selectable above the balance and copies independently of the application reference", async () => {
   const area = template.split("membership.status === 'active'")[1].split("当前积分")[0];

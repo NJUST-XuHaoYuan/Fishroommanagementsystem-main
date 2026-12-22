@@ -1,6 +1,6 @@
 <view class="safe-page privacy-page">
   <view class="privacy-title">隐私说明</view>
-  <view class="privacy-date">更新日期：2026年12月15日</view>
+  <view class="privacy-date">更新日期：2026年12月22日</view>
   <view class="privacy-heading">微信登录</view>
   <view class="privacy-text">您可以不登录浏览鱼单和咨询客服。主动登录时，我们使用微信返回的小程序用户标识（OpenID）识别您的账号，并保存经加密散列处理的标识、账号编号、同意版本和登录时间。微信登录无需授权手机号、头像、昵称或位置。</view>
   <view class="privacy-heading">登录状态</view>
@@ -8,6 +8,8 @@
   <view class="privacy-heading">会员登记与订单积分</view>
   <view class="privacy-text">申请会员时，请填写昵称、微信号、手机号和收货地址。昵称可选择微信昵称或手动填写。我们会保存您提交的申请资料、申请编号和同意记录。系统会根据这些资料向客服推荐可能匹配的客户档案，客服核实后才会关联。申请资料不会自动覆盖原档案。</view>
   <view class="privacy-text">如果您还没有档案，客服会根据申请资料为您建档，用于联系和订单配送。审核结束后，我们会清除申请表中暂存的微信号、手机号和收货地址，客户档案中的资料仍保留。关联成功后，您可以在会员中心查询自己的订单积分和积分记录。</view>
+  <view class="privacy-heading">储值余额</view>
+  <view class="privacy-text">如果您是储值会员，登录后可在会员中心查看当前关联客户档案的储值余额。小程序只显示余额，不将余额写入本地缓存。</view>
   <view class="privacy-heading">个人资料</view>
   <view class="privacy-text">会员关联成功后，您可以查看和修改客户档案中的用户名、微信号、联系电话和地址。后三项可选填或清空，保存后同步至管理系统，用于客户联系和订单配送。小程序不会自动读取您的微信号、通讯录或定位。已有订单如需变更收货信息，请联系客服确认。</view>
   <view class="privacy-heading">账号与资料管理</view>

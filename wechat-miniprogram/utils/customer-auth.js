@@ -1,7 +1,7 @@
 const { buildUrl, getApiBaseUrl } = require("./api");
 
 const PRIVACY_VERSION = "2026-09-09";
-const MEMBERSHIP_PRIVACY_VERSION = "2026-12-15";
+const MEMBERSHIP_PRIVACY_VERSION = "2026-12-22";
 let memorySession = null;
 let memorySessionKey = "";
 let loginPending = null;

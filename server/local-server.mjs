@@ -16,6 +16,7 @@ import COS from "cos-nodejs-sdk-v5";
 import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer, miniServiceContact } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
+import { createStoredValueHandler, hasStoredValueHistory, STORED_VALUE_SCHEMA } from "./customer-stored-value.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
@@ -9107,9 +9108,15 @@ async function ensureSchema() {
     // Order creation and approval read the active binding while holding the
     // app_state lock. Initialize schemas before acquiring those connections.
     if (miniProgramAppId) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
+    else await pool.query(STORED_VALUE_SCHEMA);
   })();
   return schemaReady;
 }
+
+const handleStoredValue = createStoredValueHandler({
+  pool, stateId, hasPermission: hasModulePermission, refreshAuth: refreshLockedMutationAuth, sendJson,
+  readJson: req => readMembershipBody(req, readBody, 4096),
+});
 
 const handleCustomerService = createCustomerServiceHandler({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
@@ -9571,6 +9578,7 @@ async function handleApi(req, res, url) {
     req.auth = auth;
   }
 
+  if (await handleStoredValue(req, res, url)) return;
   if (await handleCustomerService(req, res, url)) return;
   if (await handleMembershipCustomerDetail(req, res, url)) return;
   if (await handleMiniMembershipManagement(req, res, url)) return;
@@ -16140,8 +16148,15 @@ async function handleApi(req, res, url) {
 	      validateOrderStatePatch(req, current, validationState, Object.keys(rawPatch));
 	      validateReferenceIntegrity(current, validationState, Object.keys(rawPatch));
           if (Array.isArray(rawPatch.customers)) {
+            if (rawPatch.customers.some(item => item && ["storedValue", "balanceFen", "storedValueBalance", "isStoredValueMember"]
+              .some(key => Object.hasOwn(item, key)))) {
+              throw httpError(400, "储值信息请通过客户档案中的储值入口管理", "STORED_VALUE_SEPARATE");
+            }
             assertCustomerProfileBaseline(current.customers, basePatch.customers, validationState.customers);
             const removedCustomers = deletedIdsByKey(current.customers, validationState.customers);
+            if (await hasStoredValueHistory(client, stateId, removedCustomers)) {
+              throw httpError(409, "客户已有储值记录，不能删除档案", "CUSTOMER_HAS_STORED_VALUE");
+            }
             // An unused, mistakenly created archive can still be removed. Order,
             // membership, point and transfer history all protect their customer.
             if (removedCustomers.length) await client.query(

@@ -25,7 +25,7 @@ function ok(result) {
   return result.body;
 }
 
-async function startFixture(t) {
+async function startFixture(t, setup) {
   const tag = `fishroom-profile-qa-${randomUUID()}`, password = randomUUID();
   const uploads = await mkdtemp(join(tmpdir(), "fishroom-profile-qa-"));
   let created = false, pool, child, output = "";
@@ -67,6 +67,7 @@ async function startFixture(t) {
     },
   }];
   fixture.shipments = []; fixture.logs = []; fixture.operationLogs = [];
+  setup?.(fixture);
   await pool.query("CREATE TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, revision bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now())");
   await pool.query("INSERT INTO app_state(id,data) VALUES ('main',$1::jsonb)", [JSON.stringify(fixture)]);
 
@@ -97,6 +98,9 @@ async function startFixture(t) {
       method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
     });
     const result = { status: response.status, body: await response.json() };
+    if (response.ok && ["/api/customers/stored-value", "/api/mini/membership"].includes(endpoint)) {
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+    }
     if (endpoint === path) {
       assert.match(response.headers.get("cache-control") ?? "", /no-store/);
       assert.doesNotMatch(JSON.stringify(result.body), /PRIVATE_|mfs_/);
@@ -129,12 +133,12 @@ async function startFixture(t) {
 
   // Wait until every real HTTP request is blocked on this transaction, then
   // commit a competing change. No sleep-based assumptions about lock ordering.
-  async function blocked(operations, change) {
+  async function blocked(operations, change, lock = "SELECT id FROM app_state WHERE id='main' FOR UPDATE") {
     const client = await pool.connect();
     let pending = [];
     try {
       await client.query("BEGIN");
-      await client.query("SELECT id FROM app_state WHERE id='main' FOR UPDATE");
+      await client.query(lock);
       pending = operations.map(start => start());
       for (let n = 0; ; n++) {
         const { rows } = await pool.query("SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'", [tag]);
@@ -314,5 +318,191 @@ test("mini customer profiles: local HTTP, management and isolated PostgreSQL", {
     status(await request(path, main), 409);
     status(await write(main, revision, { name: "歧义" }), 409);
     assert.deepEqual(await data(), before);
+  });
+});
+
+test("stored value: staff access, customer archive and mini membership on isolated PostgreSQL", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const { pool, admin, request, member, session, data, read, write, management, blocked } = await startFixture(t, fixture => {
+    const staff = fixture.personnel[1];
+    // A historical finance permission bit must not make a staff account a finance user.
+    staff.permissions = { customers: { update: true }, finance: { update: true } };
+    fixture.personnel.push({ ...staff, id: "cashier", username: "cashier", accessRole: "finance", permissions: {} });
+  });
+  const login = async username => ok(await request("/api/auth/login", null, { username, password: PRICING_TEST_PASSWORD })).token;
+  const finance = await login("cashier"), editor = await login("pricing-editor"), viewer = await login("pricing-viewer");
+  const miniId = randomUUID(), main = await member("main", { id: miniId }), peer = await member("peer");
+  const api = "/api/customers/stored-value", mini = "/api/mini/membership";
+  const list = async (token = admin) => ok(await request(api, token));
+  const membership = async token => ok(await request(mini, token)).membership;
+  const opening = { customerId: "main", enabled: true, balanceFen: 50001, expectedVersion: 0, reason: "PRIVATE_OPENING" };
+  const save = (fields, token = admin) => request(api, token, { ...opening, ...fields });
+  const error = (result, expected, code) => {
+    status(result, expected);
+    assert.equal(result.body.ok, false);
+    assert.equal(result.body.code, code);
+  };
+  const entries = async id => (await pool.query(`SELECT version, enabled, balance_fen::text, reason, changed_by_id
+    FROM customer_stored_value_entries WHERE state_id='main' AND customer_id=$1 ORDER BY version`, [id])).rows;
+
+  // A different state can have the very same archive ID. Neither the list
+  // nor the current account's balance may use the other state's history.
+  await pool.query(`INSERT INTO customer_stored_value_entries
+    (state_id, customer_id, version, enabled, balance_fen, reason, changed_by, changed_by_id)
+    VALUES('other', 'main', 7, true, 1234, 'other', 'other', 'other')`);
+
+  await t.test("only finance/admin can post, customer editors have read-only access", async () => {
+    for (const [token, code] of [[null, 401], [main, 401], [viewer, 403]]) {
+      status(await request(api, token), code);
+      status(await save({}, token), code);
+    }
+    status(await save({}, editor), 403);
+    assert.deepEqual(await list(editor), { ok: true, canManage: false, accounts: [] });
+    for (const token of [admin, finance]) assert.deepEqual(await list(token), { ok: true, canManage: true, accounts: [] });
+  });
+
+  await t.test("reject malformed or forged requests without creating entries", async () => {
+    for (const fields of [
+      { enabled: 1 }, { enabled: false }, { customerId: "" }, { customerId: " main" }, { customerId: 3 },
+      { expectedVersion: undefined }, { expectedVersion: -1 }, { expectedVersion: "0" }, { expectedVersion: 0.3 },
+      { reason: " " }, { reason: 0 }, { reason: "鱼".repeat(121) }, { changedBy: "forged" }, { role: "admin" },
+      ...[undefined, null, true, -1, 0.01, "100", 10000000000, Number.MAX_SAFE_INTEGER].map(balanceFen => ({ balanceFen })),
+    ]) error(await save(fields), 400, "STORED_VALUE_INVALID");
+    error(await save({ customerId: "missing" }), 404, "STORED_VALUE_CUSTOMER_NOT_FOUND");
+    status(await request(api, finance, opening, "text/plain"), 415);
+    assert.deepEqual((await list()).accounts, []);
+  });
+
+  await t.test("balance is attached to the approved customer only, independent of points and profile edits", async () => {
+    await pool.query(`INSERT INTO mini_customer_point_gifts(state_id,mutation_id,customer_id,points,reason,granted_by,granted_by_id)
+      VALUES('main',$1,'main',27,'客户回馈','fixture','fixture')`, [randomUUID()]);
+    const old = await membership(main), before = await data(), profile = await read(main);
+    assert.equal(old.points, 27);
+    assert.ok(!Object.hasOwn(old, "storedValue"));
+    const account = { customerId: "main", enabled: true, balanceFen: 50001, version: 1 };
+    assert.deepEqual(ok(await save({}, finance)), { ok: true, account });
+    assert.deepEqual((await list(editor)).accounts, [account]);
+    assert.deepEqual(await membership(main), { ...old, storedValue: { balanceFen: 50001 } });
+    for (const token of [peer, await member("main", { state: "other" }),
+      ...await Promise.all([null, "pending", "rejected"].map(role => member(null, { role })))]) {
+      assert.ok(!Object.hasOwn(await membership(token) ?? {}, "storedValue"));
+    }
+    for (const token of [null, admin, await member("foreign", { application: "wx0000000000000002" }),
+      await member(null, { role: null, expired: true })]) status(await request(mini, token), 401);
+    status(await request(mini + "?customerId=main", peer), 400);
+    status(await write(main, profile.revision, { storedValue: { balanceFen: 1 } }), 400);
+    status(await request(mini, main, { ...original, privacyVersion: "2026-12-15", storedValue: { balanceFen: 1 } }), 400);
+    assert.deepEqual(await read(main), profile);
+    assert.deepEqual((await data()).customers, before.customers);
+    assert.deepEqual((await data()).orders, before.orders);
+    ok(await write(main, profile.revision, { address: "收货地址修改" }));
+    assert.deepEqual(await membership(main), { ...old, storedValue: { balanceFen: 50001 } });
+    error(await save({}), 409, "STORED_VALUE_CONFLICT");
+    error(await save({ expectedVersion: 1 }), 409, "STORED_VALUE_UNCHANGED");
+    error(await save({ expectedVersion: 1, enabled: false, balanceFen: 0 }), 409, "STORED_VALUE_NOT_EMPTY");
+    assert.deepEqual(await entries("main"), [
+      { version: 1, enabled: true, balance_fen: "50001", reason: opening.reason, changed_by_id: "cashier" },
+    ]);
+  });
+
+  await t.test("ordinary customer edits cannot inject a stored-value balance", async () => {
+    const { customers } = (await management()).data;
+    for (const token of [editor, admin]) {
+      const forged = customers.map(row => row.id === "main" ? { ...row, storedValue: { balanceFen: 2 } } : row);
+      const result = await request("/api/state/patch", token, { patch: { customers: forged }, basePatch: { customers } });
+      status(result, 400);
+      assert.equal(result.body.code, "STORED_VALUE_SEPARATE");
+    }
+    assert.deepEqual((await data()).customers, customers);
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 50001 });
+  });
+
+  await t.test("simultaneous writes from the same version yield just one new entry", async () => {
+    const attempts = await blocked([1, 9999999999].map(balanceFen => () => save({ expectedVersion: 1, balanceFen, reason: "调整" })));
+    assert.deepEqual(attempts.map(row => row.status).sort(), [200, 409]);
+    error(attempts.find(row => row.status === 409), 409, "STORED_VALUE_CONFLICT");
+    const balanceFen = attempts[0].status === 200 ? 1 : 9999999999;
+    const account = { customerId: "main", enabled: true, balanceFen, version: 2 };
+    assert.deepEqual(ok(attempts.find(row => row.status === 200)).account, account);
+    assert.deepEqual((await list()).accounts, [account]);
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen });
+    const history = await entries("main");
+    assert.equal(history.length, 2);
+    assert.deepEqual(history[1], { version: 2, enabled: true, balance_fen: String(balanceFen), reason: "调整", changed_by_id: "pricing-admin" });
+  });
+
+  await t.test("zero is visible until cancellation, reactivation keeps the version history", async () => {
+    ok(await save({ expectedVersion: 2, balanceFen: 0 }));
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 0 });
+    ok(await save({ expectedVersion: 3, enabled: false, balanceFen: 0 }));
+    assert.ok(!Object.hasOwn(await membership(main), "storedValue"));
+    assert.deepEqual((await list()).accounts, [{ customerId: "main", enabled: false, balanceFen: 0, version: 4 }]);
+    error(await save({}), 409, "STORED_VALUE_CONFLICT");
+    ok(await save({ expectedVersion: 4, balanceFen: 9999999999, reason: "鱼".repeat(120) }));
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 9999999999 });
+    assert.equal((await entries("main")).length, 5);
+  });
+
+  await t.test("relink approval changes whose balance is displayed without moving the money", async () => {
+    ok(await save({ customerId: "target", balanceFen: 0 }));
+    const before = await list(), mutationId = randomUUID();
+    ok(await request(`/api/customers/mini-memberships/${miniId}/relink-requests`, admin, {
+      mutationId, expectedCustomerId: "main", targetCustomerId: "target", reason: "核实关联档案",
+    }));
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 9999999999 });
+    ok(await request(`/api/customers/mini-memberships/relink-requests/${mutationId}/review`, admin, { action: "approve" }));
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 0 });
+    assert.equal((await membership(main)).points, 0);
+    assert.deepEqual(await list(), before);
+  });
+
+  await t.test("an unbound archive with stored-value history is protected from deletion", async () => {
+    ok(await save({ customerId: "delete", balanceFen: 0 }));
+    ok(await save({ customerId: "delete", balanceFen: 0, enabled: false, expectedVersion: 1 }));
+    const { customers } = (await management()).data;
+    const deletion = await request("/api/state/patch", admin, {
+      patch: { customers: customers.filter(customer => customer.id !== "delete") }, basePatch: { customers },
+    });
+    status(deletion, 409);
+    assert.equal(deletion.body.code, "CUSTOMER_HAS_STORED_VALUE");
+    assert.deepEqual((await data()).customers, customers);
+    assert.equal((await entries("delete")).length, 2);
+  });
+
+  await t.test("simultaneous first activations cannot create two entries for the same archive", async () => {
+    const attempts = await blocked([admin, finance].map(token => () => save({ customerId: "peer", balanceFen: 1 }, token)));
+    assert.deepEqual(attempts.map(row => row.status).sort(), [200, 409]);
+    assert.equal((await entries("peer")).length, 1);
+    assert.deepEqual((await membership(peer)).storedValue, { balanceFen: 1 });
+  });
+
+  await t.test("a relink or logout during the points read prevents a stale balance response", async () => {
+    // Pause the points query between resolving the initial membership and
+    // fetching its balance. All locks are local to the disposable fixture.
+    const lock = "LOCK TABLE mini_customer_point_gifts IN ACCESS EXCLUSIVE MODE";
+    const [moved] = await blocked([() => request(mini, main)], client =>
+      client.query("UPDATE mini_memberships SET customer_id='main' WHERE mini_customer_id=$1", [miniId]), lock);
+    status(moved, 409);
+    assert.ok(!Object.hasOwn(moved.body, "membership"));
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 9999999999 });
+    const [expired] = await blocked([() => request(mini, main)], async () =>
+      ok(await request("/api/mini/logout", main, {})), lock);
+    status(expired, 401);
+    assert.ok(!Object.hasOwn(expired.body, "membership"));
+  });
+
+  await t.test("finance role revoked while waiting for the state lock cannot write", async () => {
+    const [result] = await blocked([() => save({ customerId: "race" }, finance)], client =>
+      client.query(`UPDATE app_state SET data=jsonb_set(data,'{personnel,3,accessRole}','"staff"') WHERE id='main'`));
+    status(result, 403);
+    assert.deepEqual(await entries("race"), []);
+  });
+
+  await t.test("duplicate archive IDs fail closed on adjustment and member reads", async () => {
+    await pool.query(`UPDATE app_state SET data=jsonb_set(data,'{customers}',(data->'customers') || (data->'customers'->0)) WHERE id='main'`);
+    error(await save({ expectedVersion: 5 }), 409, "STORED_VALUE_CUSTOMER_AMBIGUOUS");
+    status(await request(mini, await session(miniId)), 409);
+    assert.equal((await entries("main")).length, 5);
   });
 });
