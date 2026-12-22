@@ -742,7 +742,7 @@ export function PersonalCenterView() {
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h2>个人中心</h2>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">客服微信号单独保存，无需审批。个人档案修改需提交管理员审批。</p>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">客服昵称和微信号保存后即时生效。个人档案修改需提交管理员审批。</p>
         </div>
         {!loading && !loadError && <Badge variant="outline" className="w-fit">工号 {profile.personnelNo || profile.employment.personnelNo || "未设置"}</Badge>}
       </header>

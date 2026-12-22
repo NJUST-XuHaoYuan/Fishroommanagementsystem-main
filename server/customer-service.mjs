@@ -25,6 +25,8 @@ const schema = `
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (state_id, personnel_id)
   );
+  ALTER TABLE customer_service_contacts ADD COLUMN IF NOT EXISTS nickname text
+    NOT NULL DEFAULT '' CHECK (char_length(nickname) <= 16);
   CREATE TABLE IF NOT EXISTS customer_service_owners (
     state_id text NOT NULL, customer_id text NOT NULL,
     owner_id text NOT NULL, owner_name text NOT NULL,
@@ -314,25 +316,39 @@ async function review({ client, stateId, customers, actor, candidates, canReview
 
 // Service contacts are opt-in. Never reuse a private HR field or copy the
 // contact into a customer record, which would go stale on an approved handoff.
+function publishedContact(row) {
+  return { serviceWechatId: row?.wechat_id ?? "", serviceNickname: row?.nickname ?? "" };
+}
+
 async function ownContact(client, stateId, actorId, body) {
   if (body === undefined) {
-    const { rows } = await client.query(`SELECT wechat_id FROM customer_service_contacts
+    const { rows } = await client.query(`SELECT wechat_id, nickname FROM customer_service_contacts
       WHERE state_id=$1 AND personnel_id=$2`, [stateId, actorId]);
-    return rows[0]?.wechat_id ?? "";
+    return publishedContact(rows[0]);
   }
-  if (Object.keys(body).length !== 1 || typeof body.serviceWechatId !== "string") {
-    fail(400, "请只提交本人的客服微信号");
+  if (Object.keys(body).some(key => !["serviceWechatId", "serviceNickname"].includes(key))
+      || typeof body.serviceWechatId !== "string"
+      || (body.serviceNickname !== undefined && typeof body.serviceNickname !== "string")) {
+    fail(400, "请只提交本人的客服微信号和昵称");
   }
   const id = body.serviceWechatId.trim();
-  if (!id) {
-    await client.query("DELETE FROM customer_service_contacts WHERE state_id=$1 AND personnel_id=$2", [stateId, actorId]);
-  } else {
-    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id) || !/[A-Za-z0-9]/.test(id)) fail(400, "请填写有效的客服微信号");
-    await client.query(`INSERT INTO customer_service_contacts (state_id, personnel_id, wechat_id)
-      VALUES ($1, $2, $3) ON CONFLICT (state_id, personnel_id) DO UPDATE
-      SET wechat_id=EXCLUDED.wechat_id, updated_at=now()`, [stateId, actorId, id]);
+  const nickname = body.serviceNickname?.trim();
+  if (nickname !== undefined && ([...nickname].length > 16 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(body.serviceNickname))) {
+    fail(400, "客服昵称最多 16 个字符，不能包含换行或隐藏字符");
   }
-  return id;
+  if (!id) {
+    if (nickname) fail(400, "请先填写客服微信号");
+    await client.query("DELETE FROM customer_service_contacts WHERE state_id=$1 AND personnel_id=$2", [stateId, actorId]);
+    return publishedContact();
+  }
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id) || !/[A-Za-z0-9]/.test(id)) fail(400, "请填写有效的客服微信号");
+  // A pre-upgrade form only sends the number. Preserve the nickname in the
+  // same statement, while letting a new form explicitly clear it with "".
+  const { rows } = await client.query(`INSERT INTO customer_service_contacts (state_id, personnel_id, wechat_id, nickname)
+    VALUES ($1, $2, $3, COALESCE($4::text, '')) ON CONFLICT (state_id, personnel_id) DO UPDATE
+    SET wechat_id=EXCLUDED.wechat_id, nickname=COALESCE($4, customer_service_contacts.nickname), updated_at=now()
+    RETURNING wechat_id, nickname`, [stateId, actorId, id, nickname ?? null]);
+  return publishedContact(rows[0]);
 }
 
 // Resolve the live session, approved membership, current owner and enabled
@@ -340,7 +356,7 @@ async function ownContact(client, stateId, actorId, body) {
 export async function miniServiceContact(pool, stateId, appId, session) {
   const { rows } = await pool.query(`
     WITH contact AS MATERIALIZED (
-      SELECT m.customer_id, o.owner_id, w.wechat_id
+      SELECT m.customer_id, o.owner_id, w.wechat_id, w.nickname
       FROM mini_customer_sessions s
       JOIN mini_customers c ON c.id=s.customer_id
       JOIN mini_memberships m ON m.mini_customer_id=c.id
@@ -349,7 +365,7 @@ export async function miniServiceContact(pool, stateId, appId, session) {
       WHERE m.state_id=$1 AND c.app_id=$2 AND c.id=$3 AND m.status='active'
         AND s.token_hash=$4 AND s.expires_at>now()
     )
-    SELECT contact.wechat_id, person->>'username' AS username, person->'accountEnabled' AS "accountEnabled",
+    SELECT contact.wechat_id, contact.nickname, person->>'username' AS username, person->'accountEnabled' AS "accountEnabled",
       person->>'employmentStatus' AS "employmentStatus", person->>'resignedAt' AS "resignedAt"
     FROM contact JOIN app_state a ON a.id=$1
     CROSS JOIN LATERAL jsonb_array_elements(a.data->'personnel') person
@@ -357,7 +373,7 @@ export async function miniServiceContact(pool, stateId, appId, session) {
       SELECT count(*) FROM jsonb_array_elements(a.data->'customers') customer
       WHERE customer->>'id'=contact.customer_id
     ) LIMIT 2`, [stateId, appId, session.id, session.tokenHash]);
-  return rows.length === 1 && isPersonnelAccountEnabled(rows[0]) ? rows[0].wechat_id : "";
+  return publishedContact(rows.length === 1 && isPersonnelAccountEnabled(rows[0]) ? rows[0] : null);
 }
 
 export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder, linkedMembers, serviceLinkKey }) {
@@ -369,7 +385,7 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
     const reply = (status, body) => sendJson(req, res, status, body, { "Cache-Control": "no-store, private" });
     let client;
     try {
-      if (personal && (url.search || !["GET", "POST"].includes(req.method))) fail(400, "客服微信号仅支持本人查看或修改");
+      if (personal && (url.search || !["GET", "POST"].includes(req.method))) fail(400, "客服资料仅支持本人查看或修改");
       const listing = (personal || url.pathname === path) && req.method === "GET";
       const submitting = url.pathname === path + "/requests" && req.method === "POST";
       const reviewing = req.method === "POST" && reviewPath.exec(url.pathname);
@@ -394,9 +410,9 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
       const customers = byUniqueId(state.customers), people = byUniqueId(state.personnel);
       if (!actor.id || people.get(actor.id) !== actor) fail(403, "当前账号身份不唯一，请联系管理员");
       if (personal) {
-        const serviceWechatId = await ownContact(client, stateId, actor.id, body);
+        const contact = await ownContact(client, stateId, actor.id, body);
         await client.query("COMMIT");
-        reply(200, { ok: true, serviceWechatId });
+        reply(200, { ok: true, ...contact });
         return true;
       }
       if (listing && url.searchParams.has("customerId")) {
