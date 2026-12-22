@@ -11,6 +11,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
+import { orderCompletionFinancialCheck } from "./order-completion-finance.mjs";
+import { paymentProofFixture } from "./test-support/payment-proof-fixture.mjs";
 import { PRICING_TEST_PASSWORD, stockPricingFixture } from "./test-support/stock-pricing-fixture.mjs";
 
 // FISHROOM_TEST_REAL_POSTGRES=1 node --test server/mini-profile-route.postgres.integration.test.mjs
@@ -98,7 +100,8 @@ async function startFixture(t, setup) {
       method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
     });
     const result = { status: response.status, body: await response.json() };
-    if (response.ok && ["/api/customers/stored-value", "/api/mini/membership"].includes(endpoint)) {
+    if (response.ok && (endpoint.startsWith("/api/customers/stored-value") ||
+        endpoint.startsWith("/api/orders/stored-value") || endpoint === "/api/mini/membership")) {
       assert.match(response.headers.get("cache-control") ?? "", /no-store/);
     }
     if (endpoint === path) {
@@ -321,23 +324,39 @@ test("mini customer profiles: local HTTP, management and isolated PostgreSQL", {
   });
 });
 
-test("stored value: staff access, customer archive and mini membership on isolated PostgreSQL", {
+function storedValueApi({ request, admin }) {
+  const api = "/api/customers/stored-value", applications = api + "/requests";
+  const login = async username => ok(await request("/api/auth/login", null, { username, password: PRICING_TEST_PASSWORD })).token;
+  const list = async (token = admin) => ok(await request(api, token));
+  const submit = (fields, token) => request(applications, token, { mutationId: randomUUID(), ...fields });
+  const review = (id, token = admin, fields = {}) => request(applications + "/" + id + "/review", token, {
+    action: "approve", note: "", ...fields,
+  });
+  return { api, applications, login, list, submit, review };
+}
+
+test("stored value: approvals, customer archive and mini membership on isolated PostgreSQL", {
   skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
 }, async t => {
   const { pool, admin, request, member, session, data, read, write, management, blocked } = await startFixture(t, fixture => {
     const staff = fixture.personnel[1];
-    // A historical finance permission bit must not make a staff account a finance user.
     staff.permissions = { customers: { update: true }, finance: { update: true } };
-    fixture.personnel.push({ ...staff, id: "cashier", username: "cashier", accessRole: "finance", permissions: {} });
+    fixture.personnel.push({ ...staff, id: "cashier", username: "cashier", name: "财务", accessRole: "finance", permissions: {} });
+    fixture.personnel.push({ ...fixture.personnel[0], id: "reviewer", username: "reviewer", name: "复核员" });
   });
-  const login = async username => ok(await request("/api/auth/login", null, { username, password: PRICING_TEST_PASSWORD })).token;
+  const { api, applications, login, list, submit, review } = storedValueApi({ request, admin });
   const finance = await login("cashier"), editor = await login("pricing-editor"), viewer = await login("pricing-viewer");
+  const reviewer = await login("reviewer");
   const miniId = randomUUID(), main = await member("main", { id: miniId }), peer = await member("peer");
-  const api = "/api/customers/stored-value", mini = "/api/mini/membership";
-  const list = async (token = admin) => ok(await request(api, token));
+  const mini = "/api/mini/membership";
   const membership = async token => ok(await request(mini, token)).membership;
-  const opening = { customerId: "main", enabled: true, balanceFen: 50001, expectedVersion: 0, reason: "PRIVATE_OPENING" };
-  const save = (fields, token = admin) => request(api, token, { ...opening, ...fields });
+  const opening = { customerId: "main", kind: "open", amountFen: 50001, expectedVersion: 0, reason: "PRIVATE_OPENING" };
+  const save = (fields, token = editor) => submit({ ...opening, ...fields }, token);
+  const approved = async fields => {
+    const pending = ok(await save(fields)).request;
+    assert.equal(pending.status, "pending");
+    assert.equal(ok(await review(pending.id)).request.status, "approved");
+  };
   const error = (result, expected, code) => {
     status(result, expected);
     assert.equal(result.body.ok, false);
@@ -352,26 +371,59 @@ test("stored value: staff access, customer archive and mini membership on isolat
     (state_id, customer_id, version, enabled, balance_fen, reason, changed_by, changed_by_id)
     VALUES('other', 'main', 7, true, 1234, 'other', 'other', 'other')`);
 
-  await t.test("only finance/admin can post, customer editors have read-only access", async () => {
+  await t.test("only customer editors, finance and administrators may submit, direct changes are retired", async () => {
     for (const [token, code] of [[null, 401], [main, 401], [viewer, 403]]) {
       status(await request(api, token), code);
       status(await save({}, token), code);
     }
-    status(await save({}, editor), 403);
-    assert.deepEqual(await list(editor), { ok: true, canManage: false, accounts: [] });
-    for (const token of [admin, finance]) assert.deepEqual(await list(token), { ok: true, canManage: true, accounts: [] });
+    for (const token of [admin, finance, editor]) {
+      assert.deepEqual(await list(token), { ok: true, canManage: true, canReview: token === admin, accounts: [], requests: [] });
+      status(await request(api, token, {
+        customerId: "main", enabled: true, balanceFen: 50001, expectedVersion: 0, reason: "绕过审批",
+      }), 410);
+    }
+    assert.deepEqual(await entries("main"), []);
   });
 
   await t.test("reject malformed or forged requests without creating entries", async () => {
     for (const fields of [
-      { enabled: 1 }, { enabled: false }, { customerId: "" }, { customerId: " main" }, { customerId: 3 },
+      { mutationId: undefined }, { mutationId: "x" }, { customerId: "" }, { customerId: " main" }, { customerId: 3 },
       { expectedVersion: undefined }, { expectedVersion: -1 }, { expectedVersion: "0" }, { expectedVersion: 0.3 },
+      { kind: undefined }, { kind: "order" }, { kind: "set" }, { kind: "close", amountFen: 1 },
+      { kind: "recharge", amountFen: 0 }, { kind: "deduct", amountFen: 0 }, { balanceFen: 100 }, { enabled: true },
       { reason: " " }, { reason: 0 }, { reason: "鱼".repeat(121) }, { changedBy: "forged" }, { role: "admin" },
-      ...[undefined, null, true, -1, 0.01, "100", 10000000000, Number.MAX_SAFE_INTEGER].map(balanceFen => ({ balanceFen })),
+      { status: "approved" }, { reviewedBy: "pricing-admin" }, { orderId: "history" },
+      ...[undefined, null, true, -1, 0.01, "100", 10000000000, Number.MAX_SAFE_INTEGER].map(amountFen => ({ amountFen })),
     ]) error(await save(fields), 400, "STORED_VALUE_INVALID");
     error(await save({ customerId: "missing" }), 404, "STORED_VALUE_CUSTOMER_NOT_FOUND");
-    status(await request(api, finance, opening, "text/plain"), 415);
+    status(await request(applications, finance, { ...opening, mutationId: randomUUID() }, "text/plain"), 415);
+    assert.deepEqual((await list()).requests, []);
     assert.deepEqual((await list()).accounts, []);
+  });
+
+  await t.test("administrator cannot self-review, only another administrator can reject, replay never reopens it", async () => {
+    const fields = { mutationId: randomUUID() };
+    const pending = ok(await save(fields, admin)).request;
+    assert.equal(pending.status, "pending");
+    assert.equal(pending.own, true);
+    assert.equal((await list(reviewer)).requests[0].own, false);
+    for (const token of [admin, finance, editor, viewer]) {
+      status(await review(pending.id, token), 403);
+      status(await review(pending.id, token, { action: "reject", note: "不通过" }), 403);
+    }
+    for (const invalid of [{ action: "reject" }, { action: "reject", note: " " }, { action: "edit" },
+      { note: "鱼".repeat(121) }, { amountFen: 999 }, { status: "approved" }]) {
+      status(await review(pending.id, reviewer, invalid), 400);
+    }
+    const rejected = ok(await review(pending.id, reviewer, { action: "reject", note: "金额有误" })).request;
+    assert.equal(rejected.status, "rejected");
+    assert.equal(rejected.reviewNote, "金额有误");
+    assert.ok(rejected.reviewedAt && rejected.reviewedBy);
+    assert.equal(ok(await save(fields, admin)).request.status, "rejected");
+    status(await review(pending.id, reviewer), 409);
+    assert.equal((await list()).requests.length, 1);
+    assert.deepEqual(await entries("main"), []);
+    assert.ok(!Object.hasOwn(await membership(main), "storedValue"));
   });
 
   await t.test("balance is attached to the approved customer only, independent of points and profile edits", async () => {
@@ -381,7 +433,29 @@ test("stored value: staff access, customer archive and mini membership on isolat
     assert.equal(old.points, 27);
     assert.ok(!Object.hasOwn(old, "storedValue"));
     const account = { customerId: "main", enabled: true, balanceFen: 50001, version: 1 };
-    assert.deepEqual(ok(await save({}, finance)), { ok: true, account });
+    const fields = { mutationId: randomUUID() };
+    const pending = ok(await save(fields, finance)).request;
+    assert.equal(pending.kind, "open");
+    assert.equal(pending.status, "pending");
+    assert.equal(pending.beforeFen, 0);
+    assert.equal(pending.afterFen, 50001);
+    assert.equal(pending.amountFen, 50001);
+    assert.equal(pending.customerId, "main");
+    assert.equal(pending.customerName, original.name);
+    assert.equal(pending.reason, opening.reason);
+    assert.ok(pending.requestedBy && pending.createdAt);
+    assert.deepEqual(ok(await save(fields, finance)).request, pending);
+    status(await save({ ...fields, amountFen: 1 }, finance), 409);
+    status(await save(fields, editor), 409);
+    status(await save({}), 409);
+    assert.deepEqual((await list()).accounts, []);
+    assert.deepEqual(await entries("main"), []);
+    assert.deepEqual(await membership(main), old);
+    const posted = ok(await review(pending.id)).request;
+    assert.equal(posted.status, "approved");
+    assert.ok(posted.reviewedBy && posted.reviewedAt);
+    assert.equal(ok(await save(fields, finance)).request.status, "approved");
+    status(await review(pending.id), 409);
     assert.deepEqual((await list(editor)).accounts, [account]);
     assert.deepEqual(await membership(main), { ...old, storedValue: { balanceFen: 50001 } });
     for (const token of [peer, await member("main", { state: "other" }),
@@ -399,10 +473,12 @@ test("stored value: staff access, customer archive and mini membership on isolat
     ok(await write(main, profile.revision, { address: "收货地址修改" }));
     assert.deepEqual(await membership(main), { ...old, storedValue: { balanceFen: 50001 } });
     error(await save({}), 409, "STORED_VALUE_CONFLICT");
-    error(await save({ expectedVersion: 1 }), 409, "STORED_VALUE_UNCHANGED");
-    error(await save({ expectedVersion: 1, enabled: false, balanceFen: 0 }), 409, "STORED_VALUE_NOT_EMPTY");
+    status(await save({ expectedVersion: 1 }), 409);
+    status(await save({ expectedVersion: 1, kind: "deduct", amountFen: 50002 }), 409);
+    status(await save({ expectedVersion: 1, kind: "recharge", amountFen: 9999999999 }), 409);
+    error(await save({ expectedVersion: 1, kind: "close", amountFen: 0 }), 409, "STORED_VALUE_NOT_EMPTY");
     assert.deepEqual(await entries("main"), [
-      { version: 1, enabled: true, balance_fen: "50001", reason: opening.reason, changed_by_id: "cashier" },
+      { version: 1, enabled: true, balance_fen: "50001", reason: opening.reason, changed_by_id: "pricing-admin" },
     ]);
   });
 
@@ -418,34 +494,50 @@ test("stored value: staff access, customer archive and mini membership on isolat
     assert.deepEqual((await membership(main)).storedValue, { balanceFen: 50001 });
   });
 
-  await t.test("simultaneous writes from the same version yield just one new entry", async () => {
-    const attempts = await blocked([1, 9999999999].map(balanceFen => () => save({ expectedVersion: 1, balanceFen, reason: "调整" })));
+  await t.test("racing submissions and reviews yield one incremental recharge, balance stays put until approval", async () => {
+    const attempts = await blocked([1, 10001].map(amountFen => () => save({
+      kind: "recharge", expectedVersion: 1, amountFen, reason: "追加充值",
+    })));
     assert.deepEqual(attempts.map(row => row.status).sort(), [200, 409]);
     error(attempts.find(row => row.status === 409), 409, "STORED_VALUE_CONFLICT");
-    const balanceFen = attempts[0].status === 200 ? 1 : 9999999999;
-    const account = { customerId: "main", enabled: true, balanceFen, version: 2 };
-    assert.deepEqual(ok(attempts.find(row => row.status === 200)).account, account);
-    assert.deepEqual((await list()).accounts, [account]);
+    const pending = ok(attempts.find(row => row.status === 200)).request;
+    const balanceFen = 50001 + (attempts[0].status === 200 ? 1 : 10001);
+    assert.equal(pending.beforeFen, 50001);
+    assert.equal(pending.afterFen, balanceFen);
+    assert.equal((await list()).requests.filter(item => item.status === "pending").length, 1);
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 50001 });
+    const reviews = await blocked([admin, reviewer].map(token => () => review(pending.id, token)));
+    assert.deepEqual(reviews.map(row => row.status).sort(), [200, 409]);
+    assert.deepEqual((await list()).accounts, [{ customerId: "main", enabled: true, balanceFen, version: 2 }]);
     assert.deepEqual((await membership(main)).storedValue, { balanceFen });
     const history = await entries("main");
     assert.equal(history.length, 2);
-    assert.deepEqual(history[1], { version: 2, enabled: true, balance_fen: String(balanceFen), reason: "调整", changed_by_id: "pricing-admin" });
+    assert.deepEqual(history[1], { version: 2, enabled: true, balance_fen: String(balanceFen), reason: "追加充值",
+      changed_by_id: reviews[0].status === 200 ? "pricing-admin" : "reviewer" });
   });
 
-  await t.test("zero is visible until cancellation, reactivation keeps the version history", async () => {
-    ok(await save({ expectedVersion: 2, balanceFen: 0 }));
+  await t.test("deduction, deactivation and reactivation all require approval and retain the version history", async () => {
+    const { balanceFen } = (await membership(main)).storedValue;
+    const deduct = ok(await save({ kind: "deduct", expectedVersion: 2, amountFen: balanceFen })).request;
+    assert.equal(deduct.beforeFen, balanceFen);
+    assert.equal(deduct.afterFen, 0);
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen });
+    ok(await review(deduct.id));
     assert.deepEqual((await membership(main)).storedValue, { balanceFen: 0 });
-    ok(await save({ expectedVersion: 3, enabled: false, balanceFen: 0 }));
+    const close = ok(await save({ kind: "close", expectedVersion: 3, amountFen: 0 })).request;
+    assert.deepEqual((await membership(main)).storedValue, { balanceFen: 0 });
+    ok(await review(close.id));
     assert.ok(!Object.hasOwn(await membership(main), "storedValue"));
     assert.deepEqual((await list()).accounts, [{ customerId: "main", enabled: false, balanceFen: 0, version: 4 }]);
     error(await save({}), 409, "STORED_VALUE_CONFLICT");
-    ok(await save({ expectedVersion: 4, balanceFen: 9999999999, reason: "鱼".repeat(120) }));
+    status(await save({ kind: "recharge", expectedVersion: 4 }), 409);
+    await approved({ expectedVersion: 4, amountFen: 9999999999, reason: "鱼".repeat(120) });
     assert.deepEqual((await membership(main)).storedValue, { balanceFen: 9999999999 });
     assert.equal((await entries("main")).length, 5);
   });
 
   await t.test("relink approval changes whose balance is displayed without moving the money", async () => {
-    ok(await save({ customerId: "target", balanceFen: 0 }));
+    await approved({ customerId: "target", amountFen: 0 });
     const before = await list(), mutationId = randomUUID();
     ok(await request(`/api/customers/mini-memberships/${miniId}/relink-requests`, admin, {
       mutationId, expectedCustomerId: "main", targetCustomerId: "target", reason: "核实关联档案",
@@ -458,8 +550,15 @@ test("stored value: staff access, customer archive and mini membership on isolat
   });
 
   await t.test("an unbound archive with stored-value history is protected from deletion", async () => {
-    ok(await save({ customerId: "delete", balanceFen: 0 }));
-    ok(await save({ customerId: "delete", balanceFen: 0, enabled: false, expectedVersion: 1 }));
+    const pending = ok(await save({ customerId: "delete", amountFen: 0 })).request;
+    const before = (await management()).data.customers;
+    const blockedDeletion = await request("/api/state/patch", admin, {
+      patch: { customers: before.filter(customer => customer.id !== "delete") }, basePatch: { customers: before },
+    });
+    status(blockedDeletion, 409);
+    assert.equal(blockedDeletion.body.code, "CUSTOMER_HAS_STORED_VALUE");
+    ok(await review(pending.id));
+    await approved({ customerId: "delete", amountFen: 0, kind: "close", expectedVersion: 1 });
     const { customers } = (await management()).data;
     const deletion = await request("/api/state/patch", admin, {
       patch: { customers: customers.filter(customer => customer.id !== "delete") }, basePatch: { customers },
@@ -471,8 +570,11 @@ test("stored value: staff access, customer archive and mini membership on isolat
   });
 
   await t.test("simultaneous first activations cannot create two entries for the same archive", async () => {
-    const attempts = await blocked([admin, finance].map(token => () => save({ customerId: "peer", balanceFen: 1 }, token)));
+    const attempts = await blocked([admin, finance].map(token => () => save({ customerId: "peer", amountFen: 1 }, token)));
     assert.deepEqual(attempts.map(row => row.status).sort(), [200, 409]);
+    assert.deepEqual(await entries("peer"), []);
+    assert.ok(!Object.hasOwn(await membership(peer), "storedValue"));
+    ok(await review(ok(attempts.find(row => row.status === 200)).request.id, reviewer));
     assert.equal((await entries("peer")).length, 1);
     assert.deepEqual((await membership(peer)).storedValue, { balanceFen: 1 });
   });
@@ -492,11 +594,43 @@ test("stored value: staff access, customer archive and mini membership on isolat
     assert.ok(!Object.hasOwn(expired.body, "membership"));
   });
 
+  await t.test("pre-approval ledger balances are retained and approval rechecks the latest account version", async () => {
+    const legacy = await member("legacy");
+    const record = (version, amount) => pool.query(`INSERT INTO customer_stored_value_entries
+      (state_id,customer_id,version,enabled,balance_fen,reason,changed_by,changed_by_id)
+      VALUES ('main','legacy',$1,true,$2,'历史录入','legacy','legacy')`, [version, amount]);
+    await record(1, 100);
+    const pending = ok(await save({ customerId: "legacy", kind: "recharge", expectedVersion: 1, amountFen: 25 })).request;
+    assert.equal(pending.beforeFen, 100);
+    assert.equal(pending.afterFen, 125);
+    // Simulate a write from the previous server version during a rolling upgrade.
+    await record(2, 150);
+    error(await review(pending.id), 409, "STORED_VALUE_CONFLICT");
+    assert.deepEqual((await membership(legacy)).storedValue, { balanceFen: 150 });
+    ok(await review(pending.id, admin, { action: "reject", note: "已有新的入账" }));
+    await approved({ customerId: "legacy", kind: "recharge", expectedVersion: 2, amountFen: 25 });
+    assert.deepEqual((await membership(legacy)).storedValue, { balanceFen: 175 });
+    assert.equal((await entries("legacy")).length, 3);
+  });
+
   await t.test("finance role revoked while waiting for the state lock cannot write", async () => {
+    const pending = ok(await save({ customerId: "logout" }, finance)).request;
     const [result] = await blocked([() => save({ customerId: "race" }, finance)], client =>
       client.query(`UPDATE app_state SET data=jsonb_set(data,'{personnel,3,accessRole}','"staff"') WHERE id='main'`));
     status(result, 403);
     assert.deepEqual(await entries("race"), []);
+    error(await review(pending.id), 409, "STORED_VALUE_CONFLICT");
+    assert.deepEqual(await entries("logout"), []);
+    ok(await review(pending.id, admin, { action: "reject", note: "申请人权限已变化" }));
+  });
+
+  await t.test("approval rechecks the administrator role after obtaining the state lock", async () => {
+    const pending = ok(await save({ customerId: "race" })).request;
+    const [result] = await blocked([() => review(pending.id, reviewer)], client =>
+      client.query("UPDATE app_state SET data=jsonb_set(data,'{personnel,4,accessRole}', '\"staff\"') WHERE id='main'"));
+    status(result, 403);
+    assert.deepEqual(await entries("race"), []);
+    assert.equal((await list()).requests.find(item => item.id === pending.id).status, "pending");
   });
 
   await t.test("duplicate archive IDs fail closed on adjustment and member reads", async () => {
@@ -504,5 +638,223 @@ test("stored value: staff access, customer archive and mini membership on isolat
     error(await save({ expectedVersion: 5 }), 409, "STORED_VALUE_CUSTOMER_AMBIGUOUS");
     status(await request(mini, await session(miniId)), 409);
     assert.equal((await entries("main")).length, 5);
+  });
+});
+
+test("stored value: manual order payments and approvals are atomic on isolated PostgreSQL", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const { pool, admin, request, member, data, blocked } = await startFixture(t, fixture => {
+    Object.assign(fixture, paymentProofFixture().state);
+    fixture.customers.push({ id: "alternate", name: "另一个客户", wechat: "another_contact" });
+    const order = fixture.orders[0];
+    order.payments.push({
+      id: "receipt", amount: 250, verificationStatus: "verified", type: "balance", time: "2026-11-26T10:00:00",
+      channel: order.paymentChannel, account: order.paymentAccount, paymentMethodId: order.paymentMethodId,
+      paymentMethodName: order.paymentMethodName, recordSource: "finance", proof: ["/uploads/original-proof.png"],
+      recordedBy: "pricing-editor", verifiedBy: "finance-reviewer", verifiedAt: "2026-11-26T11:00:00",
+    });
+    fixture.stock.push({ ...fixture.stock[0], id: "second-fish", code: "SECOND" });
+    fixture.orders.push({ ...order, id: "second", orderNo: "SO-SECOND", payments: [],
+      items: [{ ...order.items[0], stockItemId: "second-fish", fishCode: "SECOND", price: 49.99 }] });
+  });
+  const { login, list, submit, review } = storedValueApi({ admin, request });
+  const owner = await login("pricing-editor"), other = await login("other-owner"), finance = await login("finance-reviewer");
+  const orderId = "proof-order", customerId = "proof-customer", mini = await member(customerId);
+  const api = "/api/orders/stored-value";
+  const getQuote = (token = owner, id = orderId) => request(api + "?orderId=" + id, token);
+  const quote = async (id = orderId) => ok(await getQuote(owner, id));
+  const balance = async () => ok(await request("/api/mini/membership", mini)).membership.storedValue;
+  const payments = async () => (await data()).orders[0].payments;
+  const debit = (q, amountFen) => ({
+    mutationId: randomUUID(), customerId, amountFen, orderId: q.orderId, expectedVersion: q.account.version, snapshot: q.snapshot,
+  });
+  const change = (kind, amountFen, expectedVersion) => submit({ customerId, kind, amountFen, expectedVersion, reason: "测试" }, finance);
+  const assertPayment = (payment, id, amount) => {
+    const expected = {
+      id: "sv_" + id, channel: "stored_value", type: "balance", amount, paymentMethodId: "stored_value",
+      paymentMethodName: "储值抵扣", account: "会员储值余额", recordSource: "stored_value",
+      storedValueRequestId: id, verificationStatus: "verified",
+    };
+    for (const [field, value] of Object.entries(expected)) assert.equal(payment[field], value, field);
+  };
+
+  await t.test("the owner and administrator see the outstanding amount; neither opening nor viewing debits the order", async () => {
+    const before = await payments(), initial = await quote();
+    assert.equal(initial.account, null);
+    assert.equal(initial.outstandingFen, 75000);
+    assert.equal(initial.maxFen, 0);
+    const opening = ok(await change("open", 30001, 0)).request;
+    assert.equal((await quote()).maxFen, 0);
+    ok(await review(opening.id));
+    const q = await quote();
+    assert.equal(q.orderNo, "SO-PROOF-TEST");
+    assert.equal(q.customerId, customerId);
+    assert.equal(q.outstandingFen, 75000);
+    assert.equal(q.maxFen, 30001);
+    assert.deepEqual(q.account, { enabled: true, version: 1, balanceFen: 30001 });
+    assert.deepEqual(ok(await getQuote(admin)), q);
+    for (const [token, code] of [[null, 401], [mini, 401], [other, 403], [finance, 403]]) {
+      status(await getQuote(token), code);
+      status(await request(api, token, debit(q, 1)), code);
+    }
+    for (const invalid of [{ amountFen: 0 }, { amountFen: 1.1 }, { snapshot: "" }, { orderNo: q.orderNo },
+      { action: "approve" }, { kind: "order" }, { expectedVersion: undefined }]) {
+      status(await request(api, owner, { ...debit(q, 1), ...invalid }), 400);
+    }
+    for (const conflict of [{ amountFen: 30002 }, { expectedVersion: 0 }, { snapshot: "0".repeat(64) },
+      { customerId: "another" }]) {
+      status(await request(api, owner, { ...debit(q, 1), ...conflict }), 409);
+    }
+    assert.deepEqual(await payments(), before);
+    assert.deepEqual(await balance(), { balanceFen: 30001 });
+  });
+
+  await t.test("platform payments, closed orders and unverified amounts cannot use stored value", async () => {
+    const original = (await data()).orders[0];
+    const setOrder = order => pool.query("UPDATE app_state SET data=jsonb_set(data,'{orders,0}',$1::jsonb) WHERE id='main'", [JSON.stringify(order)]);
+    try {
+      for (const change of [
+        { source: "平台下单" }, { paymentChannel: "xianyu" }, { status: "completed" }, { status: "cancelled" },
+        { paymentClaims: [{ id: "proof", status: "pending", amount: 10 }] },
+        ...["balance", "refund"].map(type => ({ payments: [...original.payments, { id: "hold", type, amount: 1, verificationStatus: "pending" }] })),
+      ]) {
+        await setOrder({ ...original, ...change });
+        const q = await quote();
+        assert.equal(q.maxFen, 0);
+        assert.ok(q.blockedReason);
+        status(await request(api, owner, debit(q, 1)), 409);
+      }
+    } finally { await setOrder(original); }
+    assert.equal((await quote()).pending, false);
+    assert.deepEqual(await balance(), { balanceFen: 30001 });
+  });
+
+  await t.test("unapproved, rejected and stale orders never move funds; customer and order share the pending lock", async () => {
+    const before = await payments(), q = await quote(), fields = debit(q, 30000);
+    const pending = ok(await request(api, owner, fields)).request;
+    assert.equal(pending.status, "pending");
+    assert.equal(pending.kind, "order");
+    assert.equal(pending.orderId, orderId);
+    assert.equal(pending.orderNo, q.orderNo);
+    assert.equal(pending.beforeFen, 30001);
+    assert.equal(pending.afterFen, 1);
+    assert.deepEqual(ok(await request(api, owner, fields)).request, pending);
+    status(await request(api, owner, { ...fields, amountFen: 1 }), 409);
+    status(await request(api, owner, debit(q, 1)), 409);
+    status(await change("recharge", 1, 1), 409);
+    assert.ok((await quote()).pending);
+    assert.equal((await quote("second")).maxFen, 0);
+    status(await review(pending.id, finance), 403);
+    assert.deepEqual(await balance(), { balanceFen: 30001 });
+    assert.deepEqual(await payments(), before);
+    // A concurrent price change while the reviewer waits must invalidate their approval even if funds still suffice.
+    const [stale] = await blocked([() => review(pending.id)], client =>
+      client.query("UPDATE app_state SET data=jsonb_set(data, '{orders,0,discount}', '0.01') WHERE id='main'"));
+    status(stale, 409);
+    const rejected = ok(await review(pending.id, admin, { action: "reject", note: "应收已变更" })).request;
+    assert.equal(rejected.status, "rejected");
+    assert.equal(ok(await request(api, owner, fields)).request.status, "rejected");
+    status(await request(api, owner, debit(q, 30000)), 409);
+    assert.equal((await quote()).outstandingFen, 74999);
+    assert.deepEqual(await payments(), before);
+    assert.deepEqual(await balance(), { balanceFen: 30001 });
+  });
+
+  await t.test("order and balance commit together, retrying and racing approvals cannot double charge", async () => {
+    const fields = debit(await quote(), 30000), pending = ok(await request(api, owner, fields)).request;
+    // Fail each write in turn, including failure after both ledger and order have been written.
+    for (const [table, check] of [
+      ["app_state", "jsonb_array_length(data #> '{orders,0,payments}') <= 1"],
+      ["customer_stored_value_entries", "version < 2"],
+      ["customer_stored_value_requests", "kind <> 'order' OR status <> 'approved'"],
+    ]) {
+      await pool.query(`ALTER TABLE ${table} ADD CONSTRAINT fail_debit CHECK (${check})`);
+      try {
+        const result = await review(pending.id);
+        status(result, 503);
+        assert.equal(result.body.code, "STORED_VALUE_UNAVAILABLE");
+        assert.equal((await list()).requests.find(item => item.id === pending.id).status, "pending");
+        assert.deepEqual(await balance(), { balanceFen: 30001 });
+        assert.equal((await payments()).length, 1);
+      } finally {
+        await pool.query(`ALTER TABLE ${table} DROP CONSTRAINT fail_debit`);
+      }
+    }
+    const reviews = await blocked([() => review(pending.id), () => review(pending.id)]);
+    assert.deepEqual(reviews.map(row => row.status).sort(), [200, 409]);
+    assert.equal(ok(await request(api, owner, fields)).request.status, "approved");
+    const rows = await payments();
+    assert.equal(rows.length, 2);
+    assertPayment(rows[1], pending.id, 300);
+    assert.deepEqual(await balance(), { balanceFen: 1 });
+    const q = await quote();
+    assert.equal(q.outstandingFen, 44999);
+    assert.equal(q.maxFen, 1);
+    assert.equal(q.account.version, 2);
+  });
+
+  await t.test("only the unpaid remainder can be offset; a fully stored-value payment needs no second receipt", async () => {
+    const topUp = ok(await change("recharge", 50000, 2)).request;
+    assert.deepEqual(await balance(), { balanceFen: 1 });
+    assert.equal((await quote()).maxFen, 0);
+    ok(await review(topUp.id));
+    const q = await quote();
+    assert.equal(q.maxFen, 44999);
+    status(await request(api, owner, debit(q, 45000)), 409);
+    const remainder = ok(await request(api, owner, debit(q, q.maxFen))).request;
+    ok(await review(remainder.id));
+    assert.deepEqual(await balance(), { balanceFen: 5002 });
+    assertPayment((await payments())[2], remainder.id, 449.99);
+    assert.equal((await quote()).outstandingFen, 0);
+    assert.equal((await quote()).maxFen, 0);
+    assert.equal(orderCompletionFinancialCheck((await data()).orders[0], 999.99).canComplete, true);
+
+    const second = await quote("second");
+    assert.equal(second.maxFen, 4999);
+    const full = ok(await request(api, owner, debit(second, second.maxFen))).request;
+    assert.equal((await data()).orders[1].payments.length, 0);
+    status(await request("/api/orders/delete", admin, { orderId: "second" }), 409);
+    ok(await review(full.id));
+    const settled = (await data()).orders[1];
+    assert.equal(settled.payments.length, 1);
+    assertPayment(settled.payments[0], full.id, 49.99);
+    assert.equal(orderCompletionFinancialCheck(settled, 49.99).canComplete, true);
+    assert.deepEqual(await balance(), { balanceFen: 3 });
+    assert.deepEqual((await list()).accounts, [{ customerId, version: 5, enabled: true, balanceFen: 3 }]);
+  });
+
+  await t.test("ordinary finance, order deletion and state patch routes cannot create, edit or remove stored-value receipts", async () => {
+    const { orders } = await data();
+    const payment = orders[0].payments[1];
+    const reject = async (route, body, expectedCode) => {
+      const result = await request(route, admin, body);
+      assert.ok(result.status >= 400 && result.status < 500, JSON.stringify(result.body));
+      if (expectedCode) assert.equal(result.body.code, expectedCode, JSON.stringify(result.body));
+    };
+    await reject("/api/orders/payment", { orderId, action: "add", payment: { ...payment, id: "sv_" + randomUUID() } },
+      "STORED_VALUE_APPROVAL_REQUIRED");
+    await reject("/api/orders/payment", { orderId, action: "verify", paymentId: payment.id }, "STORED_VALUE_APPROVAL_REQUIRED");
+    await reject("/api/orders/new-customer/customer", {
+      orderId, expectedCustomerId: customerId, expectedApprovalVersion: 0, customerId: "alternate",
+    }, "STORED_VALUE_ORDER_LOCKED");
+    await reject("/api/orders/payment", { orderId, action: "update", payment: { ...payment, amount: 1 } });
+    await reject("/api/orders/payment", { orderId, action: "delete", paymentId: payment.id });
+    await reject("/api/orders/delete", { orderId: "second" });
+    const overview = ok(await request("/api/finance/overview?siteId=nanjing", finance));
+    const target = overview.orders.find(order => order.id === orderId).payments.find(item => item.id === payment.id);
+    assert.equal(target.canVoid, false);
+    assert.equal(target.canCorrect, false);
+    assert.equal(target.channel, "stored_value");
+    assert.equal(target.storedValueRequestId, payment.storedValueRequestId);
+    await reject("/api/orders/payment-correction", {
+      orderId, paymentId: payment.id, action: "void", mode: "retract", reason: "尝试撤销储值",
+      clientMutationId: randomUUID(), expectedToken: target.correctionToken,
+    }, "PAYMENT_CORRECTION_ACTION");
+    const altered = structuredClone(orders);
+    altered[0].payments.splice(1, 1);
+    await reject("/api/state/patch", { patch: { orders: altered }, basePatch: { orders } });
+    assert.deepEqual((await data()).orders, orders);
+    assert.deepEqual(await balance(), { balanceFen: 3 });
   });
 });

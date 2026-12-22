@@ -1,4 +1,4 @@
-import { claimHasReceiptImages, receiptPaymentProofState } from "./order-completion-finance.mjs";
+import { claimHasReceiptImages, receiptPaymentProofState, isStoredValuePayment } from "./order-completion-finance.mjs";
 import { createHash } from "node:crypto";
 import { usesOrderCashier, orderCashierPaymentMethods, resolveOrderCashierMethod } from "./order-cashier-rules.mjs";
 import { hasShippingSettlement, shippingSettlementSummary, allocateShippingProof, paymentShippingAmount, registeredOrderCashSummary } from "./shipping-settlement.mjs";
@@ -46,13 +46,13 @@ export function assertPaymentClaimsUnchanged(before, after) {
 
 export function eligiblePaymentProofPayments(order) {
   const claimed = new Set(paymentClaims(order).filter(claim => claim.status === "approved" && claimHasReceiptImages(claim) && list(order.payments).some(payment => payment.id === claim.paymentId && money(payment.amount) === money(claim.amount) && payment.channel === claim.channel && text(payment.account) === text(claim.account))).map(claim => text(claim.paymentId)));
-  return list(order.payments).filter(payment => payment.type !== "refund" && !claimed.has(text(payment.id)))
+  return list(order.payments).filter(payment => !isStoredValuePayment(payment) && payment.type !== "refund" && !claimed.has(text(payment.id)))
     .map(payment => Object.fromEntries(["id", "time", "type", "amount", "channel", "account", "paymentMethodId", "paymentMethodName", "notes", "verificationStatus", "recordSource", "externalTransactionNo", "statementId", "shippingAmount"].map(key => [key, payment[key]])));
 }
 
 export function linkablePaymentProofPayments(order) {
   const ids = new Set(paymentClaims(order).filter(claim => claim.status === "approved").map(claim => claim.paymentId));
-  return list(order.payments).filter(payment => ids.has(payment.id) && payment.type !== "refund" && isPaymentVerified(payment) && !text(payment.statementId))
+  return list(order.payments).filter(payment => !isStoredValuePayment(payment) && ids.has(payment.id) && payment.type !== "refund" && isPaymentVerified(payment) && !text(payment.statementId))
     .map(payment => Object.fromEntries(["id", "time", "amount", "channel", "account", "externalTransactionNo", "verifiedAt", "verifiedBy"].map(key => [key, payment[key]])));
 }
 

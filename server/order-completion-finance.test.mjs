@@ -5,6 +5,17 @@ import { orderCompletionFinancialCheck as check } from "./order-completion-finan
 const receipt = (amount, verificationStatus = "verified") => ({ type: "balance", amount, verificationStatus, proof: ["/uploads/receipt.png"] });
 const refund = (amount, verificationStatus = "verified") => ({ type: "refund", amount, verificationStatus });
 
+test("only a verified, ledger-linked stored value receipt is exempt from the image check", () => {
+  const id = "00000123-0000-4000-8000-000000000001";
+  const payment = { ...receipt(10), proof: [], id: "sv_" + id, storedValueRequestId: id,
+    channel: "stored_value", paymentMethodId: "stored_value", recordSource: "stored_value" };
+  assert.equal(check({ payments: [payment] }, 10).canComplete, true);
+  for (const change of [{ id: "mismatch" }, { channel: "cash" }, { recordSource: "finance" },
+    { paymentMethodId: "wechat" }, { verificationStatus: "pending" }, { storedValueRequestId: "" }]) {
+    assert.equal(check({ payments: [{ ...payment, ...change }] }, 10).missingReceiptProofCount, 1);
+  }
+});
+
 test("verified net receipts must equal the final receivable, to the cent", () => {
   assert.equal(check({ payments: [receipt(0.1), receipt(0.2)] }, 0.3).canComplete, true);
   assert.equal(check({ payments: [receipt(999.99)] }, 1000).outstandingAmount, 0.01);

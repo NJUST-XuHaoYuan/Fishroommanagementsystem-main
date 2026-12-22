@@ -16,7 +16,7 @@ import COS from "cos-nodejs-sdk-v5";
 import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer, miniServiceContact } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
-import { createStoredValueHandler, hasStoredValueHistory, STORED_VALUE_SCHEMA } from "./customer-stored-value.mjs";
+import { createStoredValueHandler, hasStoredValueHistory, assertNoPendingStoredValueOrder, STORED_VALUE_SCHEMA } from "./customer-stored-value.mjs";
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
@@ -105,7 +105,7 @@ import {
   updateLockedAppState,
 } from "./shipment-actual-shipping-fee-rules.mjs";
 import { shipmentPaymentGate } from "./shipment-payment-rules.mjs";
-import { orderCompletionFinancialCheck, isReceiptProofImageUrl, receiptPaymentProofState } from "./order-completion-finance.mjs";
+import { orderCompletionFinancialCheck, isReceiptProofImageUrl, receiptPaymentProofState, isStoredValuePayment } from "./order-completion-finance.mjs";
 import { cleanupPaymentEvidenceDrafts, createPaymentProofHandler } from "./payment-proof-api.mjs";
 import { createMaintenanceWorkbenchHandler } from "./maintenance-workbench.mjs";
 import { createMobileMaintenanceHistoryHandler } from "./mobile-maintenance-history.mjs";
@@ -5176,6 +5176,10 @@ async function assertUploadedPackingMedia(pictures, videos) {
 }
 
 function normalizePaymentRecord(record = {}) {
+  if (String(record.id ?? "").startsWith("sv_") || record.storedValueRequestId != null ||
+      record.recordSource === "stored_value" || record.channel === "stored_value" || String(record.paymentMethodId ?? "").trim() === "stored_value") {
+    throw httpError(409, "储值抵扣只能由审批入账", "STORED_VALUE_APPROVAL_REQUIRED");
+  }
   const type = String(record.type ?? "");
   if (!["deposit", "balance", "shipping_fee", "refund", "other"].includes(type)) {
     throw new Error("Invalid payment type");
@@ -5578,7 +5582,7 @@ function linkStatementToStateOrder(state = {}, statement = {}, orderId = "", met
   if (duplicate) throw new Error("该账单流水已经关联订单");
   if (statement.direction === "income") {
     const proofPaymentIds = new Set(paymentClaims(currentOrder).filter(claim => claim.status === "approved").map(claim => claim.paymentId));
-    const proofReceipts = (currentOrder.payments ?? []).filter(payment => proofPaymentIds.has(payment.id) && !payment.statementId &&
+    const proofReceipts = (currentOrder.payments ?? []).filter(payment => !isStoredValuePayment(payment) && proofPaymentIds.has(payment.id) && !payment.statementId &&
       Math.abs(Number(payment.amount) - Number(statement.amount)) <= 0.005 && payment.channel === statement.channel && String(payment.account || "").trim() === String(statement.account || "").trim());
     const exact = proofReceipts.filter(payment => String(payment.externalTransactionNo || "").trim() && String(payment.externalTransactionNo).trim() === String(statement.externalTransactionNo || "").trim());
     const selected = existingPaymentId ? proofReceipts.find(payment => payment.id === existingPaymentId) : exact.length === 1 ? exact[0] : null;
@@ -5835,7 +5839,8 @@ function buildFinanceOverview(
         amount: roundFinance(payment?.amount),
         paymentMethodId: String(payment?.paymentMethodId ?? ""),
         paymentMethodName: String(payment?.paymentMethodName ?? ""),
-        channel: normalizePaymentChannel(payment?.channel),
+        channel: isStoredValuePayment(payment) ? "stored_value" : normalizePaymentChannel(payment?.channel),
+        ...(isStoredValuePayment(payment) ? { storedValueRequestId: payment.storedValueRequestId } : {}),
         account: String(payment?.account ?? ""),
         externalTransactionNo: String(payment?.externalTransactionNo ?? ""),
         statementId: String(payment?.statementId ?? ""),
@@ -5843,7 +5848,7 @@ function buildFinanceOverview(
           ? String(payment.matchMethod)
           : "",
         verificationStatus: paymentVerificationStatus(payment),
-        recordSource: ["order", "finance", "platform", "statement"].includes(String(payment?.recordSource ?? ""))
+        recordSource: ["order", "finance", "platform", "statement", "stored_value"].includes(String(payment?.recordSource ?? ""))
           ? String(payment.recordSource)
           : "finance",
         refundMethod: payment?.type === "refund"
@@ -6239,6 +6244,9 @@ function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null,
   if (!isPlatformOrder && (!requestedCustomerId || !customerExists)) throw new Error("请选择有效客户");
   if (requestedCustomerId && !customerExists) throw new Error("关联客户档案不存在或不唯一，请先核对客户资料");
   const customerId = requestedCustomerId;
+  if (currentOrder?.payments?.some(isStoredValuePayment) && (customerId !== currentOrder.customerId || isPlatformOrder)) {
+    throw httpError(409, "已抵扣储值的订单不能更换客户或改为平台结算", "STORED_VALUE_ORDER_LOCKED");
+  }
   if (currentOrder) assertNewCustomerCustomerUnchanged(currentOrder, { customerId });
   assertOrderSalesMetadataUnchanged(currentOrder, body);
   if (Object.prototype.hasOwnProperty.call(body, "paymentClaims")) assertPaymentClaimsUnchanged(currentOrder, body);
@@ -6895,7 +6903,8 @@ function validateOrderStatePatch(req, current = {}, next = {}, changedKeys = [])
 
   for (const order of nextOrders) {
     for (const payment of Array.isArray(order?.payments) ? order.payments : []) {
-      normalizePaymentRecord(payment);
+      // The equality check below already forbids changing ANY payment via a state patch.
+      if (!isStoredValuePayment(payment)) normalizePaymentRecord(payment);
     }
   }
 
@@ -9116,6 +9125,19 @@ async function ensureSchema() {
 const handleStoredValue = createStoredValueHandler({
   pool, stateId, hasPermission: hasModulePermission, refreshAuth: refreshLockedMutationAuth, sendJson,
   readJson: req => readMembershipBody(req, readBody, 4096),
+  resolveOrder: resolveAuthorizedLockedOrderTarget, amountDue: calcRegisteredAmountDueForOrder, nowInChina: nowDatetimeInChina,
+  async commitOrderPayment(client, state, req, order, payment) {
+    const nextOrder = { ...order, payments: [...(order.payments ?? []), payment] };
+    const notifications = resolveShipmentGateNotifications(currentStationNotifications(state), order.id,
+      shipmentPaymentGateForOrder(nextOrder, state.shipments), authenticatedOperator(req));
+    const log = createOperationLog(req, "订单管理", "储值抵扣",
+      `订单「${order.orderNo || order.id}」储值抵扣 ¥${payment.amount.toFixed(2)}，申请人 ${payment.recordedBy}，审批单 ${payment.storedValueRequestId}`);
+    const nextState = await commissionStateForMutation(client, state, {
+      ...state, orders: state.orders.map(item => item.id === order.id ? nextOrder : item),
+      notifications, operationLogs: pushOperationLog(state.operationLogs, log),
+    });
+    await client.query("UPDATE app_state SET data=$2::jsonb, updated_at=now() WHERE id=$1", [stateId, JSON.stringify(nextState)]);
+  },
 });
 
 const handleCustomerService = createCustomerServiceHandler({
@@ -13842,6 +13864,9 @@ async function handleApi(req, res, url) {
         sendJson(req, res, 200, { ok: true, unchanged: true, order: currentOrder, customer: linkedCustomerMutationRecord(customer) }, { "Cache-Control": "no-store, private" });
         return;
       }
+      if (currentOrder.payments?.some(isStoredValuePayment)) {
+        throw httpError(409, "已抵扣储值的订单不能更换客户", "STORED_VALUE_ORDER_LOCKED");
+      }
       const order = { ...currentOrder, customerId: customer.id };
       await ensureCustomerOrderOwner(client, stateId, { ...state, customers: [customer] }, order, body);
       const orders = target.orders.map((item) => item.id === currentOrder.id ? order : item);
@@ -14419,6 +14444,10 @@ async function handleApi(req, res, url) {
       const currentPayments = Array.isArray(currentOrder.payments) ? currentOrder.payments : [];
       let nextPayments = currentPayments;
       const requestedPaymentId = String(body.paymentId ?? body.payment?.id ?? "");
+      if (action === "add" ? body.payment?.recordSource === "stored_value"
+        : currentPayments.some(payment => payment.id === requestedPaymentId && isStoredValuePayment(payment))) {
+        throw httpError(409, "储值抵扣只能由审批入账，不能直接修改", "STORED_VALUE_APPROVAL_REQUIRED");
+      }
       if (["update", "delete"].includes(action) && paymentClaims(currentOrder).some(claim =>
         claim.status === "approved" && claim.paymentId === requestedPaymentId)) {
         throw httpError(409, "该收款已关联核验通过的付款凭证，不能直接修改或删除，请保留原收款并单独登记退款", "PAYMENT_PROOF_PAYMENT_LOCKED");
@@ -15016,6 +15045,7 @@ async function handleApi(req, res, url) {
       const orderId = String(order.id ?? "");
       if (Array.isArray(order.paymentCorrections) && order.paymentCorrections.length > 0) throw httpError(409, "该订单留有资金撤销或更正记录，必须保留以供核对，不能删除", "PAYMENT_CORRECTION_AUDIT_RETAINED");
       if (Array.isArray(order.payments) && order.payments.length > 0) throw new Error("该订单已有收款记录，不能删除");
+      await assertNoPendingStoredValueOrder(client, stateId, orderId);
       if ((state.shipments ?? []).some((shipment) => String(shipment.orderId) === orderId && shipment.transferDispatch)) {
         throw httpError(409, "订单包含在途直接出库记录，请先取消出库；已签收的发货记录不能删除");
       }

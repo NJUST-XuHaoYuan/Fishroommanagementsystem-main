@@ -23,6 +23,7 @@ export type PaymentCorrection = {
 };
 
 export function paymentCorrectionAction(payment: CorrectablePayment) {
+  if (payment.recordSource === "stored_value" || payment.channel === "stored_value" || payment.storedValueRequestId) return null;
   if (payment.canVoid && payment.correctionMode === "void") return "void";
   if (payment.canCorrect && ["proof_resubmit", "replace"].includes(payment.correctionMode || "")) return "correct";
   return null;

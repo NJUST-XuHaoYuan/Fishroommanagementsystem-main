@@ -1,4 +1,5 @@
 import type { Order, PaymentRecord } from "../store";
+import { isStoredValuePayment } from "../../../server/order-completion-finance.mjs";
 import type { PaymentProofClaim } from "./orderPaymentProof";
 import { getRegisteredOrderCashSummary } from "./shippingSettlement";
 
@@ -40,13 +41,14 @@ export function orderCashierEntries(order: Pick<Order, "payments" | "paymentClai
     const claim = linked.find(item => item.status === "pending") || linked.find(item => item.status === "approved") || linked[0];
     const verified = payment.verificationStatus !== "pending";
     const out = payment.type === "refund";
-    const statusLabel = out ? verified ? "出账已核验" : "出账待核验" : verified
+    const stored = isStoredValuePayment(payment);
+    const statusLabel = stored ? "已审批抵扣" : out ? verified ? "出账已核验" : "出账待核验" : verified
       ? claim?.status === "pending" ? "已确认到账 · 凭证待核验" : claim?.status === "rejected" ? "已确认到账 · 凭证已驳回" : "已确认到账"
       : "到账待核验";
     return {
       id: `payment:${payment.id}`, direction: out ? "out" : "in", amount: money(payment.amount), time: payment.time,
-      label: out ? payment.refundCategory === "shipping_fee" ? "运费退差额" : "订单退款" : payment.type === "shipping_fee" ? "运费收款" : payment.type === "deposit" ? "订金收款" : "订单收款",
-      method: payment.paymentMethodName || CHANNELS[payment.channel || ""] || payment.channel || "未登记方式",
+      label: stored ? "储值抵扣" : out ? payment.refundCategory === "shipping_fee" ? "运费退差额" : "订单退款" : payment.type === "shipping_fee" ? "运费收款" : payment.type === "deposit" ? "订金收款" : "订单收款",
+      method: stored ? "会员储值余额" : payment.paymentMethodName || CHANNELS[payment.channel || ""] || payment.channel || "未登记方式",
       account: payment.account || "", status: verified ? "verified" : "pending", statusLabel,
       recordedAmount: money(payment.amount), payment, claim,
     };

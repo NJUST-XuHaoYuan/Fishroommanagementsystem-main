@@ -18,7 +18,7 @@ import { financeNavigationViewerKey, resolveFinanceOrderNavigation, type Finance
 import { OrderPaymentProofPanel } from "./OrderPaymentProofPanel";
 import { NewCustomerEvidenceGallery } from "./NewCustomerEvidence";
 import { PaymentCorrectionDialog, PaymentCorrectionHistory } from "./PaymentCorrectionDialog";
-import type { CorrectablePayment, PaymentCorrection } from "../utils/paymentCorrection";
+import { paymentCorrectionAction, type CorrectablePayment, type PaymentCorrection } from "../utils/paymentCorrection";
 import { PaymentProofQueue } from "./PaymentProofQueue";
 import { linkedReceiptSupplements, type PaymentProofDetail } from "../utils/orderPaymentProof";
 import { paymentProofReviewChoice } from "../utils/paymentProofReviewChoice";
@@ -1171,7 +1171,7 @@ function OrderFinanceDialog({
                                 {payment.type === "refund"
                                   ? <ArrowUpRight className="size-4 text-rose-600" />
                                   : <ArrowDownLeft className="size-4 text-emerald-600" />}
-                                <span className="font-medium">{PAYMENT_LABELS[payment.type]}</span>
+                                <span className="font-medium">{payment.recordSource === "stored_value" ? "储值抵扣" : PAYMENT_LABELS[payment.type]}</span>
                                 <span className={payment.type === "refund" ? "font-semibold text-rose-700" : "font-semibold text-emerald-700"}>
                                   {payment.type === "refund" ? "−" : "+"}{money(payment.amount)}
                                 </span>
@@ -1239,8 +1239,8 @@ function OrderFinanceDialog({
                                   核验通过
                                 </Button>
                               )}
-                              {permission.canUpdate && payment.canVoid && <Button size="sm" variant="ghost" className="min-h-11 text-destructive" onClick={() => setCorrectingPayment(payment)}>撤销登记</Button>}
-                              {permission.canUpdate && payment.canCorrect && <Button size="sm" variant="ghost" className="min-h-11" onClick={() => setCorrectingPayment(payment)}><Pencil className="size-3.5" />更正</Button>}
+                              {permission.canUpdate && paymentCorrectionAction(payment) === "void" && <Button size="sm" variant="ghost" className="min-h-11 text-destructive" onClick={() => setCorrectingPayment(payment)}>撤销登记</Button>}
+                              {permission.canUpdate && paymentCorrectionAction(payment) === "correct" && <Button size="sm" variant="ghost" className="min-h-11" onClick={() => setCorrectingPayment(payment)}><Pencil className="size-3.5" />更正</Button>}
                               {permission.canUpdate && payment.statementId && payment.verificationStatus === "pending" && (
                                 <Button size="sm" variant="ghost" className="h-8 text-rose-700" onClick={() => void unlinkStatementPayment(payment)}>解除关联</Button>
                               )}

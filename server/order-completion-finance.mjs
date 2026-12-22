@@ -23,8 +23,17 @@ export function claimHasReceiptImages(claim) {
     ["image/jpeg", "image/png", "image/webp"].includes(image?.mime) && Number(image?.size) > 0);
 }
 
+// Only server-posted, approved ledger payments replace a receipt image.
+export function isStoredValuePayment(payment = {}) {
+  return payment?.type === "balance" && payment.recordSource === "stored_value" &&
+    payment.channel === "stored_value" && payment.paymentMethodId === "stored_value" &&
+    payment.verificationStatus === "verified" && payment.id === "sv_" + payment.storedValueRequestId &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(payment.storedValueRequestId);
+}
+
 /** Pending evidence is visible as submitted, but it still cannot complete the order. */
 export function receiptPaymentProofState(order = {}, payment = {}) {
+  if (isStoredValuePayment(payment)) return "not_required";
   if (payment.type === "refund" || Number(payment.amount) <= 0) return "not_required";
   if (list(payment.proof).some(isReceiptProofImageUrl)) return "complete";
   const claims = list(order.paymentClaims).filter(claim => claimHasReceiptImages(claim) &&

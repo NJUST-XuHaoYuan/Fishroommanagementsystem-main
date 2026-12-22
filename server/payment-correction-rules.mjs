@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isPaymentVerified, resolvePaymentMethodSnapshot } from './payment-utils.mjs';
 import { cashierMethodAllowedForOrder, usesOrderCashier } from './order-cashier-rules.mjs';
 import { registeredOrderCashSummary, paymentShippingAmount, hasShippingSettlement, validateOrderRefundAllocation, validateShippingReceipt } from './shipping-settlement.mjs';
-import { orderCompletionFinancialCheck, isReceiptProofImageUrl } from './order-completion-finance.mjs';
+import { orderCompletionFinancialCheck, isReceiptProofImageUrl, isStoredValuePayment } from './order-completion-finance.mjs';
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? '').trim();
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -15,7 +15,8 @@ export function paymentCorrectionToken(order, amountDue) {
   return hash({ order, amountDue });
 }
 export function paymentCorrectionCapabilities(order, payment, amountDue) {
-  const blocked = payment.statementId || payment.recordSource === 'statement' || payment.recordSource === 'platform';
+  const stored = isStoredValuePayment(payment);
+  const blocked = stored || payment.statementId || payment.recordSource === 'statement' || payment.recordSource === 'platform';
   const verified = isPaymentVerified(payment);
   const claims = !blocked && verified ? linkedClaims(order, payment) : [];
   // Linked proof corrections necessarily remove the receipt. Check the
@@ -27,7 +28,7 @@ export function paymentCorrectionCapabilities(order, payment, amountDue) {
     }).netRecorded < 0;
   return { canVoid: !blocked && !verified, canCorrect: !blocked && verified && !refundBlocked,
     correctionMode: blocked || refundBlocked ? 'blocked' : !verified ? 'void' : claims.length ? 'proof_resubmit' : 'replace',
-    correctionBlockReason: blocked ? '账单或平台流水请先通过对账入口解除关联，不能在此改写' : refundBlocked ? refundBalanceMessage : '',
+    correctionBlockReason: stored ? '储值抵扣由审批入账，不能在此改写' : blocked ? '账单或平台流水请先通过对账入口解除关联，不能在此改写' : refundBlocked ? refundBalanceMessage : '',
     ...(refundBlocked ? { correctionBlockCode: refundBalanceError } : {}),
     correctionToken: paymentCorrectionToken(order, amountDue) };
 }

@@ -735,10 +735,11 @@ export const DEFAULT_PAYMENT_METHOD_SETTINGS: PaymentMethodSetting[] = [
   { id: "pm-cash", name: "现金", channel: "cash", account: "现金", enabled: true },
 ];
 export type PaymentVerificationStatus = "pending" | "verified";
-export type PaymentRecordSource = "order" | "finance" | "platform" | "statement";
+export type PaymentRecordSource = "order" | "finance" | "platform" | "statement" | "stored_value";
 export type RefundMethod = "platform" | "account";
 
 export function paymentChannelLabel(channel?: string): string {
+  if (channel === "stored_value") return "储值抵扣";
   return PAYMENT_CHANNEL_OPTIONS.find((option) => option.value === channel)?.label ?? String(channel || "未登记");
 }
 
@@ -758,7 +759,9 @@ export type PaymentRecord = {
   refundCategory?: "shipping_fee";
   paymentMethodId?: string;
   paymentMethodName?: string;
-  channel?: PaymentChannel;
+  /** 仅由储值审批生成，不作为普通收款或退款渠道。 */
+  channel?: PaymentChannel | "stored_value";
+  storedValueRequestId?: string;
   account?: string;
   externalTransactionNo?: string;
   /** 导入收款账单的原始流水记录，用于防止重复认领和核销。 */
@@ -1401,6 +1404,7 @@ export type StoreContextType = {
     actualShippingFee?: number;
     notes?: string;
   }) => Promise<boolean>;
+  refreshOrderCashier?: () => Promise<boolean>;
   saveOrderPaymentChange: (change: {
     orderId: string;
     action: "add" | "update" | "delete";

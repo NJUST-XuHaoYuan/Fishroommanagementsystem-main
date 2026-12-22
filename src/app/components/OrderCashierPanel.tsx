@@ -1,4 +1,5 @@
-import { receiptPaymentProofState } from "../../../server/order-completion-finance.mjs";
+import { isStoredValuePayment, receiptPaymentProofState } from "../../../server/order-completion-finance.mjs";
+import { OrderStoredValue, useOrderStoredValue } from "./OrderStoredValue";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, RefreshCw, Wallet } from "lucide-react";
 import { useStore, type Order, type Shipment, type Store } from "../store";
@@ -21,7 +22,8 @@ const currency = (amount: number) => `¥${Number(amount || 0).toFixed(2)}`;
 const timeLabel = (time: string) => String(time || "未登记时间").replace("T", " ").slice(0, 16);
 type Applied = { order?: Order; orders?: Order[]; operationLog?: Store["operationLogs"][number] };
 
-export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjustment = 0, canUpdate, refundAvailable, refundSaving = false, onRefund, onApplied, onRecordActualFee, children }: {
+export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjustment = 0, active = true, canUpdate, refundAvailable, refundSaving = false, onRefund, onApplied, onRecordActualFee, children }: {
+  active?: boolean;
   order: Order;
   shipments: Shipment[];
   amountDue: number;
@@ -52,6 +54,9 @@ export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjus
   useEffect(() => { setSelectedId(""); setDirection("all"); setProofState(null); setShippingState(null); setOpenRequest(undefined); setRefundChoiceOpen(false); setShippingRefundRequest(undefined); }, [contextKey]);
   const entries = useMemo(() => orderCashierEntries(order, proofDetail?.claims), [order.payments, order.paymentClaims, proofDetail]);
   const totals = useMemo(() => orderCashierTotals(entries), [entries]);
+  const outstandingFen = Math.max(0, Math.round(amountDue * 100) - Math.round(totals.netRecorded * 100));
+  const stored = useOrderStoredValue(order, active && canUpdate, outstandingFen, refreshRequest);
+  const refresh = () => setRefreshRequest(current => current + 1);
   const visibleEntries = entries.filter(entry => direction === "all" || entry.direction === direction);
   const canRecord = canUpdate && proofDetail?.canSubmit === true;
   const proofOrder = { ...order, paymentClaims: proofDetail?.claims ?? order.paymentClaims };
@@ -68,9 +73,19 @@ export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjus
         amountDue={amountDue} canUpdate={canUpdate} refundAvailable={refundAvailable} saving={refundSaving} onRefund={onRefund} />
     </div>
 
+    {stored?.stale && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 p-4 text-sm text-amber-800 dark:text-amber-300">
+      <p>{stored.syncing ? "正在同步订单，下方金额可能已过期。" : "下方金额与最新收款不一致，储值抵扣已暂停。请刷新并核对收支记录。"}</p>
+      <Button type="button" variant="outline" disabled={stored.syncing} onClick={refresh}>刷新订单</Button>
+    </div>}
     <OrderCashierBalanceSummary afterSalesAdjustment={afterSalesAdjustment} order={order} shipments={shipments} amountDue={amountDue} netRecorded={totals.netRecorded}
       onRecordPayment={canUpdate ? requestPayment : undefined} canRecordPayment={canRecord}
       onRecordRefund={refundAvailable ? () => freight.toRefund > 0 ? setRefundChoiceOpen(true) : onRefund() : undefined} refundSaving={refundSaving} />
+
+    {stored?.quote?.account && stored.session && <OrderStoredValue key={stored.context}
+      quote={stored.quote} session={stored.session} onRefresh={refresh} />}
+    {stored?.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm text-destructive">
+      <span>{stored.error}</span><Button type="button" variant="outline" onClick={refresh}>刷新储值</Button>
+    </div>}
 
     <MissingReceiptProofNotice payments={missingProofPayments} canUpload={canRecord}
       onUpload={paymentId => setOpenRequest({ key: Date.now(), purpose: "order", paymentId })} />
@@ -149,6 +164,7 @@ export function CashierEntryDetail({ orderId, entry, authorizedClaims, authorize
 }) {
   const { openPreview, previewDialog } = useMediaPreview();
   const record = entry.payment || entry.claim;
+  const stored = isStoredValuePayment(entry.payment);
   const shippingAmount = entry.payment?.shippingAmount ?? entry.claim?.shippingAmount;
   const recordedBy = entry.payment?.recordedBy || entry.claim?.submittedBy;
   const verifiedBy = entry.payment?.verifiedBy || entry.claim?.reviewedBy;
@@ -161,7 +177,7 @@ export function CashierEntryDetail({ orderId, entry, authorizedClaims, authorize
     <div className="min-w-0 flex-[1_1_24rem] space-y-3">
     <dl className="grid min-w-0 grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
       <div><dt className="text-muted-foreground">{entry.direction === "in" ? "收款账户" : "退款账户"}</dt><dd className="break-words">{entry.account || "未登记"}</dd></div>
-      <div><dt className="text-muted-foreground">流水号</dt><dd className="break-all">{record?.externalTransactionNo || "未登记"}</dd></div>
+      <div><dt className="text-muted-foreground">{stored ? "储值申请编号" : "流水号"}</dt><dd className="break-all">{stored ? entry.payment?.storedValueRequestId : record?.externalTransactionNo || "未登记"}</dd></div>
       {recordedBy && <div><dt className="text-muted-foreground">登记人</dt><dd>{recordedBy}</dd></div>}
       {verifiedBy && <div><dt className="text-muted-foreground">核验人</dt><dd>{verifiedBy}</dd></div>}
       {verifiedAt && <div><dt className="text-muted-foreground">核验时间</dt><dd>{timeLabel(verifiedAt)}</dd></div>}
@@ -175,7 +191,8 @@ export function CashierEntryDetail({ orderId, entry, authorizedClaims, authorize
       {claim.rejectionReason && <p className="break-words whitespace-pre-wrap text-destructive">驳回原因：{claim.rejectionReason}</p>}
       {claim.status === "rejected" && claim.id === entry.claim?.id && onResubmit && <Button type="button" variant="outline" className="min-h-[44px]" onClick={() => onResubmit(claim)}>补充正确凭证并重提</Button>}
     </section>)}
-    {!hasEvidence && <p className="text-muted-foreground">{canViewStoredProof ? entry.payment?.refundCategory === "shipping_fee" && !authorizedRefunds ? "退款凭证正在按当前账号权限加载，可点击收支记录旁的刷新重试。" : "本笔记录暂无可查看的图片凭证。" : "图片凭证需按当前账号权限加载；仅订单负责人、管理员及有财务核验权限的人员可查看。"}</p>}
+    {stored ? <p className="text-muted-foreground">管理员已审批，抵扣金额已计入订单收款，无需补交付款图片。</p>
+      : !hasEvidence && <p className="text-muted-foreground">{canViewStoredProof ? entry.payment?.refundCategory === "shipping_fee" && !authorizedRefunds ? "退款凭证正在按当前账号权限加载，可点击收支记录旁的刷新重试。" : "本笔记录暂无可查看的图片凭证。" : "图片凭证需按当前账号权限加载；仅订单负责人、管理员及有财务核验权限的人员可查看。"}</p>}
     </div>
     {hasEvidence && <aside aria-label="本笔收支凭证" className="min-w-0 basis-[280px] space-y-3">
       <p className="font-medium">图片凭证 <span className="ml-1 font-normal text-muted-foreground">点击图片放大</span></p>

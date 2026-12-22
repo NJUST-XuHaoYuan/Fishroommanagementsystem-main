@@ -21,6 +21,7 @@ export type OrderCompletionFinancialCheck = {
 type ReceiptProofPayment = { id?: string; amount?: number; type?: string; verificationStatus?: string; proof?: string[]; channel?: string; account?: string };
 type ReceiptProofClaim = { id?: string; amount?: number; status?: string; paymentId?: string; matchingPaymentId?: string; channel?: string; account?: string; evidenceAttachments?: Array<{ id?: string; mime?: string; size?: number }> };
 export function isReceiptProofImageUrl(value: unknown): boolean;
+export function isStoredValuePayment(payment?: ReceiptProofPayment & { recordSource?: string; paymentMethodId?: string; storedValueRequestId?: string }): boolean;
 export function claimHasReceiptImages(claim?: ReceiptProofClaim): boolean;
 export function receiptPaymentProofState(order?: { paymentClaims?: ReceiptProofClaim[] }, payment?: ReceiptProofPayment): "not_required" | "missing" | "pending" | "complete";
 export function orderCompletionFinancialCheck(order?: {

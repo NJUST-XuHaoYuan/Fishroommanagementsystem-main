@@ -25,7 +25,7 @@ test("customer balances use exact integer fen without silently rounding, clampin
 });
 
 test("only complete unambiguous account snapshots are eligible for editing", () => {
-  const response = { accounts: [cancelled], canManage: true };
+  const response = { accounts: [cancelled], canManage: true, canReview: false, requests: [] };
   assert.deepEqual(value.readStoredValue(response).accounts.get("archive"), cancelled);
   for (const invalid of [
     { canManage: "true" }, { accounts: null }, { accounts: [null] }, { accounts: [active, cancelled] },
@@ -35,34 +35,81 @@ test("only complete unambiguous account snapshots are eligible for editing", () 
   ]) assert.throws(() => value.readStoredValue({ ...response, ...invalid }), /不完整/);
 });
 
-test("opening and re-opening preserve the exact expected version and never forward extra customer data", () => {
+const order = {
+  id: "debit", customerId: "archive", customerName: "海棠", kind: "order", amountFen: 90,
+  orderId: "order", orderNo: "SO-17", beforeFen: 101, afterFen: 11, requestedBy: "小李", reason: "订单储值抵扣",
+  status: "pending", own: false, createdAt: "2026-12-15T00:01:00.000Z",
+};
+const response = { accounts: [active], canManage: true, canReview: true, requests: [order] };
+
+test("pending and completed requests are distinct and the approved balance is never projected into the account", () => {
+  const history = { ...order, status: "rejected", id: "other" };
+  const data = value.readStoredValue({ ...response, requests: [history, order] });
+  assert.deepEqual(data.history, [history]);
+  assert.equal(data.pending.get("archive"), order);
+  assert.equal(data.accounts.get("archive").balanceFen, 101);
+  const redacted = { ...order, orderNo: null, orderId: null, reason: "" };
+  assert.equal(value.readStoredValue({ ...response, canReview: false, requests: [redacted] }).pending.size, 1);
+  for (const invalid of [
+    { canReview: undefined }, { requests: null }, { requests: [redacted] }, { requests: [order, order] },
+    { requests: [order, { ...order, id: "second" }] },
+    ...[{ amountFen: "90" }, { beforeFen: -1 }, { afterFen: 10 }, { own: null }, { kind: "fake" }, { status: "done" },
+      { orderNo: null, orderId: null }].map(row => ({ requests: [{ ...order, ...row }] })),
+  ]) assert.throws(() => value.readStoredValue({ ...response, ...invalid }), /不完整/);
+});
+
+test("opening and reopening preserve the expected version, no editable final balance or profile fields", () => {
   for (const version of [0, 4]) {
-    assert.deepEqual(value.storedValueChange({ ...cancelled, version, phone: "not for submission" }, "0.00", ""), {
-      customerId: "archive", enabled: true, balanceFen: 0, expectedVersion: version, reason: "开通储值会员",
+    assert.deepEqual(value.storedValueChange({ ...cancelled, version, phone: "not for submission" }, "open", "0.00", ""), {
+      customerId: "archive", kind: "open", amountFen: 0, expectedVersion: version, reason: "开通储值会员",
     });
   }
-  assert.deepEqual(value.storedValueChange(active, "110.09", "  线下核对  "), {
-    customerId: "archive", enabled: true, balanceFen: 11009, expectedVersion: 3, reason: "线下核对",
-  });
-  for (const [amount, reason] of [["1.01", "无变化"], ["", "金额缺失"], ["20", "  "], ["20", "长".repeat(121)], ["20", "核\u200b对"]]) {
-    assert.equal(value.storedValueChange(active, amount, reason), null);
+  assert.equal(value.storedValueChange(cancelled, "open", "100.01", "").amountFen, 10001);
+  assert.equal(value.storedValueChange(active, "open", "100", ""), null);
+  assert.equal(value.storedValueChange(cancelled, "recharge", "20", "首次"), null);
+});
+
+test("recharge and deduction take positive deltas and a reason, never an order payment or a final balance", () => {
+  for (const kind of ["recharge", "deduct"]) {
+    assert.deepEqual(value.storedValueChange(active, kind, "1.01", "  线下核对  "), {
+      customerId: "archive", kind, amountFen: 101, expectedVersion: 3, reason: "线下核对",
+    });
+    for (const [amount, reason] of [["0", "无变化"], ["", "金额缺失"], ["1", "  "], ["1", "长".repeat(121)], ["1", "核\u200b对"]]) {
+      assert.equal(value.storedValueChange(active, kind, amount, reason), null);
+    }
   }
+  assert.equal(value.storedValueChange(active, "order", "0.01", "自行抵扣"), null);
+  assert.equal(value.storedValueChange(active, "deduct", "1.02", "超额"), null);
+  assert.equal(value.storedValueChange(active, "recharge", "99999999.99", "超额"), null);
 });
 
-test("deactivation is a separate action only on a previously saved zero balance", () => {
-  assert.equal(value.storedValueChange(active, "0.00", "", true), null);
-  assert.equal(value.storedValueChange(cancelled, "0.00", "", true), null);
-  assert.deepEqual(value.storedValueChange({ ...active, balanceFen: 0 }, "", "", true), {
-    customerId: "archive", enabled: false, balanceFen: 0, expectedVersion: 3, reason: "取消储值会员",
+test("only an active zero balance can be submitted for closure", () => {
+  assert.equal(value.storedValueChange(active, "close", "0.00", ""), null);
+  assert.equal(value.storedValueChange(cancelled, "close", "0.00", ""), null);
+  assert.deepEqual(value.storedValueChange({ ...active, balanceFen: 0 }, "close", "0", ""), {
+    customerId: "archive", kind: "close", amountFen: 0, expectedVersion: 3, reason: "取消储值会员",
   });
 });
 
-test("customer rows distinguish stored-value members at zero from inactive accounts and offer edits only to managers", () => {
-  const render = (account, open) => renderToStaticMarkup(createElement(value.StoredValueLabel, { account, open }));
+test("rows distinguish zero from inactive and block a second request while approval is pending", () => {
+  const render = (account, open, pending) => renderToStaticMarkup(createElement(value.StoredValueLabel, { account, open, pending }));
   assert.equal(render(cancelled), "");
   assert.equal(render(undefined), "");
   assert.match(render(cancelled, () => {}), /设为储值会员/);
   assert.match(render({ ...active, balanceFen: 0 }), /储值会员.*¥0\.00/);
-  assert.doesNotMatch(render(active), /button|调整储值/);
-  assert.match(render({ ...active, balanceFen: 9999999999 }, () => {}), /button.*调整储值余额.*¥99,999,999\.99/);
+  assert.doesNotMatch(render(active), /button|充值/);
+  assert.match(render({ ...active, balanceFen: 9999999999 }, () => {}), /button.*¥99,999,999\.99.*充值/);
+  assert.match(render(active, () => {}, order), /¥1\.01.*订单抵扣待审批/);
+  assert.doesNotMatch(render(active, () => {}, order), /button|¥0\.11/);
+  assert.doesNotMatch(render(cancelled, () => {}, { ...order, kind: "open" }), /button|设为储值会员/);
+});
+
+test("the approval card identifies the customer, order, applicant and amounts, and prevents self-review", () => {
+  const render = (row, canReview) => renderToStaticMarkup(createElement(value.StoredValueReview, { row, canReview }));
+  assert.match(render(order, true), /海棠.*订单抵扣 ¥0\.90.*SO-17.*¥1\.01 → ¥0\.11.*小李.*disabled="".*驳回.*通过/);
+  assert.doesNotMatch(render({ ...order, own: true }, true), /button|审批意见/);
+  assert.doesNotMatch(render(order, false), /button|审批意见/);
+  const rejected = render({ ...order, status: "rejected", reviewedBy: "主管", reviewNote: "重复申请" }, true);
+  assert.doesNotMatch(rejected, /button|审批意见/);
+  assert.match(rejected, /未生效.*已驳回.*主管.*重复申请/);
 });

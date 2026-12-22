@@ -5652,7 +5652,7 @@ function OrderDetailDialog({
 </div></details>}
               </TabsContent>
               <TabsContent value="cashier" forceMount hidden={detailTab !== "cashier"} style={detailTab !== "cashier" ? { display: "none" } : undefined} className="m-0 space-y-5">
-                <OrderCashierPanel key={`cashier:${businessContextKey}`} afterSalesAdjustment={afterSalesAdjustment} order={order} shipments={state.shipments} amountDue={amountDue} canUpdate={canUpdateBusiness} refundAvailable={canRegisterOrderRefund(order, hasActuallyShipped, canUpdateBusiness)} refundSaving={refundSaving} onRefund={() => setRefundOpen(true)}
+                <OrderCashierPanel key={`cashier:${businessContextKey}`} active={open && detailTab === "cashier"} afterSalesAdjustment={afterSalesAdjustment} order={order} shipments={state.shipments} amountDue={amountDue} canUpdate={canUpdateBusiness} refundAvailable={canRegisterOrderRefund(order, hasActuallyShipped, canUpdateBusiness)} refundSaving={refundSaving} onRefund={() => setRefundOpen(true)}
                   onApplied={(result, session) => applyOrderApiResult(setState, result, { session })}
                   onRecordActualFee={permission.canUpdate && orderShipments.some((shipment) => shipmentHasPendingActualShippingFee(order, shipment)) && !["completed", "cancelled"].includes(order.status) ? () => { setDetailTab("logistics"); openShipmentFee(orderShipments.find((shipment) => shipmentHasPendingActualShippingFee(order, shipment))!); } : undefined}>
                   {!editMode && feeContent}
