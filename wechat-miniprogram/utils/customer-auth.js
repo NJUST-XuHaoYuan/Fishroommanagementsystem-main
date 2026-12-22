@@ -90,9 +90,13 @@ function currentServiceWechat() {
   const session = savedSession();
   if (!session) return null;
   return request("service-contact", "GET", undefined, true).then(result => {
-    if (savedSession()?.token !== session.token) return "";
+    if (savedSession()?.token !== session.token) return null;
     const id = typeof result.serviceWechatId === "string" ? result.serviceWechatId.trim() : "";
-    return /^[A-Za-z0-9_.-]{1,64}$/.test(id) && /[A-Za-z0-9]/.test(id) ? id : "";
+    const name = typeof result.serviceName === "string" ? result.serviceName : "";
+    return {
+      serviceWechatId: /^[A-Za-z0-9_.-]{1,64}$/.test(id) && /[A-Za-z0-9]/.test(id) ? id : "",
+      serviceName: /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(name) ? "" : name.trim()
+    };
   });
 }
 

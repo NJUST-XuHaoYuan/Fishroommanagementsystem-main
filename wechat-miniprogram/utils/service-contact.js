@@ -1,26 +1,32 @@
 const { currentServiceWechat } = require("./customer-auth");
 const { serviceWechatId } = require("./config");
+const publicContact = { serviceWechatId, serviceName: "", personalService: false };
 
 // Each visible page reads its own contact. Never reuse an earlier account's
-// number while the current binding is still being checked.
+// contact while the current binding is still being checked.
 function clearServiceContact(page) {
   page._contactRequest = null;
-  page.setData({ serviceWechatId: "", personalService: false });
+  page.setData({ serviceWechatId: "", serviceName: "", personalService: false });
 }
 
 async function refreshServiceContact(page) {
   const pending = currentServiceWechat();
   if (!pending) {
     page._contactRequest = null;
-    page.setData({ serviceWechatId, personalService: false });
+    page.setData(publicContact);
     return;
   }
   clearServiceContact(page);
   page._contactRequest = pending;
-  const id = await pending.catch(() => "");
+  const contact = await pending.catch(() => null);
   if (page._contactRequest !== pending) return;
   page._contactRequest = null;
-  page.setData({ serviceWechatId: id || serviceWechatId, personalService: Boolean(id) });
+  // An assigned employee can have a name but no published WeChat ID.
+  page.setData({
+    serviceWechatId: contact?.serviceWechatId || serviceWechatId,
+    serviceName: contact?.serviceName || "",
+    personalService: Boolean(contact?.serviceWechatId)
+  });
 }
 
 function copyServiceWechat() {

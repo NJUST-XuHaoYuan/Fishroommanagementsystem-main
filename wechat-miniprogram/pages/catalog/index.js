@@ -21,6 +21,7 @@ Page({
   data: {
     showCustomerTools,
     serviceWechatId: "",
+    serviceName: "",
     personalService: false,
     copyingServiceWechat: false,
     loading: true,

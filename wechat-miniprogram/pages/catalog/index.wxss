@@ -18,11 +18,17 @@
 
 .catalog-service {
   display: flex;
+  flex: 1 1 150px;
   min-width: 0;
   max-width: 100%;
   margin-right: auto;
   align-items: center;
   gap: 6px;
+}
+
+.catalog-service-info {
+  min-width: 0;
+  line-height: 20px;
 }
 
 .catalog-service-label {
@@ -33,7 +39,7 @@
 }
 
 .catalog-service-id {
-  min-width: 0;
+  margin-left: 5px;
   word-break: break-all;
   color: var(--ink-soft);
   font-size: 14px;

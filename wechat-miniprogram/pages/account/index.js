@@ -57,14 +57,14 @@ function copyMembershipCode(page, value, label) {
 Page({
   data: {
     profileFields, ...emptyProfile,
-    showCustomerTools, serviceWechatId, personalService: false, copyingServiceWechat: false,
+    showCustomerTools, serviceWechatId, serviceName: "", personalService: false, copyingServiceWechat: false,
     customer: null, membership: null,
     checking: true, busy: false, applying: false, accepted: false, error: "",
     membershipError: "", ...emptyApplication(), copyingMembershipCode: false
   },
-  onShow() { this.refreshAccount(); },
-  onHide() { clearServiceContact(this); },
-  onUnload() { this._contactRequest = null; },
+  onShow() { this._contactHidden = false; this.refreshAccount(); },
+  onHide() { this._contactHidden = true; clearServiceContact(this); },
+  onUnload() { this._contactHidden = true; this._contactRequest = null; },
   onBackTap() {
     if (this.data.savingProfile) return;
     this.confirmDiscard(() => returnToParent("pages/catalog/index"));
@@ -93,7 +93,8 @@ Page({
     }
   },
   async refreshMembership() {
-    refreshServiceContact(this);
+    // Session or login checks can finish after navigation to another page.
+    if (!this._contactHidden) refreshServiceContact(this);
     try {
       const membership = displayMembership(await auth.currentMembership());
       const previous = this.data.profile;
@@ -122,7 +123,7 @@ Page({
   clearAccount(error = "") {
     this._contactRequest = null;
     this.setData({
-      serviceWechatId, personalService: false,
+      serviceWechatId, serviceName: "", personalService: false,
       ...emptyProfile, customer: null, membership: null, accepted: false, error, membershipError: "",
       ...emptyApplication()
     });

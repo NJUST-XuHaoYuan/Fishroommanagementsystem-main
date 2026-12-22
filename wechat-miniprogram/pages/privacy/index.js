@@ -1,7 +1,7 @@
 const { refreshServiceContact, clearServiceContact, copyServiceWechat } = require("../../utils/service-contact");
 
 Page({
-  data: { serviceWechatId: "", personalService: false, copyingServiceWechat: false },
+  data: { serviceWechatId: "", serviceName: "", personalService: false, copyingServiceWechat: false },
   onShow() { refreshServiceContact(this); },
   onHide() { clearServiceContact(this); },
   onUnload() { this._contactRequest = null; },

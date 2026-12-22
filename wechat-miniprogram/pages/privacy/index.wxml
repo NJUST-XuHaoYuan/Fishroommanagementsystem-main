@@ -20,7 +20,9 @@
   <view class="privacy-text">关于账号和隐私的问题，请通过微信联系客服。</view>
   <view wx:if="{{serviceWechatId}}" class="privacy-contact">
     <view class="privacy-service-info">
-      <view class="privacy-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</view>
+      <view wx:if="{{serviceName}}" class="privacy-service-label service-person">专属客服<text class="service-name">{{serviceName}}</text></view>
+      <view wx:else class="privacy-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</view>
+      <text wx:if="{{serviceName}}" class="service-wechat-label">{{personalService ? '微信号' : '公共微信'}}</text>
       <text user-select="{{true}}">{{serviceWechatId}}</text>
     </view>
     <button class="privacy-copy" size="mini" bindtap="onCopyServiceWechat" disabled="{{copyingServiceWechat}}" aria-label="复制客服微信号 {{serviceWechatId}}">{{copyingServiceWechat ? '复制中' : '复制'}}</button>

@@ -175,8 +175,8 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
       if (serviceContact && path === "/api/mini/service-contact" && req.method === "GET") {
         const current = await session(req);
         if (url.search) throw new MiniAuthError(400, "客服信息请求格式不正确");
-        const { serviceWechatId, serviceNickname } = await serviceContact(current);
-        return reply(200, { ok: true, serviceWechatId, serviceNickname });
+        const { serviceWechatId, serviceName } = await serviceContact(current);
+        return reply(200, { ok: true, serviceWechatId, serviceName });
       }
       if (membership && path === "/api/mini/membership" && ["GET", "POST"].includes(req.method)) {
         const current = await session(req);

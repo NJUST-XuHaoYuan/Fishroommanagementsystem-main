@@ -336,6 +336,10 @@ button:focus-visible, [role="button"]:focus-visible {
 
 .utility-icon { flex: 0 0 20px; width: 20px; height: 20px; }
 
+.service-person { overflow-wrap: anywhere; word-break: break-all; }
+.service-name { margin-left: 6px; color: var(--brand-dark); font-size: 14px; font-weight: 600; }
+.service-wechat-label { margin-right: 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
+
 .page-back-row {
   position: sticky;
   top: 0;

@@ -64,7 +64,7 @@ function fixtureState() {
   return fixture;
 }
 
-async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixture.customers.map(row => row.id), { legacyContact = false } = {}) {
+async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixture.customers.map(row => row.id)) {
   const tag = `fishroom-owner-qa-${randomUUID().slice(0, 12)}`, password = randomUUID();
   const uploadDir = await mkdtemp(join(tmpdir(), "fishroom-owner-qa-"));
   let created = false, pool, child;
@@ -95,16 +95,6 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
   }
   await pool.query("CREATE TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, revision bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now())");
   await pool.query("INSERT INTO app_state(id,data) VALUES ('main',$1::jsonb)", [JSON.stringify(fixture)]);
-  if (legacyContact) {
-    // Start an existing installation with a published WeChat ID and no nickname column.
-    await pool.query(`CREATE TABLE customer_service_contacts (
-      state_id text NOT NULL, personnel_id text NOT NULL,
-      wechat_id text NOT NULL CHECK (wechat_id ~ '^[A-Za-z0-9_.-]{1,64}$' AND wechat_id ~ '[A-Za-z0-9]'),
-      updated_at timestamptz NOT NULL DEFAULT now(),
-      PRIMARY KEY (state_id, personnel_id)
-    );
-    INSERT INTO customer_service_contacts (state_id,personnel_id,wechat_id) VALUES ('main','bob','legacy_bob')`);
-  }
   const socket = createServer();
   await new Promise(resolve => socket.listen(0, "127.0.0.1", resolve));
   const port = socket.address().port;
@@ -184,9 +174,9 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
     },
     lookup: (customerId, actor = "alice") => request(`${path}?customerId=${encodeURIComponent(customerId)}`, actor),
     detail: async (orderId, actor = "alice") => ok(await request(`/api/orders/new-customer/detail?orderId=${encodeURIComponent(orderId)}`, actor)),
-    setEnabled: async (id, enabled) => {
+    updatePerson: async (id, fields) => {
       const result = await pool.query("SELECT data->'personnel' AS people FROM app_state WHERE id='main'");
-      const people = result.rows[0].people.map(person => person.id === id ? { ...person, accountEnabled: enabled } : person);
+      const people = result.rows[0].people.map(person => person.id === id ? { ...person, ...fields } : person);
       await pool.query("UPDATE app_state SET data=jsonb_set(data, '{personnel}', $1::jsonb) WHERE id='main'", [JSON.stringify(people)]);
     },
     patch: (actor, patch, basePatch) => request("/api/state/patch", actor, { patch, basePatch }),
@@ -220,77 +210,36 @@ async function expectMembershipRequired(s, actor, customerId, stockItemId, extra
 test("personal service WeChat and the current Mini Program customer's approved service owner", {
   skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
 }, async t => {
-  const s = await startFixture(t, fixtureState(), [], { legacyContact: true });
+  const s = await startFixture(t, fixtureState(), []);
   const member = await s.miniSession(await s.addMembership("majority"));
   const peer = await s.miniSession(await s.addMembership("tie"));
-  const expectContact = async (endpoint, actor, serviceWechatId, serviceNickname = "", body) =>
-    assert.deepEqual(ok(await s.request(endpoint, actor, body)), { ok: true, serviceWechatId, serviceNickname });
-  const save = (actor, serviceWechatId, serviceNickname) =>
-    expectContact(personalWechatPath, actor, serviceWechatId.trim(), serviceNickname?.trim(), { serviceWechatId, serviceNickname });
-  const contact = (actor, id, nickname) => expectContact(serviceContactPath, actor, id, nickname);
-
-  await t.test("upgrading an existing contact preserves its ID without publishing a staff name or login", async () => {
-    await expectContact(personalWechatPath, "bob", "legacy_bob");
-    await contact(peer, "legacy_bob");
-  });
+  const expectId = async (endpoint, actor, serviceWechatId, body) =>
+    assert.deepEqual(ok(await s.request(endpoint, actor, body)), { ok: true, serviceWechatId });
+  const save = (actor, serviceWechatId) =>
+    expectId(personalWechatPath, actor, serviceWechatId.trim(), { serviceWechatId });
+  const contact = async (actor, serviceWechatId, serviceName) =>
+    assert.deepEqual(ok(await s.request(serviceContactPath, actor)), { ok: true, serviceWechatId, serviceName });
 
   await t.test("only the authenticated staff account can set or read its own number, independent of sales permissions", async () => {
     for (const actor of [null, member]) {
       status(await s.request(personalWechatPath, actor), 401);
-      status(await s.request(personalWechatPath, actor, { serviceWechatId: "other", serviceNickname: "越权修改" }), 401);
+      status(await s.request(personalWechatPath, actor, { serviceWechatId: "other" }), 401);
     }
-    await expectContact(personalWechatPath, "alice", "");
-    await contact(member, "");
+    await expectId(personalWechatPath, "alice", "");
+    await contact(member, "", "甲");
     for (const actor of ["admin", "viewer", "finance-only", "bob"]) await save(actor, actor + "_wx");
     await save("alice", "  Alice.1_x-Y  ");
     await save("finance", "a".repeat(64));
     for (const body of [
       {}, { serviceWechatId: "overwrite", personnelId: "alice" },
+      { serviceWechatId: "overwrite", serviceName: "冒名" }, { serviceWechatId: "overwrite", serviceNickname: "冒名" },
       ...[null, 123, ["abc"], "bad id", "bad/id", "a".repeat(65)].map(serviceWechatId => ({ serviceWechatId })),
     ]) status(await s.request(personalWechatPath, "admin", body), 400);
     status(await s.request(personalWechatPath + "?personnelId=alice", "admin"), 400);
     status(await s.request(personalWechatPath + "?personnelId=alice", "admin", { serviceWechatId: "other" }), 400);
     await s.restart();
-    await expectContact(personalWechatPath, "admin", "admin_wx");
-    await expectContact(personalWechatPath, "alice", "Alice.1_x-Y");
-  });
-
-  await t.test("only the owner's opted-in nickname follows its contact, including legacy number-only edits", async () => {
-    const limit = "🐟".repeat(16);
-    await save("alice", "Alice.1_x-Y", "  " + limit + "  ");
-    await contact(member, "Alice.1_x-Y", limit);
-    await save("bob", "bob_wx", "小海");
-    await save("alice", "Alice.1_x-Y", "  小满  ");
-    await contact(member, "Alice.1_x-Y", "小满");
-    await contact(peer, "bob_wx", "小海");
-    await expectContact(personalWechatPath, "alice", "alice_updated", "小满", { serviceWechatId: "alice_updated" });
-    await s.restart();
-    await expectContact(personalWechatPath, "alice", "alice_updated", "小满");
-    await contact(member, "alice_updated", "小满");
-    await contact(peer, "bob_wx", "小海");
-    assert.doesNotMatch(JSON.stringify(await s.appState()), /小满|小海|alice_updated|bob_wx/);
-    await save("alice", "alice_updated", "   ");
-    await contact(member, "alice_updated");
-    await save("alice", "alice_updated", "小满");
-  });
-
-  await t.test("invalid contact updates never replace either field or leak another owner's information", async () => {
-    for (const body of [
-      { serviceNickname: "单独昵称" }, { serviceWechatId: " ", serviceNickname: "没有号码" },
-      { serviceWechatId: "other", serviceNickname: "越权修改", personnelId: "bob" },
-      ...[null, true, 1, {}, ["invalid"], "鱼".repeat(17), "a\nb", "a\rb", "a\tb", "a\u0000b",
-        "a\u200bb", "a\u202eb", "a\u2028b", "a\u2029b", "\ud800"].map(serviceNickname =>
-        ({ serviceWechatId: "other", serviceNickname })),
-    ]) {
-      const response = await s.request(personalWechatPath, "alice", body);
-      status(response, 400);
-      assert.doesNotMatch(JSON.stringify(response.body), /小满|小海|alice_updated|bob_wx/);
-    }
-    await contact(member, "alice_updated", "小满");
-    await contact(peer, "bob_wx", "小海");
-    const wrongTarget = await s.request(serviceContactPath + "?personnelId=bob", member);
-    status(wrongTarget, 400);
-    assert.doesNotMatch(JSON.stringify(wrongTarget.body), /小满|小海|alice_updated|bob_wx/);
+    await expectId(personalWechatPath, "admin", "admin_wx");
+    await expectId(personalWechatPath, "alice", "Alice.1_x-Y");
   });
 
   await t.test("only the current active membership and owner contact are exposed, never another customer's contact", async () => {
@@ -298,37 +247,47 @@ test("personal service WeChat and the current Mini Program customer's approved s
       status(await s.request(serviceContactPath, actor), 401);
     }
     status(await s.request(serviceContactPath + "?customerId=tie", member), 400);
-    await contact(await s.miniSession(await s.addMembership(null)), "");
-    await contact(await s.miniSession(await s.addMembership("majority", { stateId: "elsewhere" })), "");
-    await contact(await s.miniSession(await s.addMembership("none")), "");
-    await contact(member, "alice_updated", "小满");
-    await contact(peer, "bob_wx", "小海");
-    await s.setEnabled("alice", false);
-    await contact(member, "");
-    await contact(peer, "bob_wx", "小海");
-    await s.setEnabled("alice", true);
-    await contact(member, "alice_updated", "小满");
+    await contact(await s.miniSession(await s.addMembership(null)), "", "");
+    await contact(await s.miniSession(await s.addMembership("majority", { stateId: "elsewhere" })), "", "");
+    await contact(await s.miniSession(await s.addMembership("none")), "", "");
+    await contact(member, "Alice.1_x-Y", "甲");
+    await contact(peer, "bob_wx", "乙");
+    await s.updatePerson("alice", { accountEnabled: false });
+    await contact(member, "", "");
+    await s.updatePerson("alice", { accountEnabled: true, employmentStatus: "resigned" });
+    await contact(member, "", "");
+    await contact(peer, "bob_wx", "乙");
+    await s.updatePerson("alice", { employmentStatus: "active" });
+    await contact(member, "Alice.1_x-Y", "甲");
+  });
+
+  await t.test("the live staff name follows personnel edits independently of the published WeChat ID", async () => {
+    await s.updatePerson("alice", { name: "" });
+    await contact(member, "Alice.1_x-Y", ""); // Never substitute the login or stored assignment name.
+    await s.updatePerson("alice", { name: "小海" });
+    await contact(member, "Alice.1_x-Y", "小海");
     await save("alice", "");
-    await expectContact(personalWechatPath, "alice", "");
-    await contact(member, "");
+    await contact(member, "", "小海");
+    await s.updatePerson("alice", { name: "海星" });
+    await contact(member, "", "海星");
     await save("alice", "new_alice");
-    await contact(member, "new_alice");
-    await save("alice", "new_alice", "小满");
+    await contact(member, "new_alice", "海星");
+    await contact(peer, "bob_wx", "乙");
   });
 
   await t.test("handoff and membership relink change the contact only after approval, without a new login", async () => {
     const { request } = ok(await s.apply("alice", "majority", "bob"));
-    await contact(member, "new_alice", "小满");
+    await contact(member, "new_alice", "海星");
     ok(await s.review("admin", request.id));
-    await contact(member, "bob_wx", "小海");
+    await contact(member, "bob_wx", "乙");
     const mutationId = randomUUID();
     ok(await s.request(`${membershipPath}/${member}/relink-requests`, "alice", {
       mutationId, expectedCustomerId: "majority", targetCustomerId: "concurrent", reason: "核对会员归属",
     }));
-    await contact(member, "bob_wx", "小海");
+    await contact(member, "bob_wx", "乙");
     ok(await s.request(`${membershipPath}/relink-requests/${mutationId}/review`, "admin", { action: "approve" }));
-    await contact(member, "new_alice", "小满");
-    await contact(peer, "bob_wx", "小海");
+    await contact(member, "new_alice", "海星");
+    await contact(peer, "bob_wx", "乙");
     ok(await s.request("/api/mini/logout", member, {}));
     status(await s.request(serviceContactPath, member), 401);
   });
@@ -444,12 +403,12 @@ test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {
   });
   await t.test("inactive recipient blocks approval, and ordinary customer edits cannot bypass the workflow", async () => {
     const [{ id }] = (await s.requests("reject")).filter(row => row.status === "pending");
-    await s.setEnabled("bob", false);
+    await s.updatePerson("bob", { accountEnabled: false });
     status(await s.review("admin", id), 409);
     assert.equal((await binding("reject")).ownerId, "alice");
     assert.equal((await s.requests("reject"))[1].status, "pending");
     ok(await s.review("admin", id, "reject", "接收人已停用"));
-    await s.setEnabled("bob", true);
+    await s.updatePerson("bob", { accountEnabled: true });
     const { customers } = await s.appState();
     ok(await s.patch("viewer", { customers: customers.map(row => row.id === "reject"
       ? { ...row, name: "修改后的同名客户", ownerId: "bob", serviceOwnerId: "bob" } : row) }, { customers }));
@@ -602,10 +561,10 @@ test("salespeople can request an assigned or unassigned member for themselves on
 
   await t.test("approval rechecks the recipient, preserves every previous order and authorizes only future orders", async () => {
     const { request } = ok(await takeover("bob", "reject", "alice"));
-    await s.setEnabled("bob", false);
+    await s.updatePerson("bob", { accountEnabled: false });
     status(await s.review("admin", request.id), 409);
     assert.equal(await ownerId("reject"), "alice");
-    await s.setEnabled("bob", true);
+    await s.updatePerson("bob", { accountEnabled: true });
     await s.restart();
     const before = await s.appState();
     const approved = ok(await s.review("admin", request.id)).request;

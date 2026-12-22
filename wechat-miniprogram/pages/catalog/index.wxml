@@ -25,8 +25,12 @@
 
   <view class="catalog-utilities">
     <view wx:if="{{serviceWechatId}}" class="catalog-service">
-      <text class="catalog-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</text>
-      <text class="catalog-service-id" user-select="{{true}}">{{serviceWechatId}}</text>
+      <view class="catalog-service-info">
+        <view wx:if="{{serviceName}}" class="catalog-service-label service-person">专属客服<text class="service-name">{{serviceName}}</text></view>
+        <text wx:if="{{serviceName}}" class="catalog-service-label">{{personalService ? '微信号' : '公共微信'}}</text>
+        <text wx:else class="catalog-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</text>
+        <text class="catalog-service-id" user-select="{{true}}">{{serviceWechatId}}</text>
+      </view>
       <button class="catalog-service-copy" size="mini" hover-class="catalog-service-copy-hover"
         disabled="{{copyingServiceWechat}}" aria-label="复制客服微信号 {{serviceWechatId}}"
         bindtap="onCopyServiceWechat">
