@@ -185,6 +185,7 @@ function locationIndex(state) {
   const historical = (record, fallbackSiteId = "") => {
     const tank = tanks.get(id(record?.subTankId));
     const siteId = text(record?.siteId) || tank?.siteId || fallbackSiteId;
+    if (text(record?.bucketNo)) return { siteId, siteName: siteName(siteId), tankName: `治疗桶 ${text(record.bucketNo)}` };
     const snapshotName = [text(record?.tankGroupName), text(record?.subTankName)].filter(Boolean).join(" / ");
     return { siteId, siteName: siteName(siteId), tankName: text(record?.tankName) || snapshotName || (tank?.siteId === siteId ? tank.tankName : "") };
   };

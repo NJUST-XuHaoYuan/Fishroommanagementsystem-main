@@ -10,6 +10,7 @@ import { Skeleton } from "./ui/skeleton";
 export type StockStatusHistoryRecord = {
   id: string;
   stockItemId: string;
+  bucketNo?: string;
   previousStatus: string | null;
   status: string;
   previousFeeding?: boolean | null;
@@ -69,6 +70,7 @@ export function StockStatusHistoryList({ records }: { records: StockStatusHistor
       <div className="break-words text-muted-foreground [overflow-wrap:anywhere]">
         {record.eventType === "order_release" ? "操作员：" : "操作人："}{record.operatorName || record.operator || "未记录"}
         {record.operatorName && record.operator && record.operatorName !== record.operator && <span>（{record.operator}）</span>}
+        {record.bucketNo && <span className="ml-2 font-medium text-violet-800 [overflow-wrap:anywhere]">· 治疗桶 {record.bucketNo}</span>}
         {record.source && sourceLabels[record.source] && <span className="ml-2">· {sourceLabels[record.source]}</span>}
       </div>
       {record.requestedBy && <div className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">申请人：{record.requestedByName || record.requestedBy}{record.requestedByName && record.requestedByName !== record.requestedBy && <span>（{record.requestedBy}）</span>}</div>}

@@ -83,10 +83,8 @@ export function OffTankTreatmentControl({ item, disabled = false, onSaved }: {
       const active = body.stockItem.offTankTreatment;
       // A changed treatment state is shown explicitly; it must never silently change the intended action.
       if (selectedAction === "start" && active || selectedAction !== "start" && !active) {
-        setError(active ? `这条鱼已在 ${active.bucketNo} 号桶治疗，请关闭后重新选择操作。` : "这条鱼的缸外治疗已结束，请关闭后刷新。 ");
+        setError(active ? `这条鱼已在 ${active.bucketNo} 号桶治疗，请关闭后重新选择操作。` : "这条鱼已不在治疗桶，请关闭后刷新。");
         setStale(true);
-      } else if (selectedAction === "start" && body.stockItem.status !== "sick") {
-        setError("这条鱼当前不是疾病状态，不能开始缸外治疗。"); setStale(true);
       }
       setBucketNo(active?.bucketNo || "");
     } catch (cause) {
@@ -125,21 +123,27 @@ export function OffTankTreatmentControl({ item, disabled = false, onSaved }: {
         return;
       }
       setOpen(false); setConfirmation(null); onSaved?.();
-      toast.success(action === "end" ? "已结束缸外治疗，桶号已释放" : action === "changeBucket" ? "已更换治疗桶" : "已记录缸外治疗");
+      toast.success(action === "end" ? "已回到原缸，后续记录将记在缸内" : action === "changeBucket" ? "已更换治疗桶" : "已记录缸外治疗");
     } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : "保存失败，请重试。"); }
     finally { if (current()) { saveLock.current = false; setSaving(false); } }
   };
 
-  if (!treatment && (item.status !== "sick" || !available)) return null;
-  const title = action === "end" ? "结束缸外治疗" : confirmation !== null ? "确认共用治疗桶" : action === "changeBucket" ? "更换治疗桶" : "开始缸外治疗";
+  if (!treatment && (!available || !permission.canUpdate)) return null;
+  const title = action === "end" ? "确认回到缸内" : confirmation !== null ? "确认共用治疗桶" : action === "changeBucket" ? "更换治疗桶" : "开始缸外治疗";
   return <>
-    <section className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between" aria-label="缸外治疗">
-      <div className="min-w-0 text-sm"><div className="flex items-center gap-2 font-medium"><Droplets className="size-4 shrink-0" />{treatment ? `缸外治疗 · 桶 ${treatment.bucketNo}` : "缸外治疗"}</div>
-        <p className="mt-1 break-words text-xs text-muted-foreground">{treatment ? `原缸位：${origin(item)}` : "将病鱼放入治疗桶时，记录桶编号。"}</p>
+    <section className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 ${treatment ? "border-violet-200 bg-violet-50" : "bg-muted/20"}`} aria-label="缸外治疗">
+      <div className="min-w-0 flex-[1_1_10rem] text-sm">
+        <div className="flex items-center gap-2 font-medium">
+          <Droplets className="size-4 shrink-0" aria-hidden="true" />
+          <span className="[overflow-wrap:anywhere]">{treatment ? `治疗桶 ${treatment.bucketNo}` : "当前在缸内"}</span>
+        </div>
+        <p className="mt-1 break-words text-xs leading-5 text-muted-foreground">
+          {treatment ? `原缸位 ${origin(item)}。回缸前的单鱼记录会自动标注桶号。` : "健康鱼也可分配治疗桶。"}
+        </p>
       </div>
       {permission.canUpdate && available && <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" className="min-h-11" disabled={disabled} onClick={event => begin(treatment ? "changeBucket" : "start", event.currentTarget)}>{treatment ? "更换桶号" : "缸外治疗"}</Button>
-        {treatment && <Button type="button" variant="outline" className="min-h-11" disabled={disabled} onClick={event => begin("end", event.currentTarget)}>结束缸外治疗</Button>}
+        {treatment && <Button type="button" className="min-h-11" disabled={disabled} onClick={event => begin("end", event.currentTarget)}>回到缸内</Button>}
       </div>}
     </section>
     <Dialog open={open} onOpenChange={value => { if (!saving) setOpen(value); }}>
@@ -147,15 +151,16 @@ export function OffTankTreatmentControl({ item, disabled = false, onSaved }: {
         <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{productName} · {item.code || item.id}</DialogDescription></DialogHeader>
         {loading ? <p role="status" className="flex items-center gap-2 py-6 text-sm"><Loader2 className="size-4 animate-spin" />正在读取桶号和占用情况…</p> : snapshot && <>
           <p className="text-sm text-muted-foreground">原缸位：{origin(snapshot.stockItem)}</p>
-          {action === "end" ? <div className="grid gap-2 text-sm"><p>当前治疗桶：<strong>{snapshot.stockItem.offTankTreatment?.bucketNo}</strong></p><p>确认已结束治疗并将鱼放回原缸位后，释放此鱼占用的桶号。</p><p className="text-muted-foreground">健康状态请按鱼只实际情况另行标注。</p></div> : confirmation !== null ? <div className="grid gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="alert">
+          {action === "changeBucket" && <p className="text-sm [overflow-wrap:anywhere]">当前治疗桶 {snapshot.stockItem.offTankTreatment?.bucketNo}</p>}
+          {action === "end" ? <div className="grid gap-2 text-sm"><p>当前治疗桶：<strong>{snapshot.stockItem.offTankTreatment?.bucketNo}</strong></p><p>请先将这条鱼放回原缸位。确认后，新记录将归入缸内，之前的记录保留原桶号。</p><p className="text-muted-foreground">回缸不会改变健康或开口标记。</p></div> : confirmation !== null ? <div className="grid gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="alert">
             <p className="flex items-start gap-2 font-medium"><AlertTriangle className="size-4 shrink-0" />{confirmation.length ? `${bucket} 号桶已有 ${confirmation.length} 条鱼` : `${bucket} 号桶目前已空，请再次确认`}</p>
             {confirmation.length > 0 && <ul className="grid max-h-48 gap-2 overflow-y-auto">{confirmation.map(fish => <li key={fish.stockItemId} className="break-words">{fish.productName || "鱼只"} · {fish.code || fish.stockItemId}</li>)}</ul>}
             <p>确认后仍可放入，系统会记录本次操作。</p>
           </div> : <div className="grid gap-2">
-            <Label htmlFor={listId}>治疗桶编号</Label>
+            <Label htmlFor={listId}>{action === "changeBucket" ? "新治疗桶编号" : "治疗桶编号"}</Label>
             <Input id={listId} list={`${listId}-buckets`} value={bucketNo} maxLength={32} disabled={saving || stale} autoComplete="off" placeholder="选择或输入桶号" onChange={event => { setBucketNo(event.target.value); setError(""); setConfirmation(null); mutationId.current = uid(); }} />
             <datalist id={`${listId}-buckets`}>{snapshot.buckets.map(row => <option key={row.bucketNo} value={row.bucketNo}>{row.occupants.filter(fish => fish.stockItemId !== item.id).length} 条鱼占用</option>)}</datalist>
-            <p className="text-xs text-muted-foreground">桶号按场地区分，可选择已有桶号，也可输入新编号。</p>
+            <p className="text-xs text-muted-foreground">可输入新编号或选择本场地已有的桶。确认后，新记录将自动标注这个桶号。</p>
             {occupants.length > 0 && <div role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"><p>{bucket} 号桶已被占用：</p><ul className="mt-1 grid gap-1">{occupants.map(fish => <li key={fish.stockItemId} className="break-words">{fish.productName || "鱼只"} · {fish.code || fish.stockItemId}</li>)}</ul></div>}
           </div>}
           {snapshot.stockItem.offTankTreatment?.startedAt && <p className="text-xs text-muted-foreground">开始时间：{isoToDatetimeLocal(snapshot.stockItem.offTankTreatment.startedAt).replace("T", " ")}</p>}
@@ -163,7 +168,7 @@ export function OffTankTreatmentControl({ item, disabled = false, onSaved }: {
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <DialogFooter className="gap-2">
           {confirmation !== null && !stale ? <Button type="button" variant="outline" disabled={saving} onClick={() => { setConfirmation(null); setError(""); mutationId.current = uid(); }}><ArrowLeft className="size-4" />重新选桶</Button> : <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>取消</Button>}
-          {!loading && (!snapshot || stale) ? <Button type="button" onClick={() => void load(action)}><RefreshCw className="size-4" />重新读取</Button> : <Button type="button" disabled={loading || saving || !snapshot || disabled || action !== "end" && !bucket} onClick={() => void save(confirmation === null ? undefined : confirmation)}>{saving ? "正在保存…" : action === "end" ? "确认结束并释放桶号" : confirmation !== null ? "确认放入此桶" : occupants.length ? "下一步：确认占用" : action === "changeBucket" ? "确认更换桶号" : "确认开始治疗"}</Button>}
+          {!loading && (!snapshot || stale) ? <Button type="button" onClick={() => void load(action)}><RefreshCw className="size-4" />重新读取</Button> : <Button type="button" disabled={loading || saving || !snapshot || disabled || action !== "end" && !bucket} onClick={() => void save(confirmation === null ? undefined : confirmation)}>{saving ? "正在保存…" : action === "end" ? "确认已回缸" : confirmation !== null ? "确认放入此桶" : occupants.length ? "下一步：确认占用" : action === "changeBucket" ? "确认更换桶号" : "确认入桶"}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

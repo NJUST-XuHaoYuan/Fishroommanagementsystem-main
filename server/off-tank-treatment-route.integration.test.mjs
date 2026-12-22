@@ -15,6 +15,19 @@ const conflict = (result, code = "OFF_TANK_STALE") => {
 };
 const byId = (state, id = "follower") => state.stock.find(item => item.id === id);
 const audits = (state, id = "follower") => state.bioRecords.filter(record => record.stockItemId === id && record.sourceType === "offTankTreatment");
+const bioPath = "/api/bio-records/save";
+const date = "2026-11-01T10:00:00";
+const manual = (id, extra = {}) => ({ id, date, text: "观察：游动正常", photos: [], videos: [], ...extra });
+const conditionSnapshot = fish => ({
+  status: fish.status, feeding: stockFeeding(fish), feedingType: stockFeedingType(fish), diseaseNote: stockDiseaseNote(fish),
+});
+const assertInBucket = (record, placement) => {
+  assert.equal(record.bucketNo, placement.bucketNo);
+  assert.equal(record.treatmentId, placement.id);
+  assert.equal(record.originSubTankId, placement.originSubTankId);
+  assert.equal(record.offTankTreatmentRevision, placement.revision);
+  assert.ok(!record.subTankId && !record.tankGroupId, "bucket records must not be assigned to the original tank");
+};
 let sequence = 0;
 
 function fixture() {
@@ -137,10 +150,123 @@ test("validation rejects malformed requests and fish outside physical stock with
   for (const bucketNo of [null, 1, [], {}, "", " ", "A B", "A/B", "x".repeat(33)]) rejected(await s.save({ ...valid, bucketNo }));
   for (const extra of [{ action: "remove" }, { expectedRevision: undefined }, { expectedRevision: 0 }, { expectedSubTankId: undefined },
     { expectedSubTankId: "tank-j" }, { clientMutationId: "" }, { acknowledgedOccupantIds: "follower" }, { acknowledgedOccupantIds: [1] }]) rejected(await s.save({ ...valid, ...extra }));
-  for (const id of ["healthy", "lost", "transit", "outbound", "never-entered"]) conflict(await s.start(id));
+  for (const id of ["lost", "transit", "outbound", "never-entered"]) conflict(await s.start(id));
   conflict(await s.save(await s.bodyFor("follower", "changeBucket"))); conflict(await s.save(await s.bodyFor("follower", "end")));
   assert.deepEqual(await s.readPersistedState(), before);
   ok(await s.start("sold-held"));
+});
+
+test("healthy and feeding fish can share a bucket after confirmation; returning one leaves the other inside", async t => {
+  const data = fixture();
+  Object.assign(byId(data.state, "third"), { status: "feeding", feeding: true, feedingType: "颗粒" });
+  const s = await setup(t, data);
+  ok(await s.start("healthy"));
+  conflict(await s.start("healthy", "B-02"));
+  conflict(await s.start("third"), "OFF_TANK_BUCKET_OCCUPIED");
+  ok(await s.start("third", "B-01", { acknowledgedOccupantIds: ["healthy"] }));
+  ok(await s.save(await s.bodyFor("healthy", "end")));
+  const returned = await s.inspect("healthy"); ok(returned);
+  assert.equal(returned.body.treatment, null);
+  assert.equal(returned.body.stockItem.subTankId, "tank-n");
+  assert.deepEqual(returned.body.buckets[0].occupants.map(o => o.stockItemId), ["third"]);
+  const current = await s.readPersistedState();
+  for (const id of ["healthy", "third"]) {
+    assert.deepEqual(conditionSnapshot(byId(current, id)), conditionSnapshot(byId(data.state, id)));
+  }
+  assert.equal(audits(current, "healthy").at(-1).treatmentAction, "end");
+  assert.match(audits(current, "healthy").at(-1).text, /回.*缸/);
+});
+
+test("fish records follow the actual bucket until return; desktop and mobile keep old placements separate from tank history", async t => {
+  const s = await setup(t);
+  const stockItemId = "healthy";
+  const save = body => s.post(bioPath, { stockItemId, expectedSubTankId: "tank-n", ...body });
+  const get = async path => {
+    const result = await s.request(path, { token: s.tokens.editor }); ok(result);
+    return result.body;
+  };
+  const mobile = query => get("/api/mobile-maintenance/history?siteId=nanjing" + query);
+  const fish = async () => byId(await s.readPersistedState(), stockItemId);
+  const forged = { bucketNo: "FORGED", treatmentId: "fake", originSubTankId: "tank-j", offTankTreatmentRevision: "fake" };
+  const first = await save({ action: "create", record: manual("before", forged), expectedOffTankTreatmentRevision: "" }); ok(first);
+  assert.equal(first.body.bioRecord.bucketNo, undefined);
+  ok(await s.start(stockItemId, "B-01"));
+  const original = (await fish()).offTankTreatment;
+  const stale = { action: "create", record: manual("stale"), expectedOffTankTreatmentRevision: "" };
+  conflict(await save(stale));
+  const observation = { action: "create", expectedOffTankTreatmentRevision: original.revision,
+    record: manual("in-01", { ...forged, subTankId: "tank-j", photos: ["/uploads/1.jpg"], videos: ["/uploads/1.mp4"] }) };
+  const saved = await save(observation); ok(saved); assertInBucket(saved.body.bioRecord, original);
+  ok(await s.save(await s.bodyFor(stockItemId, "changeBucket", "B-02")));
+  const second = (await fish()).offTankTreatment;
+  const retry = await save(observation); ok(retry); assert.equal(retry.body.idempotent, true);
+  assertInBucket(retry.body.bioRecord, original);
+  conflict(await save({ ...stale, expectedOffTankTreatmentRevision: original.revision }));
+  const details = { action: "saveDetails", details: { healthStatus: "sick" }, expectedDetails: conditionSnapshot(await fish()),
+    record: manual("in-02", { text: "治疗：已记录" }) };
+  conflict(await save({ ...details, expectedOffTankTreatmentRevision: original.revision }));
+  const treated = await save({ ...details, expectedOffTankTreatmentRevision: second.revision });
+  ok(treated); assertInBucket(treated.body.bioRecord, second);
+  assert.equal((await fish()).status, "sick");
+  ok(await s.save(await s.bodyFor(stockItemId, "end")));
+  assert.equal((await fish()).status, "sick", "return to tank must not imply recovery");
+  conflict(await save({ ...stale, expectedOffTankTreatmentRevision: second.revision }));
+  const after = await save({ action: "create", record: manual("after", forged), expectedOffTankTreatmentRevision: (await fish()).offTankTreatmentRevision });
+  ok(after); assert.equal(after.body.bioRecord.subTankId, "tank-n");
+  const desktop = await get("/api/bio-records?stockItemId=healthy");
+  const single = await mobile("&stockItemId=healthy");
+  for (const history of [desktop, single, await mobile("")]) {
+    const records = history.bioRecords.filter(r => r.sourceType === "manual");
+    assert.deepEqual(records.map(r => r.id).sort(), ["after", "before", "in-01", "in-02"]);
+    for (const id of ["before", "after"]) {
+      const record = records.find(r => r.id === id);
+      assert.equal(record.subTankId, "tank-n");
+      assert.ok(!record.bucketNo && !record.treatmentId && !record.originSubTankId);
+    }
+    assertInBucket(records.find(r => r.id === "in-01"), original);
+    assertInBucket(records.find(r => r.id === "in-02"), second);
+    assert.doesNotMatch(JSON.stringify(records), /FORGED/);
+  }
+  for (const filter of ["&subTankId=tank-n", "&tankGroupId=group-n"]) {
+    assert.deepEqual((await mobile(filter)).bioRecords.map(r => r.id).sort(), ["after", "before"]);
+  }
+  const statuses = await get("/api/stock/status-history?stockItemId=healthy");
+  assert.deepEqual(statuses.records.map(r => r.bucketNo), ["B-02"]);
+  assert.deepEqual(single.statusRecords.map(r => r.bucketNo), ["B-02"]);
+  assert.deepEqual((await s.readPersistedState()).bioRecords.filter(r => r.id === "in-01"), [saved.body.bioRecord]);
+});
+
+test("bulk notes and status changes use each fish's own bucket or tank, rejecting stale mixed submissions atomically", async t => {
+  const s = await setup(t), itemIds = ["follower", "third", "follower-stale"];
+  ok(await s.start("follower", "A-1")); ok(await s.start("third", "B-1"));
+  const expectations = state => itemIds.map(id => maintenanceExpectedStockSnapshot(byId(state, id)));
+  const old = expectations(await s.readPersistedState());
+  ok(await s.save(await s.bodyFor("third", "changeBucket", "B-2")));
+  const before = await s.readPersistedState();
+  for (const change of [{ mode: "record", recordText: "观察", recordDate: date }, { mode: "status", healthStatus: "healthy" }]) {
+    const body = { ...change, itemIds, clientMutationId: "bucket-bulk-" + change.mode };
+    const previous = await s.readPersistedState();
+    const stale = await s.post("/api/maintenance/save", { ...body, expectedItems: old });
+    assert.equal(stale.response.status, 409, JSON.stringify(stale.body));
+    assert.deepEqual(await s.readPersistedState(), previous);
+    const valid = { ...body, expectedItems: expectations(before) };
+    const result = await s.post("/api/maintenance/save", valid); ok(result);
+    assert.equal(result.body.bioRecordUpdates.length, 3);
+    for (const row of result.body.bioRecordUpdates) {
+      const treatment = byId(before, row.stockItemId).offTankTreatment;
+      if (treatment) assertInBucket(row, treatment);
+      else assert.ok(!row.bucketNo && !row.treatmentId);
+    }
+    const retry = await s.post("/api/maintenance/save", valid); ok(retry); assert.equal(retry.body.idempotent, true);
+  }
+  const after = await s.readPersistedState();
+  assert.equal(after.bioRecords.length, before.bioRecords.length + 6);
+  assert.equal(after.stockStatusHistory.length, 3);
+  for (const row of after.stockStatusHistory) {
+    const treatment = byId(before, row.stockItemId).offTankTreatment;
+    assert.equal(row.bucketNo, treatment?.bucketNo);
+    assert.deepEqual(byId(after, row.stockItemId).offTankTreatment, treatment);
+  }
 });
 
 test("fresh permissions, site scope and disabled accounts guard both requests and idempotent retries", async t => {
@@ -160,9 +286,11 @@ test("fresh permissions, site scope and disabled accounts guard both requests an
 
 test("a recovered fish can end treatment; recovery does not silently release its occupied bucket", async t => {
   const s = await setup(t); ok(await s.start()); const fish = byId(await s.readPersistedState());
-  ok(await s.post("/api/bio-records/save", { action: "saveDetails", stockItemId: fish.id, expectedSubTankId: fish.subTankId,
-    expectedDetails: { status: fish.status, feeding: stockFeeding(fish), feedingType: stockFeedingType(fish), diseaseNote: stockDiseaseNote(fish) }, details: { healthStatus: "healthy" } }));
+  ok(await s.post(bioPath, { action: "saveDetails", stockItemId: fish.id, expectedSubTankId: fish.subTankId,
+    expectedDetails: conditionSnapshot(fish), details: { healthStatus: "healthy" } }));
   const recovered = await s.inspect(); ok(recovered); assert.equal(recovered.body.stockItem.status, "healthy"); assert.equal(recovered.body.treatment.bucketNo, "B-01");
+  const legacy = await s.post(bioPath, { action: "create", stockItemId: fish.id, record: manual("post-recovery") });
+  ok(legacy); assertInBucket(legacy.body.bioRecord, fish.offTankTreatment);
   ok(await s.save(await s.bodyFor("follower", "end"))); assert.equal((await s.inspect()).body.treatment, null);
 });
 
@@ -211,8 +339,19 @@ test("loss ends bucket occupancy with audit and later inventory restoration does
   ok(await s.post("/api/maintenance/save", { mode: "loss", itemIds: [fish.id], expectedItems: [maintenanceExpectedStockSnapshot(fish)],
     clientMutationId: "offtank-loss", lossDate: "2026-12-10", lossReason: "测试损耗", lossProof: ["/uploads/loss.jpg"] }));
   const after = await s.readPersistedState(); assert.equal(byId(after).lost, true); assert.equal(byId(after).offTankTreatment, null);
+  const [loss] = after.lossRecords;
+  assertInBucket(loss, fish.offTankTreatment); assert.match(loss.tankName, /治疗桶.*B-01/);
+  assertInBucket(after.bioRecords.find(r => r.id === loss.sourceBioRecordId), fish.offTankTreatment);
   assert.ok(audits(after).some(record => record.treatmentAction === "end" && record.treatmentReason === "损耗"));
   assert.deepEqual((await s.inspect()).body.buckets, []);
+  const correction = await s.post("/api/stock-loss-records/reason", { recordId: loss.id, expectedReason: loss.reason, reason: "补充说明" });
+  ok(correction);
+  assertInBucket(correction.body.lossRecordUpdates[0], fish.offTankTreatment);
+  assertInBucket(correction.body.bioRecordUpdates[0], fish.offTankTreatment);
+  const mobile = await s.request("/api/mobile-maintenance/history?siteId=nanjing&kind=loss", { token: s.tokens.editor });
+  ok(mobile); assertInBucket(mobile.body.lossRecords[0], fish.offTankTreatment);
+  const group = await s.request("/api/mobile-maintenance/history?siteId=nanjing&kind=loss&tankGroupId=group-n", { token: s.tokens.editor });
+  ok(group); assert.deepEqual(group.body.lossRecords, []);
   ok(await s.writeStock({ lost: false })); assert.equal(byId(await s.readPersistedState()).offTankTreatment, null);
 });
 

@@ -35,7 +35,12 @@ export function MaintenancePlansView() {
   const available: PlanTarget[] = draft.targetType === "group" ? targets.groups.map(group => ({ targetType: "group", tankId: group.id })) : targets.fish.map(item => ({ targetType: "fish", stockItemId: item.id, tankId: state.tankGroups.find(group => group.subTanks.some(sub => sub.id === item.subTankId))!.id }));
   const choices = available.filter(target => `${planTargetSummary(target, state)} ${state.tankGroups.find(group => group.id === target.tankId)?.name || ""}`.toLowerCase().includes(targetSearch.trim().toLowerCase()));
   const person = (name?: string) => data?.assignees?.find(item => item.username === name)?.name || name || "待指派";
-  const targetText = (item: MaintenanceTask | MaintenancePlan) => item.targetType === "fish" ? `${item.productName || "鱼只"} · ${item.fishCode || item.stockItemId}` : `${item.tankName || state.tankGroups.find(group => group.id === item.tankId)?.name || "原缸组"} · 整个缸组`;
+  const targetText = (item: MaintenanceTask | MaintenancePlan) => {
+    if (item.targetType !== "fish") return `${item.tankName || state.tankGroups.find(group => group.id === item.tankId)?.name || "原缸组"} · 整个缸组`;
+    const bucketNo = "status" in item && (item.status === "completed" || item.status === "cancelled")
+      ? item.completion?.record?.bucketNo : item.currentBucketNo;
+    return `${item.productName || "鱼只"} · ${item.fishCode || item.stockItemId}${typeof bucketNo === "string" && bucketNo ? ` · 治疗桶 ${bucketNo}` : ""}`;
+  };
   const match = (item: MaintenanceTask | MaintenancePlan) => `${item.title} ${targetText(item)} ${person(item.assignedTo)}`.toLowerCase().includes(search.trim().toLowerCase());
   const tasks = (data?.tasks || []).filter(match);
   const plans = (data?.plans || []).filter(match);

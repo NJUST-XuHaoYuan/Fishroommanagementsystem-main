@@ -218,6 +218,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   });
   const [batchRecordSaving, setBatchRecordSaving] = useState(false);
   const batchRecordSession = useRef(uid());
+  const batchRecordBaseline = useRef<ReturnType<typeof maintenanceStockExpectedSnapshot>[]>([]);
   const { isBusy: batchMediaUploading, uploadStatus: batchMediaUploadStatus, uploadImages: handleBatchPhotoUpload, uploadVideos: handleBatchVideoUpload,
     pasteFromClipboard: pasteBatchFromClipboard, pasteFiles: pasteBatchMedia, dropZoneProps: batchMediaDropZoneProps, isDragging: batchMediaDragging,
   } = useRecordMediaUpload(setBatchRecord, permission.canCreate && batchRecordOpen && !batchRecordSaving, `daily-batch:${activeSiteId}:${batchRecordOpen}:${batchRecordSession.current}:${batchRecordItemIds.join(",")}`);
@@ -281,6 +282,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     }
     return "—";
   };
+  const fishLocation = (item: StockItem) => item.offTankTreatment
+    ? `治疗桶 ${item.offTankTreatment.bucketNo}`
+    : subTankName(item.subTankId);
   const groupIdBySubTank = (subTankId?: string) => {
     if (!subTankId) return "";
     return state.tankGroups.find((group) =>
@@ -433,10 +437,11 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       const code = normalizeSearchText(s.code ?? "");
       const stockId = normalizeSearchText(s.id);
       const notes = normalizeSearchText(s.notes ?? "");
+      const treatment = s.offTankTreatment ? normalizeSearchText(`治疗桶${s.offTankTreatment.bucketNo}`) : "";
       const ctx = tankContextBySubId(s.subTankId);
       const gName = ctx ? normalizeSearchText(ctx.group.name) : "";
       const tName = ctx ? normalizeSearchText(ctx.tank.name) : "";
-      if (!pName.includes(term) && !code.includes(term) && !stockId.includes(term) && !gName.includes(term) && !tName.includes(term) && !notes.includes(term))
+      if (!pName.includes(term) && !code.includes(term) && !stockId.includes(term) && !gName.includes(term) && !tName.includes(term) && !notes.includes(term) && !treatment.includes(term))
         return false;
     }
     return true;
@@ -701,6 +706,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     });
     if (validIds.length === 0) return toast.error("请选择要维护记录的鱼");
     batchRecordSession.current = uid();
+    batchRecordBaseline.current = validIds.map(id => maintenanceStockExpectedSnapshot(stockItem(id)!));
     setBatchRecordItemIds(validIds);
     setBatchRecord({ date: nowDatetimeLocal(), text: "", photos: [], videos: [] });
     maintenanceTicketRef.current = null;
@@ -725,6 +731,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     const change = {
       mode: "record" as const,
       itemIds: batchRecordItems.map((item) => item.id),
+      expectedItems: batchRecordBaseline.current,
       recordDate: recordTime,
       recordText: batchRecord.text.trim(),
       recordPhotos: batchRecord.photos,
@@ -894,6 +901,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
           publicHidden?: boolean;
           tankGroupName?: string;
           subTankName?: string;
+          bucketNo?: string;
           operator?: string;
         }
       | { type: "sold"; date: string; orderId: string; orderNo: string }
@@ -919,6 +927,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
         publicHidden: r.publicHidden,
         tankGroupName: r.tankGroupName,
         subTankName: r.subTankName,
+        bucketNo: r.bucketNo,
         operator: r.operator,
       });
     }
@@ -950,6 +959,20 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   };
 
   const bioItem = bioItemId ? state.stock.find((s) => s.id === bioItemId) : null;
+  // Keep the location where entry began. A deliberate bucket change during
+  // editing must be visible before the draft can follow the fish.
+  const draftInProgress = bioOpen && (hasBioRecordDraftContent(newRecord) || recordMediaUploading);
+  const draftFish = useRef<StockItem | null>(null);
+  useEffect(() => {
+    if (!draftInProgress) draftFish.current = null;
+    else if (bioItem && draftFish.current?.id !== bioItem.id) draftFish.current = bioItem;
+  }, [draftInProgress, bioItem]);
+  const recordDestination = (item: StockItem) => {
+    const previous = draftFish.current;
+    const changed = previous && (previous.offTankTreatmentRevision !== item.offTankTreatmentRevision || previous.subTankId !== item.subTankId);
+    return changed ? `填写期间位置已变化，请确认这条记录应记在当前位置（${fishLocation(item)}）。`
+      : item.offTankTreatment ? `记录位置为${fishLocation(item)}。` : "";
+  };
   const bioProduct = bioItem ? product(bioItem.productId) : null;
   const bioPriceLocked = Boolean(bioItem && (bioItem.sold || bioItem.lost || shippedOutStockIds.has(bioItem.id) ||
     timelineOrders.some(order => order.status !== "cancelled" && order.items.some(item => item.stockItemId === bioItem.id && !String(item.inventoryRemovedAt ?? "").trim()))));
@@ -1002,6 +1025,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     try {
       const result = await saveBioRecordChange({
         action: "saveDetails", stockItemId: conditionFish.id, expectedSubTankId: conditionFish.subTankId,
+        expectedOffTankTreatmentRevision: conditionFish.offTankTreatmentRevision ?? "",
         details,
         expectedDetails: { status: conditionFish.status, feeding: mobileFishFeeding(conditionFish), feedingType: mobileFishFeedingType(conditionFish), diseaseNote: mobileFishDiseaseNote(conditionFish) },
       });
@@ -1051,7 +1075,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     if (!confirmWrite(
       "修改",
       savePendingRecord
-        ? "将保存鱼的信息，并新增当前填写的观察/治疗记录及媒体。"
+        ? `将保存鱼的信息，并新增当前填写的观察/治疗记录及媒体。${recordDestination(currentItem)}`
         : bioPriceChanged ? "将保存鱼的价格来源、售价、编号和备注。" : "将保存鱼的编号和备注，价格保持不变。",
     )) return;
     const pendingRecord = savePendingRecord
@@ -1071,7 +1095,11 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
         code: currentItem.code ?? "",
         notes: currentItem.notes ?? "",
       },
-      ...(pendingRecord ? { record: expectedBioRecord(pendingRecord) } : {}),
+      ...(pendingRecord ? {
+        expectedSubTankId: currentItem.subTankId,
+        expectedOffTankTreatmentRevision: currentItem.offTankTreatmentRevision ?? "",
+        record: expectedBioRecord(pendingRecord),
+      } : {}),
     });
     setRecordActionSaving(false);
     if (!result.ok) return toast.error(result.error || "保存失败，请重试");
@@ -1098,7 +1126,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       toast.error("请填写记录内容或上传照片/视频");
       return;
     }
-    if (!confirmWrite("新增", "将新增一条观察/治疗记录。")) return;
+    if (!currentItem) return toast.error("鱼只已移除，请刷新后重试");
+    if (!confirmWrite("新增", `将新增一条观察/治疗记录。${recordDestination(currentItem)}`)) return;
     const pendingRecord = bioRecordFromDraft(newRecord, {
       id: newRecordIdRef.current,
       stockItemId: bioItemId,
@@ -1108,6 +1137,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     const result = await saveBioRecordChange({
       action: "create",
       stockItemId: bioItemId,
+      expectedSubTankId: currentItem.subTankId,
+      expectedOffTankTreatmentRevision: currentItem.offTankTreatmentRevision ?? "",
       record: expectedBioRecord(pendingRecord),
     });
     setRecordActionSaving(false);
@@ -1298,8 +1329,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                 <Input
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
-                  placeholder="鱼名、缸位、编号、库存 ID"
-                  aria-label="搜索在缸鱼、缸位、编号、库存 ID 或备注"
+                  placeholder="鱼名、缸位、桶号、编号、库存 ID"
+                  aria-label="搜索鱼名、缸位、治疗桶号、编号、库存 ID 或备注"
                   className="w-full pl-9"
                 />
               </div>
@@ -1900,6 +1931,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                                     ? "缸组养护"
                                     : ev.sourceType === "offTankTreatment" ? "缸外治疗" : ev.sourceType === "stockLoss" ? "损耗记录" : ev.sourceType === "shipmentCancellation" ? "取消出库回缸核对" : stockTransferRecordLabel(ev.sourceType) || "观察/治疗记录"}
                           </span>
+                          {ev.type === "record" && ev.sourceType !== "offTankTreatment" && ev.bucketNo && (
+                            <span className="rounded bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-800 [overflow-wrap:anywhere]">治疗桶 {ev.bucketNo}</span>
+                          )}
                         </div>
                         <span className="text-xs tabular-nums text-muted-foreground">{formatBioRecordTime(ev.date)}</span>
                       </div>}
@@ -2091,6 +2125,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               <div className="flex items-center gap-2">
                 <Plus className="size-4 text-muted-foreground" />
                 <span className="text-sm text-muted-foreground">添加观察/治疗记录</span>
+                {bioItem?.offTankTreatment && <span className="text-xs font-medium text-violet-800 [overflow-wrap:anywhere]">{fishLocation(bioItem)}</span>}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-2">
@@ -2323,7 +2358,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                      <span className="truncate">
 	                        {p?.name ?? item.productId}{item.code ? ` · ${item.code}` : ""}
 	                      </span>
-	                      <span className="text-right">{subTankName(item.subTankId)}</span>
+	                      <span className="text-right">{fishLocation(item)}</span>
 	                    </div>
 	                  );
 	                })}
@@ -2425,6 +2460,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
           <DialogHeader><DialogTitle>健康与开口状态</DialogTitle></DialogHeader>
           <div className="grid gap-4 py-2">
             <p className="text-sm text-muted-foreground">{conditionFish ? product(conditionFish.productId)?.name || conditionFish.productId : ""}{conditionFish?.code ? ` · ${conditionFish.code}` : ""}</p>
+            {conditionFish?.offTankTreatment && <p className="text-sm text-violet-800 [overflow-wrap:anywhere]">{fishLocation(conditionFish)} · 修改状态不会自动回缸。</p>}
             <div className="grid gap-2"><Label htmlFor="fish-health-status">健康状态</Label>
               <Select value={conditionHealth} disabled={conditionSaving} onValueChange={(value: "healthy" | "sick") => setConditionHealth(value)}>
                 <SelectTrigger id="fish-health-status" className="min-h-[44px]"><SelectValue /></SelectTrigger>
@@ -2467,7 +2503,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                        {p?.name ?? item.productId}{item.code ? ` · ${item.code}` : ""}
 	                      </span>
 	                      <Badge variant="outline" className="max-w-[18rem] justify-self-end whitespace-normal break-words text-right [overflow-wrap:anywhere]">{mobileFishStatusSummary(item.status, mobileFishFeeding(item), mobileFishFeedingType(item), mobileFishDiseaseNote(item))}</Badge>
-	                      <span className="text-right">{subTankName(item.subTankId)}</span>
+	                      <span className="text-right">{fishLocation(item)}</span>
 	                    </div>
 	                  );
 	                })}
@@ -2527,7 +2563,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                  return (
 	                    <div key={item.id} className="flex items-center justify-between gap-2">
 	                      <span>{p?.name ?? item.productId}</span>
-	                      <span>{subTankName(item.subTankId)}</span>
+	                      <span>{fishLocation(item)}</span>
 	                    </div>
 	                  );
 	                })}
@@ -2579,7 +2615,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                        <span className="truncate">
 	                          {p?.name ?? item.productId}{item.code ? ` · ${item.code}` : ""}
 	                        </span>
-	                        <span className="text-right">{subTankName(item.subTankId)}</span>
+	                        <span className="text-right">{fishLocation(item)}</span>
 	                      </div>
 	                    );
 	                  })}

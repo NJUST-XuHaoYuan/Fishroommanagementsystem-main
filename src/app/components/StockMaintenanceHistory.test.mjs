@@ -54,3 +54,21 @@ test("mounted history starts with an explicit loading state instead of an empty-
   assert.match(html, /正在加载维护记录/); assert.match(html, /role="status"/);
   assert.doesNotMatch(html, /暂无留存的维护记录/);
 });
+
+test("read-only records retain each bucket at entry and never infer it from the current fish", async () => {
+  const { readStockMaintenanceHistory } = await import("../utils/stockMaintenanceHistory.ts");
+  const records = readStockMaintenanceHistory({
+    ok: true, stockItem: { id: "fish-1", offTankTreatment: { bucketNo: "NEW" } },
+    bioRecords: [
+      record("first", { bucketNo: "B12", tankGroupName: "原缸" }),
+      record("second", { bucketNo: "A3" }),
+      record("event", { sourceType: "offTankTreatment", text: "开始缸外治疗：治疗桶 B12", bucketNo: "B12" }),
+      record("legacy"),
+    ],
+  }, "fish-1");
+  const html = render(records);
+  assert.equal(module.maintenanceHistorySourceLabel("offTankTreatment"), "缸外治疗");
+  assert.equal(html.match(/治疗桶 B12/g)?.length, 2);
+  assert.match(html, /治疗桶 A3/);
+  assert.doesNotMatch(html, /原缸|NEW/);
+});

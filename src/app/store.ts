@@ -336,6 +336,11 @@ export type BioRecord = {
   text: string;
   photos: string[];
   videos?: string[];
+  /** 保存时的治疗桶快照。历史记录不根据鱼只当前所在桶回填。 */
+  bucketNo?: string;
+  treatmentId?: string;
+  originSubTankId?: string;
+  offTankTreatmentRevision?: string;
   /** dailyLog 表示由缸组养护日志同步进来的系统记录。 */
   sourceType?: "dailyLog" | "manual" | string;
   sourceLogId?: string;
@@ -356,13 +361,14 @@ export type BioRecordExpectedSnapshot = Pick<
 export type BioDetailsPatch = Partial<Pick<StockItem, "status" | "feeding" | "feedingType" | "diseaseNote" | "basePrice" | "priceMode" | "code" | "notes">> & { healthStatus?: "healthy" | "sick" };
 
 export type BioRecordSaveChange =
-  | { action: "create"; stockItemId: string; expectedSubTankId?: string; record: BioRecordExpectedSnapshot }
+  | { action: "create"; stockItemId: string; expectedSubTankId?: string; expectedOffTankTreatmentRevision?: string; record: BioRecordExpectedSnapshot }
   | { action: "updateTime"; stockItemId: string; recordId: string; record: { date: string }; expectedRecord: BioRecordExpectedSnapshot }
   | { action: "delete"; stockItemId: string; recordId: string; expectedRecord: BioRecordExpectedSnapshot }
   | {
       action: "saveDetails";
       stockItemId: string;
       expectedSubTankId?: string;
+      expectedOffTankTreatmentRevision?: string;
       details: BioDetailsPatch;
       expectedDetails: BioDetailsPatch;
       record?: BioRecordExpectedSnapshot;
@@ -390,7 +396,7 @@ export type MaintenanceSaveResult = {
 export type MaintenanceStockExpectedSnapshot = Pick<
   StockItem,
   "id" | "subTankId" | "status"
-> & { lost: boolean; tankTransferId?: string; feeding?: boolean | null; feedingType?: string; diseaseNote?: string };
+> & { lost: boolean; tankTransferId?: string; offTankTreatmentRevision?: string; feeding?: boolean | null; feedingType?: string; diseaseNote?: string };
 
 export type MaintenanceSaveChange =
   | {
@@ -410,6 +416,7 @@ export type MaintenanceSaveChange =
       mode: "record";
       clientMutationId: string;
       itemIds: string[];
+      expectedItems: MaintenanceStockExpectedSnapshot[];
       recordDate: string;
       recordText?: string;
       recordPhotos: string[];
@@ -661,6 +668,7 @@ export type StockLossRecord = {
   reasonUpdatedAt?: string;
   fishCode?: string;
   productName?: string;
+  bucketNo?: string;
   /** 损耗发生时的缸位快照，避免后续移缸/删缸后记录显示为未知。 */
   subTankId?: string;
   tankGroupId?: string;

@@ -143,6 +143,7 @@ function verifyCompletion(data, task, body, state, siteId, account, completionRe
     }
   }
   const keys = ["id", "siteId", "date", "measuredAt", "tankGroupId", "scope", "recordedFromSubTankId", "stockItemId", "subTankId", "action", "text", "notes", "values", "photos", "videos", "operator", "createdBy"];
+  if (isFish) keys.push("bucketNo", "treatmentId", "originSubTankId", "offTankTreatmentRevision");
   const snapshot = Object.fromEntries(keys.filter(key => Object.hasOwn(record, key)).map(key => [key, clone(record[key])]));
   return { kind, recordId, record: snapshot };
 }
@@ -155,6 +156,7 @@ export function maintenanceTargetAvailability(target, state, siteId) {
     const fish = current.stockItemId && list(state.stock).find(item => item.id === current.stockItemId);
     const sub = fish && list(group?.subTanks).find(item => item.id === fish.subTankId);
     return { targetUnavailable: false, targetUnavailableReason: "", currentTankId: current.tankId, currentTankName: current.tankName,
+      ...(fish?.offTankTreatment?.bucketNo ? { currentBucketNo: fish.offTankTreatment.bucketNo } : {}),
       ...(sub ? { currentSubTankId: sub.id, currentSubTankName: sub.name || sub.id } : {}) };
   } catch (error) { return { targetUnavailable: true, targetUnavailableReason: error.message }; }
 }
@@ -314,7 +316,7 @@ export function createMaintenanceWorkbenchHandler({ pool, stateId, readBody, sen
       const state = (await client.query(`SELECT data->'personnel' AS personnel, data->'sites' AS sites,
         data->'tankGroups' AS "tankGroups", data->'products' AS products,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s->'id','siteId',s->'siteId','subTankId',s->'subTankId',
-          'productId',s->'productId','code',s->'code','lost',s->'lost','tankTransfer',s->'tankTransfer'))
+          'productId',s->'productId','code',s->'code','lost',s->'lost','tankTransfer',s->'tankTransfer','offTankTreatment',s->'offTankTreatment'))
           FROM jsonb_array_elements(COALESCE(data->'stock','[]'::jsonb)) s),'[]'::jsonb) AS stock,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('status',s->'status','itemStockIds',s->'itemStockIds'))
           FROM jsonb_array_elements(COALESCE(data->'shipments','[]'::jsonb)) s),'[]'::jsonb) AS shipments,

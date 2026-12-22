@@ -8,6 +8,14 @@ const fresh = () => structuredClone(batchDetailsFixture.state);
 const admin = { batchId: "batch-nj", siteId: "nanjing", visibleSiteIds: ["nanjing", "jiangyin"], isAdmin: true, page: 1, pageSize: 100 };
 const staff = { ...admin, visibleSiteIds: ["nanjing"], isAdmin: false };
 
+test("batch history shows the bucket recorded at the time, not a later tank or bucket", () => {
+  const state = fresh();
+  state.bioRecords.push({ id: "at-bucket", siteId: "nanjing", stockItemId: "fish-in", date: "2026-08-04",
+    text: "日常观察", sourceType: "manual", bucketNo: "B-02", originSubTankId: "tank-n1" });
+  const history = buildPurchaseBatchFishHistory(state, { ...staff, stockItemId: "fish-in" });
+  assert.equal(history.events.find(event => event.id === "bio:at-bucket").tankName, "治疗桶 B-02");
+});
+
 test("fish list and history agree on the current display rule without rewriting entry dates or exposing hidden rules", () => {
   const state = fresh();
   const batch = state.batches[0];

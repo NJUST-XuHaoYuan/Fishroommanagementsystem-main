@@ -15,6 +15,7 @@ import { stockTransferRecordLabel } from "./StockTransferDialog";
 const PAGE_SIZE = 20;
 
 export function maintenanceHistorySourceLabel(sourceType?: string): string {
+  if (sourceType === "offTankTreatment") return "缸外治疗";
   if (sourceType === "stockLoss") return "损耗记录";
   if (sourceType === "dailyLog") return "缸组养护";
   if (sourceType === "shipmentCancellation") return "取消出库回缸核对";
@@ -36,7 +37,9 @@ export function StockMaintenanceHistoryRecords({ records, visibleCount = PAGE_SI
           <time dateTime={record.date || undefined} className="text-xs tabular-nums text-muted-foreground">{formatBioRecordTime(record.date, "时间未记录")}</time>
         </div>
         <p className="mt-1 break-words text-xs text-muted-foreground">操作人：{record.operator || "未记录"}
-          {[record.tankGroupName, record.subTankName, record.tankLocation].filter(Boolean).length > 0 && <span> · {[record.tankGroupName, record.subTankName, record.tankLocation].filter(Boolean).join(" / ")}</span>}
+          {record.sourceType !== "offTankTreatment" && (record.bucketNo
+            ? <span className="font-medium text-violet-800 [overflow-wrap:anywhere]"> · 治疗桶 {record.bucketNo}</span>
+            : [record.tankGroupName, record.subTankName, record.tankLocation].filter(Boolean).length > 0 && <span> · {[record.tankGroupName, record.subTankName, record.tankLocation].filter(Boolean).join(" / ")}</span>)}
         </p>
         {record.text && <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{record.text}</p>}
         {record.photos.length > 0 && <div className="mt-3 flex flex-wrap gap-2">

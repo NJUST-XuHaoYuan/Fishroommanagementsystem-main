@@ -57,3 +57,12 @@ test("disease note edits and recovery keep both notes in the audit history", () 
   ] }));
   for (const text of ["疾病（体表白点）", "疾病（鳍部破损）", "健康 · 开口", "staff-a", "staff-b"]) assert.ok(html.includes(text));
 });
+
+test("health changes show the recorded bucket and do not infer one when absent", () => {
+  const records = ["B01", "C02", undefined].map((bucketNo, i) => ({ id: "record-" + i, stockItemId: "fish-1", bucketNo,
+    previousStatus: "sick", status: "healthy", changedAt: "2026-12-06T02:00:00.000Z", operator: "staff" }));
+  const html = renderToStaticMarkup(createElement(StockStatusHistoryList, { records }));
+  assert.match(html, /治疗桶 B01/);
+  assert.match(html, /治疗桶 C02/);
+  assert.equal(html.match(/治疗桶/g)?.length, 2);
+});

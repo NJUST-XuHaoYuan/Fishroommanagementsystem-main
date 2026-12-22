@@ -1,5 +1,5 @@
 import { soldFishConditionNotifications } from "./sold-fish-condition-notifications.mjs";
-import { endOffTankTreatment } from "./off-tank-treatment.mjs";
+import { endOffTankTreatment, treatmentRecordLocation } from "./off-tank-treatment.mjs";
 import { normalizeMaintenanceMedia } from "./daily-log-save-rules.mjs";
 import { assertMaintenanceExpectedItems, findMaintenanceMutationLog, resolveMaintenanceDeltaByIds, withMaintenanceMutationMetadata } from "./maintenance-save-rules.mjs";
 
@@ -88,12 +88,18 @@ export function createStockLossService(deps) {
     const lossRecordUpdates = [], bioRecordUpdates = [];
     for (const item of targets) {
       const tank = findTank(state, item.subTankId), relatedOrder = findOrder(state, item.id);
+      const location = treatmentRecordLocation(item);
       const record = { id: createId("loss"), siteId: normalizeSite(tank?.group?.siteId ?? item.siteId), stockItemId: item.id, date, reason, proofPhotos: proof, operator, createdAt,
+        ...location,
         sourceBioRecordId: createId("bio"), fishCode: text(item.code), productName: text(state.products.find(product => product.id === item.productId)?.name),
-        subTankId: item.subTankId, tankGroupId: tank?.group?.id ?? "", tankGroupName: tank?.group?.name ?? "", subTankName: tank?.subTank?.name ?? "", tankLocation: tank?.group?.location ?? "",
-        tankName: tank ? `${tank.group.name} / ${tank.subTank.name}` : `已删除缸位（${item.subTankId || "无缸位ID"}）`, ...(relatedOrder ? { relatedOrderNo: relatedOrder.orderNo } : {}) };
+        ...(location.bucketNo ? { tankName: `治疗桶 ${location.bucketNo}` } : {
+          subTankId: item.subTankId, tankGroupId: tank?.group?.id ?? "", tankGroupName: tank?.group?.name ?? "", subTankName: tank?.subTank?.name ?? "", tankLocation: tank?.group?.location ?? "",
+          tankName: tank ? `${tank.group.name} / ${tank.subTank.name}` : `已删除缸位（${item.subTankId || "无缸位ID"}）`,
+        }),
+        ...(relatedOrder ? { relatedOrderNo: relatedOrder.orderNo } : {}) };
       lossRecordUpdates.push(record);
       bioRecordUpdates.push({ id: record.sourceBioRecordId, siteId: record.siteId, stockItemId: item.id, date, text: lossBioText(record), photos: proof, videos: [],
+        ...location,
         sourceType: "stockLoss", sourceLossRecordId: record.id, operator, tankGroupId: record.tankGroupId, subTankId: record.subTankId,
         tankGroupName: record.tankGroupName, subTankName: record.subTankName, tankLocation: record.tankLocation });
     }
@@ -175,6 +181,8 @@ export function createStockLossService(deps) {
         updated.sourceBioRecordId = createId("bio");
         const supplement = { id: updated.sourceBioRecordId, siteId: recordSiteId, stockItemId: current.stockItemId, date: nowLocal(), text: lossBioText(updated, true), photos: [], videos: [],
           sourceType: "stockLoss", sourceLossRecordId: current.id, lossReasonSupplement: true, operator, reasonUpdatedBy: operator, reasonUpdatedAt: changedAt,
+          ...(current.bucketNo ? { bucketNo: current.bucketNo, treatmentId: current.treatmentId,
+            originSubTankId: current.originSubTankId, offTankTreatmentRevision: current.offTankTreatmentRevision } : {}),
           tankGroupId: current.tankGroupId, subTankId: current.subTankId, tankGroupName: current.tankGroupName,
           subTankName: current.subTankName, tankLocation: current.tankLocation };
         await append(client, "bioRecords", [supplement]); bioRecordUpdates.push(supplement);

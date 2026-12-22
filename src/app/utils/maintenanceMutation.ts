@@ -64,7 +64,7 @@ function canonicalValue(value: unknown): unknown {
 }
 
 export function maintenanceStockExpectedSnapshot(
-  item: Pick<StockItem, "id" | "subTankId" | "status" | "feeding" | "feedingType" | "diseaseNote" | "lost" | "tankTransfer">
+  item: Pick<StockItem, "id" | "subTankId" | "status" | "feeding" | "feedingType" | "diseaseNote" | "lost" | "tankTransfer" | "offTankTreatmentRevision">
 ): MaintenanceStockExpectedSnapshot {
   return {
     id: String(item.id),
@@ -75,6 +75,7 @@ export function maintenanceStockExpectedSnapshot(
     diseaseNote: mobileFishDiseaseNote(item),
     lost: item.lost === true,
     tankTransferId: item.tankTransfer?.id ?? "",
+    offTankTreatmentRevision: item.offTankTreatmentRevision ?? "",
   };
 }
 

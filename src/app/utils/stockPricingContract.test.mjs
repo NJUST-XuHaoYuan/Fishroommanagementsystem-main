@@ -9,7 +9,7 @@ const [app, products, daily] = await Promise.all([
   readFile(new URL("../components/DailyView.tsx", import.meta.url), "utf8"),
 ]);
 const saveProduct = app.slice(app.indexOf("const saveProduct ="), app.indexOf("const deleteProduct ="));
-const saveBio = daily.slice(daily.indexOf("// Save bio status/notes"), daily.indexOf("// Add bio record"));
+const saveBio = daily.slice(daily.indexOf("const saveBio = async"), daily.indexOf("const addBioRecord = async"));
 
 test("product edit explains that the default price is shared across all sites in both field and confirmation copy", () => {
   assert.equal(products.match(/商品默认价所有场地共用/g)?.length, 2);
@@ -37,8 +37,10 @@ test("Daily maintenance delegates price fields only to the dirty-aware patch bui
   assert.match(daily, /setBioPriceChanged\(false\)/);
   assert.match(saveBio, /buildStockPriceDetailsPatch\(bioPricingOriginalRef\.current \?\? currentItem/);
   assert.match(saveBio, /changed: bioPriceChanged/);
-  assert.match(saveBio, /details:\s*\{\s*status: bioStatus,\s*\.\.\.pricingPatch\.details/);
-  assert.match(saveBio, /expectedDetails:\s*\{\s*status: currentItem\.status,\s*\.\.\.pricingPatch\.expectedDetails/);
+  assert.match(saveBio, /details:\s*\{\s*\.\.\.pricingPatch\.details/);
+  assert.doesNotMatch(saveBio, /\b(?:healthStatus|status|feeding):/);
+  assert.match(saveBio, /expectedOffTankTreatmentRevision: currentItem\.offTankTreatmentRevision/);
+  assert.match(saveBio, /expectedDetails:\s*\{\s*\.\.\.pricingPatch\.expectedDetails/);
   assert.doesNotMatch(saveBio, /basePrice:\s*(?:normalizedPrice|currentItem\.basePrice)/);
   const untouched = buildStockPriceDetailsPatch({ basePrice: 100, priceMode: "product" }, { changed: false, mode: "product", price: 80 });
   const request = JSON.parse(JSON.stringify({ details: { status: "healthy", ...untouched.details }, expectedDetails: { status: "sick", ...untouched.expectedDetails } }));

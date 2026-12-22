@@ -1,5 +1,6 @@
 import { stockFeeding, stockFeedingType, stockDiseaseNote } from "./stock-condition.mjs";
 import { randomUUID } from "node:crypto";
+import { treatmentRecordLocation } from "./off-tank-treatment.mjs";
 
 const STATUSES = new Set(["healthy", "feeding", "sick"]);
 const list = (value) => Array.isArray(value) ? value : [];
@@ -29,6 +30,7 @@ export function stockStatusChanges({ before = [], after = [], account, source,
     return [{
       id: `status_${randomUUID()}`,
       stockItemId,
+      ...treatmentRecordLocation(item),
       previousStatus: oldItem ? (idOf(oldItem.status) || null) : null,
       status: item.status,
       previousFeeding: oldItem ? stockFeeding(oldItem) : null,
@@ -121,6 +123,7 @@ export function stockStatusHistoryPageQuery(searchParams) {
 export function stockStatusHistoryForResponse(records) {
   return list(records).map((record) => ({
     id: idOf(record.id), stockItemId: idOf(record.stockItemId),
+    ...(record.bucketNo ? { bucketNo: idOf(record.bucketNo) } : {}),
     previousStatus: record.previousStatus == null ? null : idOf(record.previousStatus),
     status: idOf(record.status), previousFeeding: Object.prototype.hasOwnProperty.call(record,"previousFeeding") ? record.previousFeeding : stockFeeding({status:record.previousStatus}),
     feeding: Object.prototype.hasOwnProperty.call(record,"feeding") ? record.feeding : stockFeeding(record), changedAt: idOf(record.changedAt),

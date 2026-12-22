@@ -420,6 +420,7 @@ function runQuery(query, values = []) {
     const tank = stockItemId ? [] : (state.logs ?? []).filter(entry => (!legacyIds.has(entry.tankGroupId) || Array.isArray(entry.inheritedTankGroupIds)) && entrySite(entry) === siteId &&
       (!tankGroupId || (entry.tankGroupId || groupForSub(entry.subTankId)) === tankGroupId || inherited(entry).includes(tankGroupId))).map(entry => ({ kind: "tank", entry }));
     const fish = (state.bioRecords ?? []).filter(entry => {
+      if ((subTankId || tankGroupId) && entry.bucketNo) return false;
       const item = (state.stock ?? []).find(stock => stock.id === entry.stockItemId);
       return (stockItemId ? entry.stockItemId === stockItemId : ["manual", ""].includes(entry.sourceType ?? "manual") && (entry.siteId || item?.siteId || "nanjing") === siteId) && (!subTankId || (entry.subTankId || item?.subTankId) === subTankId) &&
         (!tankGroupId || (entry.tankGroupId || groupForSub(entry.subTankId || item?.subTankId)) === tankGroupId);

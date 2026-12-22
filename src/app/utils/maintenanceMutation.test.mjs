@@ -119,6 +119,7 @@ test("stock CAS snapshots contain only the guarded maintenance fields", () => {
     feedingType: "",
     diseaseNote: "",
     tankTransferId: "",
+    offTankTreatmentRevision: "",
   });
 });
 
@@ -138,4 +139,13 @@ test("maintenance concurrency snapshots retain disease notes only while sick", (
   const sick = { id: "fish", subTankId: "tank", status: "sick", diseaseNote: "  擦缸  " };
   assert.equal(maintenanceStockExpectedSnapshot(sick).diseaseNote, "擦缸");
   assert.equal(maintenanceStockExpectedSnapshot({ ...sick, status: "healthy" }).diseaseNote, "");
+});
+
+test("batch records freeze the treatment placement revision without trusting the client with the bucket number", () => {
+  const item = { id: "fish", subTankId: "source", status: "healthy", offTankTreatmentRevision: "first", offTankTreatment: { bucketNo: "A" } };
+  const snapshot = maintenanceStockExpectedSnapshot(item);
+  item.offTankTreatmentRevision = "second";
+  assert.equal(snapshot.offTankTreatmentRevision, "first");
+  assert.equal(maintenanceStockExpectedSnapshot(item).offTankTreatmentRevision, "second");
+  assert.equal(Object.hasOwn(snapshot, "offTankTreatment"), false);
 });

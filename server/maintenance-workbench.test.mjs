@@ -108,6 +108,23 @@ test("batch targets are fixed, atomic and restricted to whole groups or physical
   assert.throws(() => apply(initial, { action: "create_task", task: { ...common, tankId: "tank-nj", type: "media" } }), /单条鱼/);
 });
 
+test("fish task follows the current bucket but keeps the actual record location after returning to the tank", () => {
+  const state = fixture();
+  const task = { title: "拍摄", type: "media", targetType: "fish", stockItemId: "fish-1" };
+  const data = apply(emptyMaintenanceWorkbench(), { action: "create_task", task }, { state });
+  const row = data.tasks[0];
+  state.stock[0].offTankTreatment = { id: "tx-1", bucketNo: "B-02" };
+  assert.equal(maintenanceTargetAvailability(row, state, siteId).currentBucketNo, "B-02");
+  const record = state.bioRecords[0];
+  delete record.subTankId;
+  Object.assign(record, { treatmentId: "tx-1", bucketNo: "B-01", originSubTankId: "sub-nj" });
+  const done = apply(data, { action: "complete_task", taskId: row.id, completion: { kind: "bioRecord", recordId: record.id } }, { state });
+  delete state.stock[0].offTankTreatment;
+  assert.equal(maintenanceTargetAvailability(row, state, siteId).currentBucketNo, undefined);
+  assert.equal(done.tasks[0].completion.record.bucketNo, "B-01");
+  assert.equal(done.tasks[0].completion.record.originSubTankId, "sub-nj");
+});
+
 test("fish tasks follow same-site moves and block transit, loss, outbound and cross-site movement", () => {
   const state = fixture(); state.tankGroups.push({ id: "tank-nj-2", name: "新缸", siteId, subTanks: [{ id: "sub-nj-2", name: "主缸" }] });
   const data = apply(emptyMaintenanceWorkbench(), { action: "create_task", task: { title: "拍摄", type: "media", targetType: "fish", stockItemId: "fish-1" } }, { state });

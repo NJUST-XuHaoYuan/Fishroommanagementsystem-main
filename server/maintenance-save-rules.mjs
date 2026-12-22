@@ -88,7 +88,7 @@ function normalizeRecordDate(value) {
   return date;
 }
 
-function expectedStockSnapshot(item, { includeTankTransferId = false, includeFeedingType = false, includeDiseaseNote = false } = {}) {
+function expectedStockSnapshot(item, { includeTankTransferId = false, includeFeedingType = false, includeDiseaseNote = false, includeTreatmentRevision = false } = {}) {
   const snapshot = {
     id: String(item?.id ?? "").trim(),
     subTankId: String(item?.subTankId ?? "").trim(),
@@ -101,6 +101,7 @@ function expectedStockSnapshot(item, { includeTankTransferId = false, includeFee
   }
   if (includeFeedingType) snapshot.feedingType = stockFeedingType(item);
   if (includeDiseaseNote) snapshot.diseaseNote = stockDiseaseNote(item);
+  if (includeTreatmentRevision) snapshot.offTankTreatmentRevision = String(item?.offTankTreatmentRevision ?? "");
   return snapshot;
 }
 
@@ -157,6 +158,10 @@ export function normalizeMaintenanceExpectedItems(expectedItems, itemIds, {
     };
     if (hasOwn(item, "feedingType")) normalizedItem.feedingType = normalizeStockFeedingType(item.feedingType);
     if (hasOwn(item, "diseaseNote")) normalizedItem.diseaseNote = normalizeStockDiseaseNote(item.diseaseNote);
+    if (hasOwn(item, "offTankTreatmentRevision")) {
+      if (typeof item.offTankTreatmentRevision !== "string" || item.offTankTreatmentRevision.length > 160) fail("鱼只位置版本无效，请刷新后重试");
+      normalizedItem.offTankTreatmentRevision = item.offTankTreatmentRevision;
+    }
     if (includeTankTransferId) {
       normalizedItem.tankTransferId = String(item.tankTransferId ?? "").trim();
     }
@@ -179,7 +184,7 @@ export function normalizeMaintenanceExpectedItems(expectedItems, itemIds, {
 }
 
 export function maintenanceExpectedStockSnapshot(item) {
-  const snapshot = expectedStockSnapshot(item, { includeTankTransferId: true, includeFeedingType: true, includeDiseaseNote: true });
+  const snapshot = expectedStockSnapshot(item, { includeTankTransferId: true, includeFeedingType: true, includeDiseaseNote: true, includeTreatmentRevision: true });
   snapshot.id = normalizeRequiredId(snapshot.id, "库存鱼 ID");
   return snapshot;
 }
@@ -243,6 +248,7 @@ export function normalizeMaintenanceSavePayload(change = {}) {
       mode,
       clientMutationId,
       itemIds,
+      ...(hasOwn(change, "expectedItems") ? { expectedItems: normalizeMaintenanceExpectedItems(change.expectedItems, itemIds) } : {}),
       recordDate: normalizeRecordDate(change.recordDate),
       recordText,
       recordPhotos,
@@ -325,7 +331,9 @@ export function prepareMaintenanceMutation(change) {
 
 export function assertMaintenanceExpectedItems({ mode, itemIds, expectedItems, currentItems } = {}) {
   const normalizedMode = String(mode ?? "").trim();
-  if (!EXPECTED_ITEM_MODES.has(normalizedMode)) return [];
+  // Older batch record forms did not send snapshots. New forms bind the
+  // write to the treatment placement shown when each fish was selected.
+  if (!EXPECTED_ITEM_MODES.has(normalizedMode) && !(normalizedMode === "record" && expectedItems?.length)) return [];
   const normalizedIds = normalizeIdList(itemIds);
   const includeTankTransferId = normalizedMode === "transferIssue";
   const expected = normalizeMaintenanceExpectedItems(expectedItems, normalizedIds, { includeTankTransferId });
@@ -352,7 +360,13 @@ export function assertMaintenanceExpectedItems({ mode, itemIds, expectedItems, c
   }
   const expectedById = new Map(expected.map(item => [item.id, item]));
   const currentById = new Map(relevantCurrentItems.map((item) => {
-    const snapshot = expectedStockSnapshot(item, { includeTankTransferId, includeFeedingType: hasOwn(expectedById.get(String(item?.id ?? "").trim()) || {}, "feedingType"), includeDiseaseNote: hasOwn(expectedById.get(String(item?.id ?? "").trim()) || {}, "diseaseNote") });
+    const baseline = expectedById.get(String(item?.id ?? "").trim()) || {};
+    const snapshot = expectedStockSnapshot(item, {
+      includeTankTransferId,
+      includeFeedingType: hasOwn(baseline, "feedingType"),
+      includeDiseaseNote: hasOwn(baseline, "diseaseNote"),
+      includeTreatmentRevision: hasOwn(baseline, "offTankTreatmentRevision"),
+    });
     return [snapshot.id, snapshot];
   }));
   const stale = expected.some((snapshot) => stable(currentById.get(snapshot.id)) !== stable(snapshot));

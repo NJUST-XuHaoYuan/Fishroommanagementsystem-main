@@ -2,6 +2,7 @@ import { normalizeLocalDateTime } from "./local-datetime-utils.mjs";
 import { normalizeStockPricing } from "./stock-pricing.mjs";
 import { stockFeeding, stockFeedingType, stockDiseaseNote, normalizeStockFeedingType, normalizeStockDiseaseNote, applyStockCondition, preserveLegacyStockCondition } from "./stock-condition.mjs";
 import { isStockInTransfer } from "./stock-transfer-rules.mjs";
+import { fishRecordLocation } from "./off-tank-treatment.mjs";
 
 const BIO_RECORD_ID_MAX_LENGTH = 160;
 const BIO_RECORD_TEXT_MAX_LENGTH = 10_000;
@@ -184,7 +185,7 @@ function createRecord(input, { stockItem, operator, now }) {
     id,
     siteId: String(stockItem?.siteId ?? "").trim(),
     stockItemId,
-    subTankId: String(stockItem?.subTankId ?? "").trim(),
+    ...fishRecordLocation(stockItem),
     date,
     text,
     photos,

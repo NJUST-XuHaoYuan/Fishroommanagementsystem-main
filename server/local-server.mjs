@@ -1,5 +1,5 @@
 import { preserveLegacyStockCondition, stockFeeding, stockFeedingType, stockDiseaseNote, applyStockCondition } from "./stock-condition.mjs";
-import { createOffTankTreatmentHandler, hasOffTankTreatment, preserveServerOwnedOffTankTreatment, reconcileOffTankTreatmentLifecycle } from "./off-tank-treatment.mjs";
+import { createOffTankTreatmentHandler, hasOffTankTreatment, preserveServerOwnedOffTankTreatment, reconcileOffTankTreatmentLifecycle, fishRecordLocation } from "./off-tank-treatment.mjs";
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -13187,6 +13187,11 @@ async function handleApi(req, res, url) {
       if (action === "saveDetails" && ["healthStatus", "feeding", "feedingType", "diseaseNote"].some(key => Object.hasOwn(body?.details ?? {}, key)) && body.expectedSubTankId === undefined && !plan.idempotent) {
         throw httpError(409, "缺少当前缸位，请重新选择鱼只后修改状态", "BIO_STOCK_LOCATION_CHANGED");
       }
+      if (["create", "saveDetails"].includes(action) && !plan.idempotent &&
+          body.expectedOffTankTreatmentRevision !== undefined &&
+          body.expectedOffTankTreatmentRevision !== (storedStockItem.offTankTreatmentRevision ?? "")) {
+        throw httpError(409, "这条鱼已进桶、换桶或回缸，请刷新并核对当前位置后重试", "OFF_TANK_STALE");
+      }
       if (["create", "saveDetails"].includes(action) && body.expectedSubTankId !== undefined && !plan.idempotent) {
         const expectedSubTankId = String(body.expectedSubTankId ?? "").trim();
         if (!expectedSubTankId || isStockInTransfer(storedStockItem) || String(storedStockItem.subTankId ?? "") !== expectedSubTankId) {
@@ -17112,6 +17117,7 @@ async function handleApi(req, res, url) {
 	            id: uid("bio"),
 		            siteId: stockSiteId(item),
 	            stockItemId: item.id,
+	            ...fishRecordLocation(item),
 	            date,
 	            text,
 	            photos,
@@ -17314,6 +17320,7 @@ async function handleApi(req, res, url) {
           const date = todayInChina();
           const statusRecords = changedItems.map(item => ({
             id: uid("bio"), siteId: stockSiteId(item), stockItemId: item.id, date,
+            ...fishRecordLocation(item),
             text: `状态调整：${conditionSummary(item)} → ${conditionSummary(changes.get(String(item.id)))}`,
             photos: [], videos: [], sourceType: "manual", operator,
           }));

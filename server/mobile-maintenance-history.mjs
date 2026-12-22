@@ -86,6 +86,7 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
             LATERAL jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(entry)
           WHERE $7::text = '' AND ($2::text = '' OR entry ->> 'stockItemId' = $2)
             AND ($2::text <> '' OR COALESCE(entry ->> 'sourceType', 'manual') IN ('manual', ''))
+            AND (($4 = '' AND $6 = '') OR COALESCE(entry ->> 'bucketNo', '') = '')
             AND ($2::text <> '' OR COALESCE(NULLIF(entry ->> 'siteId', ''), (
               SELECT item ->> 'siteId' FROM jsonb_array_elements(COALESCE(data -> 'stock', '[]'::jsonb)) AS fish(item)
               WHERE item ->> 'id' = entry ->> 'stockItemId' LIMIT 1), 'nanjing') = $3)
@@ -153,6 +154,7 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
       // records and internal operator IDs are not part of a maintenance status row.
       const statusRecords = visible.filter(row => row.kind === "status").map(({ entry }) => ({
         id: entry.id, stockItemId: entry.stockItemId, previousStatus: entry.previousStatus ?? null,
+        ...(entry.bucketNo ? { bucketNo: text(entry.bucketNo) } : {}),
         status: entry.status, previousFeeding: Object.prototype.hasOwnProperty.call(entry,"previousFeeding") ? entry.previousFeeding : stockFeeding({status:entry.previousStatus}),
         feeding: Object.prototype.hasOwnProperty.call(entry,"feeding") ? entry.feeding : stockFeeding(entry),
         previousFeedingType: typeof entry.previousFeedingType === "string" ? entry.previousFeedingType : "",

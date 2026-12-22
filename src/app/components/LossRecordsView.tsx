@@ -239,6 +239,14 @@ export function LossRecordsView() {
   };
 
   const tankMeta = (subTankId: string, snapshot?: Partial<StockLossRecord>) => {
+    if (snapshot?.bucketNo) {
+      return {
+        tankName: `治疗桶 ${snapshot.bucketNo}`,
+        tankGroupName: snapshot.tankGroupName ?? "",
+        subTankName: snapshot.subTankName ?? "",
+        tankLocation: snapshot.tankLocation ?? "",
+      };
+    }
     for (const group of state.tankGroups) {
       const tank = group.subTanks.find((t) => t.id === subTankId);
       if (tank) {

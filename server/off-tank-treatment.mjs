@@ -7,6 +7,24 @@ const fail = (message, statusCode = 400, code = "OFF_TANK_INVALID", extra = {}) 
 };
 
 export const hasOffTankTreatment = item => Boolean(item?.offTankTreatment && text(item.offTankTreatment.id) && text(item.offTankTreatment.bucketNo));
+
+// Snapshot the placement while the stock row is locked. The original tank
+// remains a locator for staff, never the source of later bucket history.
+export function treatmentRecordLocation(item) {
+  if (!hasOffTankTreatment(item)) return {};
+  const treatment = item.offTankTreatment;
+  return {
+    bucketNo: treatment.bucketNo,
+    treatmentId: treatment.id,
+    originSubTankId: treatment.originSubTankId || item.subTankId,
+    offTankTreatmentRevision: item.offTankTreatmentRevision || treatment.revision,
+  };
+}
+
+export function fishRecordLocation(item) {
+  return hasOffTankTreatment(item) ? treatmentRecordLocation(item) : { subTankId: text(item?.subTankId) };
+}
+
 export function normalizeTreatmentBucket(value) {
   if (typeof value !== "string") fail("请填写治疗桶编号");
   const result = value.normalize("NFKC").trim().toUpperCase();
@@ -114,7 +132,7 @@ export function createOffTankTreatmentHandler({ pool, stateId, readBody, sendJso
       }
       if (text(current.offTankTreatmentRevision) !== input.expectedRevision || text(current.subTankId) !== input.expectedSubTankId) fail("鱼只位置或治疗信息已变化，请刷新后核对", 409, "OFF_TANK_STALE");
       const active = hasOffTankTreatment(current);
-      if (action === "start" && (active || current.status !== "sick")) fail("只有尚未缸外治疗的疾病鱼可以开始", 409, "OFF_TANK_STALE");
+      if (action === "start" && active) fail("这条鱼已在治疗桶中，请刷新后核对桶号", 409, "OFF_TANK_STALE");
       if (action !== "start" && !active) fail("缸外治疗已结束，请刷新", 409, "OFF_TANK_STALE");
       if (current.neverEnteredTank || !isInTank(current, shippedIdsFor(state))) fail("未入缸、已损耗、已出库或移缸在途的鱼不能操作缸外治疗", 409, "OFF_TANK_STALE");
       if (action === "changeBucket" && normalizeTreatmentBucket(current.offTankTreatment.bucketNo) === bucketNo) fail("请选择与当前不同的治疗桶");
@@ -131,7 +149,7 @@ export function createOffTankTreatmentHandler({ pool, stateId, readBody, sendJso
       }
       const now = new Date().toISOString(), date = nowLocal(), logId = createId("log");
       let stockItem, bioRecord;
-      if (action === "end") ({ stockItem, bioRecord } = endOffTankTreatment(current, { operator, now, date, createId }));
+      if (action === "end") ({ stockItem, bioRecord } = endOffTankTreatment(current, { reason: "已回到原缸", operator, now, date, createId }));
       else {
         const revision = createId("offtank-rev"), previous = current.offTankTreatment;
         const treatment = { id: previous?.id || createId("offtank"), revision, bucketNo, siteId,

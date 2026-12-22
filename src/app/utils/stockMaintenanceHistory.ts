@@ -36,7 +36,7 @@ export function readStockMaintenanceHistory(payload: unknown, stockItemId: strin
       photos: media(record.photos), videos: media(record.videos),
       sourceType: text(record.sourceType), operator: text(record.operator),
       tankGroupName: text(record.tankGroupName), subTankName: text(record.subTankName),
-      tankLocation: text(record.tankLocation),
+      tankLocation: text(record.tankLocation), bucketNo: text(record.bucketNo),
     };
   });
   return records.sort((a, b) => normalizeBioRecordTime(b.date).localeCompare(normalizeBioRecordTime(a.date)));

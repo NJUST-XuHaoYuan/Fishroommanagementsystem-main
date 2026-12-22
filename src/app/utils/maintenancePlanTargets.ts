@@ -27,7 +27,7 @@ export function planTargetSummary(target: PlanTarget, state: Store): string {
   const group = state.tankGroups.find(group => group.id === target.tankId);
   if (target.targetType === "group") return `${group?.name || "原缸组"} · 整个缸组`;
   const item = state.stock.find(item => item.id === target.stockItemId);
-  return `${state.products.find(product => product.id === item?.productId)?.name || "鱼只"} · ${item?.code || target.stockItemId}`;
+  return `${state.products.find(product => product.id === item?.productId)?.name || "鱼只"} · ${item?.code || target.stockItemId}${item?.offTankTreatment ? ` · 治疗桶 ${item.offTankTreatment.bucketNo}` : ""}`;
 }
 
 export function pendingMaintenanceCompletionState(tasks: import("./maintenanceWorkbench").MaintenanceTask[], pending: { taskId: string; completion: import("./maintenanceWorkbench").MaintenanceCompletion }): "resolved" | "retry" | "unavailable" {

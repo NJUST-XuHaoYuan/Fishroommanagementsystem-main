@@ -18,6 +18,7 @@ export function mobileFishDiseaseNote(item: Pick<StockItem, "status" | "diseaseN
 export function mobileFishHealthChange(item: StockItem, healthStatus: "healthy" | "sick", diseaseNote = ""): BioRecordSaveChange {
   return {
     action: "saveDetails", stockItemId: item.id, expectedSubTankId: item.subTankId,
+    expectedOffTankTreatmentRevision: item.offTankTreatmentRevision ?? "",
     expectedDetails: { status: item.status, feeding: mobileFishFeeding(item), feedingType: mobileFishFeedingType(item), diseaseNote: mobileFishDiseaseNote(item) },
     details: { healthStatus, diseaseNote: healthStatus === "sick" ? diseaseNote.trim() : "" },
   };
@@ -28,6 +29,7 @@ export function mobileFishFeedingChange(item: StockItem, feeding: boolean, feedi
     action: "saveDetails",
     stockItemId: item.id,
     expectedSubTankId: item.subTankId,
+    expectedOffTankTreatmentRevision: item.offTankTreatmentRevision ?? "",
     expectedDetails: { status: item.status, feeding: mobileFishFeeding(item), feedingType: mobileFishFeedingType(item), diseaseNote: mobileFishDiseaseNote(item) },
     details: { feeding, feedingType: feeding ? feedingType.trim() : "" },
   };
@@ -39,6 +41,7 @@ export function mobileFishStatusChange(item: StockItem, dimension: "health" | "f
     action: "saveDetails",
     stockItemId: item.id,
     expectedSubTankId: item.subTankId,
+    expectedOffTankTreatmentRevision: item.offTankTreatmentRevision ?? "",
     expectedDetails: { status: item.status, feeding, feedingType: mobileFishFeedingType(item), diseaseNote: mobileFishDiseaseNote(item) },
     details: dimension === "health"
       ? { healthStatus: item.status === "sick" ? "healthy" : "sick" }

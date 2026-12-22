@@ -15,13 +15,13 @@ test("legacy healthy and feeding are known, legacy sick appetite stays unknown",
 test("health and appetite updates are separate, carry location and both concurrency guards", () => {
   const sick = fish("sick", true);
   assert.deepEqual(mobileFishStatusChange(sick, "health"), {
-    action: "saveDetails", stockItemId: "fish-a", expectedSubTankId: "sub-1",
+    action: "saveDetails", stockItemId: "fish-a", expectedSubTankId: "sub-1", expectedOffTankTreatmentRevision: "",
     expectedDetails: { status: "sick", feeding: true, feedingType: "", diseaseNote: "" }, details: { healthStatus: "healthy" },
   });
   assert.deepEqual(mobileFishStatusChange(sick, "feeding").details, { feeding: false, feedingType: "" });
   assert.deepEqual(mobileFishStatusChange(fish("healthy"), "health").details, { healthStatus: "sick" });
   assert.deepEqual(mobileFishStatusChange(fish("sick"), "feeding"), {
-    action: "saveDetails", stockItemId: "fish-a", expectedSubTankId: "sub-1",
+    action: "saveDetails", stockItemId: "fish-a", expectedSubTankId: "sub-1", expectedOffTankTreatmentRevision: "",
     expectedDetails: { status: "sick", feeding: null, feedingType: "", diseaseNote: "" }, details: { feeding: true, feedingType: "" },
   });
 });
@@ -74,4 +74,12 @@ test("disease notes are optional and healthy transitions clear only the current 
   assert.equal(Object.hasOwn(mobileFishFeedingChange(sick, false).details, "diseaseNote"), false);
   assert.equal(mobileFishStatusSummary("sick", true, "颗粒", "体表白点"), "疾病（体表白点） · 开口（颗粒）");
   assert.equal(mobileFishStatusSummary("healthy", false, "", "old note"), "健康 · 不开口");
+});
+
+test("editing health or appetite keeps the original bucket revision even after returning to a tank", () => {
+  for (const revision of ["entered", "changed", "returned", ""]) {
+    const item = { ...fish("healthy"), offTankTreatmentRevision: revision };
+    assert.equal(mobileFishHealthChange(item, "sick").expectedOffTankTreatmentRevision, revision);
+    assert.equal(mobileFishFeedingChange(item, true).expectedOffTankTreatmentRevision, revision);
+  }
 });
