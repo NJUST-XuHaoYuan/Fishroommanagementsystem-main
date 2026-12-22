@@ -11,13 +11,14 @@ const route = path => {
   const start = source.indexOf(`if (url.pathname === "${path}" && req.method === "GET") {`);
   assert(start >= 0, `${path} route found`);
   const body = source.slice(start);
-  const match = body.match(/`(WITH source AS MATERIALIZED[\s\S]*?FROM source)`/);
+  const match = body.match(/`(WITH source AS (?:NOT )?MATERIALIZED[\s\S]*?FROM source)`/);
   assert(match, `${path} projection found`);
   return match[1].replace("${PUBLIC_BATCH_ARRIVALS_SQL}", PUBLIC_BATCH_ARRIVALS_SQL)
     .replace("${PUBLIC_SPECIMEN_HISTORY_SQL}", PUBLIC_SPECIMEN_HISTORY_SQL);
 };
 const catalogSql = route("/api/public/catalog");
 const detailSql = route("/api/public/bio-records");
+const timelineSql = source.match(/`(SELECT revision::text AS version, COALESCE\(\([\s\S]*?AS visible_timeline\s+FROM app_state WHERE id = \$1 AND revision::text = \$3)`/)[1];
 const literal = value => `'${String(value).replaceAll("'", "''")}'`;
 const bio = (id, extra = {}) => ({ id, stockItemId: "fish-a", date: "2026-12-01T09:00:00", text: id, photos: [], videos: [], ...extra });
 const records = [
@@ -60,8 +61,12 @@ test("real PostgreSQL public projections omit hidden records before media select
     INSERT INTO app_state (id,data) VALUES ('visibility-test',${literal(JSON.stringify(data))}::jsonb);
     PREPARE visibility_catalog(text) AS SELECT jsonb_build_object('kind','catalog','projection',to_jsonb(p)) FROM (${catalogSql}) p;
     PREPARE visibility_detail(text,text) AS SELECT jsonb_build_object('kind','detail','projection',to_jsonb(p)) FROM (${detailSql}) p;
+    PREPARE visibility_timeline(text,text,text) AS SELECT jsonb_build_object('kind','timeline','records',visible_timeline) FROM (${timelineSql}) p;
     EXECUTE visibility_catalog('visibility-test');
     EXECUTE visibility_detail('visibility-test','fish-a');
+    EXECUTE visibility_timeline('visibility-test','fish-a','1');
+    UPDATE app_state SET revision=2 WHERE id='visibility-test';
+    EXECUTE visibility_timeline('visibility-test','fish-a','1');
     SELECT jsonb_build_object('kind','internal','records',data->'bioRecords') FROM app_state WHERE id='visibility-test';
     ROLLBACK;`;
   const output = String(execFileSync("docker", ["exec", "-i", process.env.FISHROOM_TEST_POSTGRES_CONTAINER, "sh", "-c",
@@ -69,6 +74,9 @@ test("real PostgreSQL public projections omit hidden records before media select
   const results = output.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
   const catalog = results.find(item => item.kind === "catalog").projection;
   const detail = results.find(item => item.kind === "detail").projection;
+  const timelines = results.filter(item => item.kind === "timeline");
+  assert.equal(timelines.length, 1, "a stale catalog revision cannot authorize a timeline");
+  assert.deepEqual(timelines[0].records.map(row => row.id).sort(), ["old-photo", "visible-text", "visible-video"]);
   assert.deepEqual(catalog.bio_records.map(record => record.id).sort(), ["old-photo", "other-visible", "visible-video"]);
   assert.deepEqual(detail.bio_records.map(record => record.id).sort(), ["old-photo", "other-visible", "visible-text", "visible-video"]);
   for (const projection of [catalog, detail]) {

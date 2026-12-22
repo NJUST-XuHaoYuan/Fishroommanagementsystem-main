@@ -173,6 +173,10 @@ function purchaseBatchProjectionRow(sql, values = []) {
 }
 
 function appStateRow(sql, values = []) {
+  if (/\bAS visible_timeline\b/.test(sql) && revision === values[2]) {
+    return { version: revision, visible_timeline: (state.bioRecords ?? [])
+      .filter(record => record.stockItemId === values[1] && record.publicHidden !== true) };
+  }
   const purchaseBatchRow = purchaseBatchProjectionRow(sql, values);
   if (purchaseBatchRow) return purchaseBatchRow;
   const publicBioRow = publicBioProjectionRow(sql, values);

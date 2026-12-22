@@ -221,6 +221,7 @@ import { isSupportedImageMime, validateImageUploadBuffer } from "./media-upload-
 import { buildPickingSlip, buildPickingPdfEntry, shippingWorkbenchEntry, sanitizePickingSlipForVisibleSites, normalizePackingMedia, assertPackingMediaCount, videoHeaderMatchesMime } from "./shipment-picking.mjs";
 import { createConcurrencyLimiter } from "./concurrency-limiter.mjs";
 import { createPublicCosStreamHandler } from "./public-cos-stream.mjs";
+import { createPublicPhotoPreviewHandler, isPublicPhotoPreviewKey } from "./public-photo-preview.mjs";
 import { resolveCreateRecordId } from "./record-id-rules.mjs";
 import {
   resolveUniqueOrderMutationTarget,
@@ -458,6 +459,13 @@ const publicProjectionLimiter = createConcurrencyLimiter({
   concurrency: 2,
   maxPending: 16,
   queueFullMessage: "公开鱼单查询繁忙，请稍后重试",
+});
+// Clients can request this one card size, never arbitrary COS transformations.
+const servePublicPhotoPreview = createPublicPhotoPreviewHandler({
+  getSignedUrl: key => signedCosObjectUrl(key, {
+    method: "GET", expires: 600,
+    queryString: "imageMogr2/auto-orient/thumbnail/720x720>/quality/75/format/jpg/ignore-error/1",
+  }),
 });
 const streamPublicCosObject = createPublicCosStreamHandler({
   getSignedUrl: (key, { method }) => signedCosObjectUrl(key, { method, expires: 600 }),
@@ -1542,6 +1550,7 @@ function publicVideoDerivativeUrl(source, kind) {
 
 function publicBioRecordPayload(record = {}, media = {}) {
   const photos = media.photos ?? publicMediaUrls(record?.photos, 6);
+  const originals = photos.map(publicCatalogMediaUrl);
   const videos = media.videos ?? publicMediaUrls(record?.videos, 3);
   // Keep these arrays index-aligned with `videos`: clients can use a tiny
   // preview/poster in lists and full-length mobile playback in detail, while
@@ -1563,7 +1572,10 @@ function publicBioRecordPayload(record = {}, media = {}) {
     sourceType: record?.sourceType === "dailyLog" ? "dailyCare" : "care",
     photoCount: photos.length,
     videoCount: videos.length,
-    photos: photos.map(publicCatalogMediaUrl),
+    photos: originals,
+    photoPreviews: photos.map((src, index) =>
+      isPublicPhotoPreviewKey(cosKeyFromUrl(src)) ? originals[index] + "&preview=card" : ""
+    ),
     videos: videos.map(publicCatalogMediaUrl),
     videoPosters,
     videoPreviews,
@@ -1841,7 +1853,11 @@ function buildPublicBioRecordsForStock(state = {}, siteId = ALL_SITE_ID, stockIt
     .map((item) => String(item?.id ?? "").trim())
     .filter(Boolean));
   if (!selectedStockIds.has(targetId)) return null;
-  const records = Array.isArray(selection.globalState.bioRecords) ? selection.globalState.bioRecords : [];
+  return publicBioRecordTimeline(selection.globalState.bioRecords, targetId);
+}
+
+function publicBioRecordTimeline(rows, targetId) {
+  const records = Array.isArray(rows) ? rows : [];
   try {
     assertUniqueBioRecordIds(records.filter((record) => String(record?.stockItemId ?? "") === targetId));
   } catch (error) {
@@ -9592,6 +9608,8 @@ async function handleApi(req, res, url) {
         return;
       }
       const maxAge = publicMediaCacheMaxAgeSeconds(expiresAt, { now });
+      if (url.searchParams.get("preview") === "card" &&
+          await servePublicPhotoPreview(req, res, key, `public, max-age=${maxAge}`)) return;
       await streamPublicCosObject(req, res, key, `public, max-age=${maxAge}`);
     } catch (error) {
       sendJson(req, res, 500, { ok: false, error: error.message || "Failed to load public media" });
@@ -9835,11 +9853,13 @@ async function handleApi(req, res, url) {
         return;
       }
 
+      // Unpack the large JSONB value once. OFFSET 0 keeps the single-row
+      // subquery from being inlined for each field, without a full temp copy.
       const { rows } = await pool.query(
-        `WITH source AS MATERIALIZED (
-           SELECT data, revision::text AS version
+        `WITH source AS NOT MATERIALIZED (
+           SELECT data || '{}'::jsonb AS data, revision::text AS version
            FROM app_state
-           WHERE id = $1
+           WHERE id = $1 OFFSET 0
          )
          SELECT
            version,
@@ -9912,26 +9932,49 @@ async function handleApi(req, res, url) {
         [stateId]
       );
       const observedRevision = String(versionResult.rows[0]?.version ?? "");
-      const cacheKey = `${requestedSiteId}:${stockItemId}`;
+      const cacheKey = JSON.stringify([requestedSiteId, stockItemId]);
+      const replyTimeline = records => records
+        ? sendJson(req, res, 200, { ok: true, bioRecords: records })
+        : sendJson(req, res, 404, { ok: false, error: "Stock item is not public" });
       const cached = cachedPublicProjection(publicBioRecordsCache, cacheKey, observedRevision);
       if (cached.hit) {
-        if (!cached.value) {
-          sendJson(req, res, 404, { ok: false, error: "Stock item is not public" });
-        } else {
-          sendJson(req, res, 200, { ok: true, bioRecords: cached.value });
-        }
+        replyTimeline(cached.value);
         return;
       }
 
       releaseProjectionSlot = await publicProjectionLimiter.acquire();
       const cachedAfterWait = cachedPublicProjection(publicBioRecordsCache, cacheKey, observedRevision);
       if (cachedAfterWait.hit) {
-        if (!cachedAfterWait.value) {
-          sendJson(req, res, 404, { ok: false, error: "Stock item is not public" });
-        } else {
-          sendJson(req, res, 200, { ok: true, bioRecords: cachedAfterWait.value });
-        }
+        replyTimeline(cachedAfterWait.value);
         return;
+      }
+
+      // The matching catalog has already enforced visibility, order status,
+      // display caps and site. Pin the read to that exact state revision.
+      // A concurrent edit or a cold catalog requires the full selection below.
+      const catalog = cachedPublicProjection(publicCatalogCache, requestedSiteId, observedRevision);
+      if (catalog.hit && observedRevision) {
+        if (!catalog.value.stock.some(item => item.id === stockItemId)) {
+          replyTimeline(null);
+          return;
+        }
+        const { rows: [snapshot] } = await pool.query(
+          `SELECT revision::text AS version, COALESCE((
+             SELECT jsonb_agg(item)
+             FROM jsonb_array_elements(jsonb_path_query_array(
+               data, '$.bioRecords[*] ? (@.stockItemId == $target)', jsonb_build_object('target', $2::text)
+             )) AS records(item)
+             WHERE item ->> 'stockItemId' = $2 AND item -> 'publicHidden' IS DISTINCT FROM 'true'::jsonb
+           ), '[]'::jsonb) AS visible_timeline
+           FROM app_state WHERE id = $1 AND revision::text = $3`,
+          [stateId, stockItemId, observedRevision]
+        );
+        if (snapshot?.version === observedRevision && Array.isArray(snapshot.visible_timeline)) {
+          const records = publicBioRecordTimeline(snapshot.visible_timeline, stockItemId);
+          storePublicProjection(publicBioRecordsCache, cacheKey, observedRevision, records, PUBLIC_BIO_CACHE_MAX_ENTRIES);
+          replyTimeline(records);
+          return;
+        }
       }
 
       const { rows } = await pool.query(
@@ -10082,11 +10125,7 @@ async function handleApi(req, res, url) {
         bioRecords,
         PUBLIC_BIO_CACHE_MAX_ENTRIES
       );
-      if (!bioRecords) {
-        sendJson(req, res, 404, { ok: false, error: "Stock item is not public" });
-        return;
-      }
-      sendJson(req, res, 200, { ok: true, bioRecords });
+      replyTimeline(bioRecords);
     } catch (error) {
       sendJson(req, res, Number(error?.statusCode ?? 500), {
         ok: false,

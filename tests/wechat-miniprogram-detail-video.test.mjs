@@ -157,6 +157,64 @@ test("timeline retains every record and original video, pairing posters before r
   assert.equal(photoFallback[0].videoItems[0].poster, origin + "/photo.jpg");
 });
 
+test("photo previews retain the matching originals and poster fallback through empty slots and catalog rebuilds", () => {
+  const record = {
+    ...records()[0], photos: ["", "/fish.jpg", "/unscaled.jpg", "/last.jpg"],
+    photoPreviews: ["/orphan.jpg", "/card.jpg", ""], videoPosters: []
+  };
+  const model = catalog.buildViewModel(fixture([record]));
+  for (const current of [model, catalog.buildViewModel(model.catalog, "nanjing")]) {
+    assert.equal(current.specimens[0].image, origin + "/card.jpg");
+    assert.equal(current.specimens[0].originalImage, origin + "/fish.jpg");
+    assert.equal(current.speciesCards[0].image, origin + "/card.jpg");
+    assert.equal(current.productCards[0].image, "", "product defaults stay independent of specimen photos");
+    assert.equal(current.specimens[0].previewVideo, origin + "/short-preview.mp4");
+    assert.ok(!JSON.stringify(current).includes("orphan"));
+  }
+  const [item] = catalog.normalizeTimeline([record]);
+  assert.deepEqual(plain(item.photos), [origin + "/fish.jpg", origin + "/unscaled.jpg", origin + "/last.jpg"]);
+  assert.deepEqual(plain(item.photoPreviews), [origin + "/card.jpg", origin + "/unscaled.jpg", origin + "/last.jpg"]);
+  assert.equal(item.videoItems[0].poster, origin + "/card.jpg");
+  assert.equal(item.videoItems[0].src, origin + original);
+});
+
+test("hero and timeline share previews, while taps open the selected original in a deduplicated gallery", async () => {
+  const { page, calls, setRecords } = await harness();
+  const photo = "/api/public/media/cos?url=fish.jpg&expires=2200000000000&signature=test";
+  const card = photo + "&preview=card";
+  const group = records();
+  group[0].photos = [photo, "/another.jpg"];
+  group[0].photoPreviews = [card, "/another-card.jpg"];
+  group.push({ ...group[0], id: "other-record", photos: [photo], photoPreviews: [card] });
+  setRecords(group);
+  await page.loadDetail("fish-1", { force: true });
+  assert.equal(page.data.specimen.image, origin + card);
+  assert.equal(page.onShareAppMessage().imageUrl, origin + card);
+  assert.equal(page.data.timeline.filter(item => item.photos.includes(origin + photo)).length, 2);
+  const urls = [origin + photo, origin + "/another.jpg"];
+  assert.deepEqual(plain(page.data.imagePreview), urls);
+  const hero = imageEvent(page, origin + card);
+  hero.currentTarget.dataset.original = origin + photo;
+  page.onPreviewImage(hero);
+  const other = imageEvent(page, origin + "/another-card.jpg");
+  other.currentTarget.dataset.original = origin + "/another.jpg";
+  page.onPreviewImage(other);
+  assert.deepEqual(plain(calls.images), urls.map(current => ({ current, urls })));
+  assert.match(template, /data-original="\{\{specimen\.originalImage\}\}"/);
+  assert.match(template, /class="timeline-photo"[\s\S]*?src="\{\{item\.photoPreviews\[photoIndex\]\}\}"[\s\S]*?data-original="\{\{photo\}\}"/);
+  page.onDetailImageError(imageEvent(page, origin + "/another.jpg"));
+  assert.equal(page.data.imageErrorCount, 0, "an original loaded only by the viewer is not an inline image");
+  page.onDetailImageError(other);
+  assert.equal(page.data.imageErrorCount, 1);
+  await page.onReloadDetailImages();
+  assert.equal(page.data.imageErrorCount, 0);
+  page.onDetailImageError(other);
+  page.onPreviewImage(other);
+  assert.equal(page.data.imageErrorCount, 0, "a stale preview error cannot invalidate a fresh render");
+  assert.equal(calls.images.length, 2, "a stale tap cannot open a fresh render");
+  page.onUnload();
+});
+
 test("detail, shared cache and timeline hide internal positions and operators, including legacy payloads", async () => {
   const { page, calls, app, setRecords } = await harness();
   assert.equal(page.data.specimen.siteName, "南京");

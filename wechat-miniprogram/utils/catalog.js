@@ -52,9 +52,18 @@ function absoluteUrl(src) {
   return value;
 }
 
-function firstPhoto(record) {
-  const photos = asArray(record && record.photos).map(absoluteUrl).filter(Boolean);
-  return photos[0] || "";
+// Pair before skipping empty slots. Older records only supply originals.
+function normalizePhotos(record) {
+  const previews = asArray(record.photoPreviews);
+  const photos = [], photoPreviews = [];
+  asArray(record.photos).forEach((src, index) => {
+    const original = absoluteUrl(src);
+    if (!original) return;
+    const preview = typeof previews[index] === "string" ? absoluteUrl(previews[index]) : "";
+    photos.push(original);
+    photoPreviews.push(preview || original);
+  });
+  return { photos, photoPreviews };
 }
 
 function firstVideoPreview(record) {
@@ -123,7 +132,7 @@ function groupSpecimens(specimens) {
       (!individuallyIdentified && specimen.specimenGroupKey) || `single:${specimen.id}`,
       specimen.productId, specimen.siteId, specimen.inDate,
       specimen.status, specimen.price, specimen.defaultPrice,
-      specimen.image, specimen.previewVideo,
+      specimen.originalImage || specimen.image, specimen.previewVideo,
     ]);
     let group = groups.get(key);
     if (!group) {
@@ -254,7 +263,7 @@ function normalizeCatalog(value) {
       basePrice: number(item.basePrice)
     })).filter((item) => item.id && item.productId),
     bioRecords: asArray(catalog.bioRecords).map((item, index) => {
-      const photos = asArray(item.photos).map(absoluteUrl).filter(Boolean);
+      const { photos, photoPreviews } = normalizePhotos(item);
       const videos = asArray(item.videos).map(absoluteUrl).filter(Boolean);
       const videoPosters = asArray(item.videoPosters).map(absoluteUrl);
       const videoPreviews = asArray(item.videoPreviews).map(absoluteUrl);
@@ -269,6 +278,7 @@ function normalizeCatalog(value) {
         photoCount: Math.max(number(item.photoCount), photos.length),
         videoCount: Math.max(number(item.videoCount), videos.length),
         photos,
+        photoPreviews,
         videos,
         videoPosters: videoPosters.length ? videoPosters : legacyPoster ? [legacyPoster] : [],
         videoPreviews: videoPreviews.length ? videoPreviews : legacyPreview ? [legacyPreview] : [],
@@ -352,12 +362,11 @@ function buildViewModel(catalog, siteId = "all") {
       const latestBio = latestBioByStock[stock.id];
       const records = asArray(bioByStock[stock.id]);
       const previewMedia = firstVideoPreview(latestBio);
-      const latestPhotoRecord = records.find((record) => firstPhoto(record));
-      const latestPhoto = firstPhoto(latestPhotoRecord);
+      const latestPhotoRecord = records.find((record) => record.photos.length);
       // Prefer a real maintenance photo for the idle card. Generated video
       // posters are only needed when the fish has never had a photo, which
       // avoids a cold-start transcode stampede on long lists.
-      const maintenanceImage = latestPhoto || previewMedia.poster;
+      const maintenanceImage = latestPhotoRecord?.photoPreviews[0] || previewMedia.poster;
       const defaultImage = product.imageUrl || species.imageUrl || "";
       const image = maintenanceImage || product.imageUrl || species.imageUrl || "";
       const mediaDate = previewMedia.poster || previewMedia.preview
@@ -388,6 +397,7 @@ function buildViewModel(catalog, siteId = "all") {
         size: product.size || "待确认",
         origin: product.origin || "来源待确认",
         image,
+        originalImage: latestPhotoRecord?.photos[0] || image,
         fallbackImage: maintenanceImage && defaultImage !== image ? defaultImage : "",
         previewVideo: previewMedia.preview,
         hasVideoPreview: Boolean(previewMedia.preview),
@@ -587,13 +597,14 @@ function normalizeTimeline(records, specimen) {
       title: "入库",
       text: "建立库存记录",
       photos: [],
+      photoPreviews: [],
       videos: [],
       videoItems: []
     });
   }
   asArray(records).map((item, index) => {
     const recordId = text(item.id) || `fallback-${text(item.stockItemId) || text(specimen && specimen.id)}-${index}`;
-    const photos = asArray(item.photos).map(absoluteUrl).filter(Boolean);
+    const { photos, photoPreviews } = normalizePhotos(item);
     const posters = asArray(item.videoPosters).map(absoluteUrl);
     const playbacks = asArray(item.videoPlaybacks).map(absoluteUrl);
     // Keep the original indexes until posters and videos have been paired.
@@ -601,7 +612,7 @@ function normalizeTimeline(records, specimen) {
       id: `${recordId}-video-${videoIndex}`,
       index: videoIndex,
       src: src ? playbacks[videoIndex] || absoluteUrl(src) : "",
-      poster: posters[videoIndex] || photos[0] || ""
+      poster: posters[videoIndex] || photoPreviews[0] || ""
     })).filter((video) => video.src);
     const videos = videoItems.map((video) => video.src);
     const photoCount = Math.max(number(item.photoCount), photos.length);
@@ -620,6 +631,7 @@ function normalizeTimeline(records, specimen) {
       mediaSummary,
       mediaUnavailable: photoCount > photos.length || videoCount > videos.length,
       photos,
+      photoPreviews,
       videos,
       videoItems
     };

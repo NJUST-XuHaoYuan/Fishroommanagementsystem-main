@@ -486,6 +486,7 @@ test("the live public route verifies its token before streaming a server-signed 
   const route = server.slice(start, end);
   assert.ok(route.indexOf("cosKeyFromUrl(mediaUrl)") < route.indexOf("verifyPublicMediaUrlToken"));
   assert.ok(route.indexOf("if (!validToken)") < route.indexOf("await streamPublicCosObject(req, res, key"));
+  assert.ok(route.indexOf("if (!validToken)") < route.indexOf("await servePublicPhotoPreview(req, res, key"));
   assert.doesNotMatch(route, /fetch\(mediaUrl|signedUrl.*sendJson/);
   assert.match(server, /Method: normalizedOptions\.method/);
 });

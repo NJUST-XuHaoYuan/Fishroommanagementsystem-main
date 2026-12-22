@@ -112,15 +112,20 @@ Page({
       const records = await fetchBioRecords(stockItemId);
       if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return;
       const timeline = normalizeTimeline(records, specimen);
-      const imagePreview = [
-        specimen.image,
-        ...timeline.reduce((list, item) => list.concat(item.photos || []), [])
-      ].filter(Boolean);
-
-      const currentImageSources = new Set([
-        ...imagePreview,
-        ...timeline.reduce((list, item) => list.concat((item.videoItems || []).map((video) => video.poster)), [])
-      ].filter(Boolean));
+      // The hero is often the same photo as a timeline entry. The gallery
+      // opens originals once each, while load/error events belong to previews.
+      const originals = new Set();
+      const currentImageSources = new Set();
+      if (specimen.image) {
+        originals.add(specimen.originalImage || specimen.image);
+        currentImageSources.add(specimen.image);
+      }
+      for (const record of timeline) {
+        record.photos.forEach((src) => originals.add(src));
+        record.photoPreviews.forEach((src) => currentImageSources.add(src));
+        record.videoItems.forEach(({ poster }) => { if (poster) currentImageSources.add(poster); });
+      }
+      this.__currentImageSources = currentImageSources;
       // Background updates keep unchanged image nodes, including failed ones.
       // Clear their failures only after a load event or a manual remount.
       this.__failedImageSources = options.refreshing
@@ -133,7 +138,7 @@ Page({
         stockItemId,
         members,
         timeline,
-        imagePreview,
+        imagePreview: Array.from(originals),
         imageGeneration: this.data.imageGeneration + 1,
         imageErrorCount: this.__failedImageSources.size,
         videoErrorId: "",
@@ -146,6 +151,7 @@ Page({
       app.globalData.catalog = null;
       app.globalData.catalogViewModel = null;
       app.globalData.loadedAt = 0;
+      this.__currentImageSources = null;
       this.__failedImageSources = new Set();
       this.setData({
         loading: false,
@@ -191,16 +197,18 @@ Page({
       wx.showToast({ title: "正在更新媒体，请稍后重试", icon: "none" });
       return;
     }
-    const src = event.currentTarget.dataset.src;
+    const { src, original, imageGeneration } = event.currentTarget.dataset;
+    if (imageGeneration !== undefined && Number(imageGeneration) !== this.data.imageGeneration) return;
+    const current = original || src;
     const urls = this.data.imagePreview || [];
-    if (!src || !urls.includes(src)) return;
+    if (!this.__currentImageSources?.has(src) || !urls.includes(current)) return;
     if (urls.some((url) => publicMediaNeedsRefresh(url))) {
       wx.showToast({ title: "正在更新图片，请稍后再点", icon: "none" });
       void this.loadDetail(this.data.stockItemId, { force: true, refreshing: true });
       return;
     }
     wx.previewImage({
-      current: src,
+      current,
       urls
     });
   },
@@ -218,10 +226,7 @@ Page({
     const dataset = event && event.currentTarget && event.currentTarget.dataset || {};
     const src = String(dataset.src || "");
     if (!src || Number(dataset.imageGeneration) !== this.data.imageGeneration) return;
-    const currentSource = this.data.specimen && this.data.specimen.image === src
-      || this.data.timeline.some((record) => (record.photos || []).includes(src)
-        || (record.videoItems || []).some((video) => video.poster === src));
-    if (!currentSource) return;
+    if (!this.__currentImageSources?.has(src)) return;
     const failures = this.__failedImageSources || (this.__failedImageSources = new Set());
     if (failed) failures.add(src);
     else failures.delete(src);

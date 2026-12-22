@@ -177,7 +177,7 @@ const databaseFixture = {
         stockItemId: "fish-new",
         date: "2026-09-04T12:00:00+08:00",
         text: "状态良好",
-        photos: ["/uploads/fish-new.jpg"],
+        photos: ["/uploads/fish-new.jpg", "https://test-1250000000.cos.ap-nanjing.myqcloud.com/fishroom/original/images/123456789abcdef012345678.jpg"],
         videos: [],
       },
       {
@@ -335,6 +335,11 @@ console.log(JSON.stringify({streams: [
       HOST: "127.0.0.1",
       PORT: String(port),
       AUTH_SESSION_SECRET: exampleAuthSecret,
+      COS_SECRET_ID: "fixture-id",
+      COS_SECRET_KEY: "fixture-key",
+      COS_BUCKET: "test-1250000000",
+      COS_REGION: "ap-nanjing",
+      COS_PREFIX: "fishroom",
       UPLOAD_DIR: uploadDir,
       FFMPEG_PATH: ffmpegPath,
       FFPROBE_PATH: ffprobePath,
@@ -629,6 +634,13 @@ test("the public detail route returns the cap winner and rejects a capped-out si
   assert.equal(visible.response.status, 200, JSON.stringify(visible.body));
   assert.equal(visible.response.headers.get("cache-control"), "no-store");
   assert.deepEqual(visible.body.bioRecords.map((record) => record.id), ["bio-new"]);
+  const [record] = visible.body.bioRecords;
+  assert.equal(record.photos[0], "/uploads/fish-new.jpg");
+  assert.match(record.photos[1], /^\/api\/public\/media\/cos\?.*signature=/);
+  assert.deepEqual(record.photoPreviews, ["", record.photos[1] + "&preview=card"]);
+  const tampered = new URL(record.photoPreviews[1], baseUrl);
+  tampered.searchParams.set("signature", "invalid");
+  assert.equal((await fetch(tampered)).status, 403);
 
   const cappedOut = await publicGet("/api/public/bio-records?siteId=all&stockItemId=fish-old");
   assert.equal(cappedOut.response.status, 404, JSON.stringify(cappedOut.body));

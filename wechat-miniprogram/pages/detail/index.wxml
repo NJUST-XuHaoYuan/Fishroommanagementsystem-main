@@ -25,6 +25,7 @@
         src="{{specimen.image}}"
         mode="aspectFit"
         data-src="{{specimen.image}}"
+        data-original="{{specimen.originalImage}}"
         data-image-generation="{{imageGeneration}}"
         binderror="onDetailImageError"
         bindload="onDetailImageLoad"
@@ -103,12 +104,15 @@
             <scroll-view wx:if="{{item.photos.length}}" class="photo-scroll" scroll-x enhanced show-scrollbar="{{false}}">
               <image
                 wx:for="{{item.photos}}"
+                wx:for-item="photo"
+                wx:for-index="photoIndex"
                 wx:key="*this"
                 class="timeline-photo"
-                src="{{item}}"
+                src="{{item.photoPreviews[photoIndex]}}"
                 mode="aspectFit"
                 lazy-load
-                data-src="{{item}}"
+                data-src="{{item.photoPreviews[photoIndex]}}"
+                data-original="{{photo}}"
                 data-image-generation="{{imageGeneration}}"
                 binderror="onDetailImageError"
                 bindload="onDetailImageLoad"
