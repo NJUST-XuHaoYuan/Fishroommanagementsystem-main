@@ -326,7 +326,17 @@ export type StockItem = {
   notes: string;
 };
 
+export type TreatmentBucketTarget = {
+  siteId: string;
+  bucketNo: string;
+  scope: "all" | "selected";
+  kind: "维护" | "观察";
+};
+
 export type BioRecord = {
+  bucketRecordId?: string;
+  bucketRecordKind?: TreatmentBucketTarget["kind"];
+  bucketRecordScope?: TreatmentBucketTarget["scope"];
   id: string;
   /** 仅控制小程序展示，内部记录和附件仍保留。 */
   publicHidden?: boolean;
@@ -414,6 +424,7 @@ export type MaintenanceSaveChange =
     }
   | {
       mode: "record";
+      treatmentBucket?: TreatmentBucketTarget;
       clientMutationId: string;
       itemIds: string[];
       expectedItems: MaintenanceStockExpectedSnapshot[];

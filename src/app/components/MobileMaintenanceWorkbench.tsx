@@ -18,6 +18,7 @@ import { Textarea } from "./ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { FishArchiveSearch } from "./FishArchiveSearch";
+import { TreatmentBucketBoard } from "./TreatmentBucketBoard";
 import { OffTankTreatmentControl } from "./OffTankTreatmentControl";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { MobileMaintenanceMedia } from "./MobileMaintenanceMedia";
@@ -52,6 +53,7 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
   const [groupId, setGroupId] = useState("");
   const [subId, setSubId] = useState("");
   const [step, setStep] = useState<Step | null>(null);
+  const [bucketMode, setBucketMode] = useState(false);
   const [groupSearch, setGroupSearch] = useState("");
   const [fishSearch, setFishSearch] = useState("");
   const [draft, setDraft] = useState<Draft>(() => freshDraft());
@@ -99,7 +101,11 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
   const groupLocation = group ? `${group.name} · 整个缸组` : "";
   const outIds = useMemo(() => getInventoryOutStockIds(state), [state.orders, state.shipments, state.inventoryProjection]);
   const tankFish = useMemo(() => sub ? state.stock.filter(item => item.subTankId === sub.id && isPhysicallyInTank(item, outIds)) : [], [state.stock, sub, outIds]);
-  const selectedFish = tankFish.find(item => item.id === draft.fishId);
+  const fromBucket = bucketMode && !activeTask && draft.scope === "fish";
+  const selectedFish = fromBucket
+    ? state.stock.find(item => item.id === draft.fishId && item.offTankTreatment && isPhysicallyInTank(item, outIds)
+      && (item.offTankTreatment.siteId || item.siteId || group?.siteId) === activeSiteId)
+    : tankFish.find(item => item.id === draft.fishId);
   const currentBucket = selectedFish?.offTankTreatment?.bucketNo;
   const currentRevision = selectedFish?.offTankTreatmentRevision ?? "";
   const placementChanged = draft.scope === "fish" && draft.placementRevision !== undefined && draft.placementRevision !== currentRevision;
@@ -180,7 +186,7 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
     if (step === "waterParameter") { leave("groupAction"); return; }
     if (step === "form") { if (draft.scope === "group") leave("groupAction"); else move(draft.scope === "fish" ? "fishAction" : "tankType"); return; }
     if (step === "tankType") { leave("groupAction"); return; }
-    if (step === "fishAction") { leave("fishList"); return; }
+    if (step === "fishAction") { leave(bucketMode ? null : "fishList"); return; }
     if (step === "fishList") { leave("action"); return; }
     if (step === "detail") { move(returnStep); return; }
     if (step === "history") { move(historyAll ? null : subId ? "action" : "groupAction"); return; }
@@ -373,8 +379,8 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
       const current = plans.snapshot?.tasks.find(task => task.id === activeTask.id);
       if (!current || !isActiveMaintenanceTask(current) || current.targetUnavailable || (!permission.isAdmin && current.assignedTo !== state.user?.username)) return "任务或维护对象已变化，请返回待办重新核对。";
     }
-    if (!group || (draft.scope !== "group" && !sub)) return "缸位已发生变化，请重新选择。";
-    if (draft.scope === "fish" && !selectedFish) return "这条鱼已离开当前子缸，请返回重新选鱼。";
+    if (!fromBucket && (!group || (draft.scope !== "group" && !sub))) return "缸位已发生变化，请重新选择。";
+    if (draft.scope === "fish" && !selectedFish) return fromBucket ? "鱼只已离开治疗桶，请返回重新选鱼。" : "这条鱼已离开当前子缸，请返回重新选鱼。";
     if (placementChanged) return "填写期间鱼只位置已变，请返回录入页核对记录位置。";
     if (!draft.kind) return "请选择记录类型。";
     if (!draft.date || !Number.isFinite(Date.parse(draft.date))) return "请选择记录时间。";
@@ -521,7 +527,7 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
       {canReportLoss && <button className="mm-action mm-loss-entry" onClick={() => { setSubId(""); setDraft(freshDraft()); move("sub"); }}><AlertTriangle /><span><strong>报损</strong><small>选鱼后拍照，原因可稍后补充</small></span><ChevronRight /></button>}
     </div><div className="mm-section-title"><h3>这个缸组的历史记录</h3><button aria-label="刷新维护记录" onClick={refreshHistory}><RefreshCw /></button></div>{historyRows}</>;
   } else if (step === "sub") {
-    content = <>{currentStrip}<h2>选择鱼只所属子缸</h2><p className="mm-lead">缸外治疗的鱼可从原缸位找到。</p><div className="mm-sub-grid">{group?.subTanks.map(tank => <button key={tank.id} onClick={() => { setSubId(tank.id); setHistoryAll(false); setFishSearch(""); if (draft.scope === "fish") move("fishList"); else { setLossDraft(freshLossDraft()); move("lossList"); } }}><strong>{tank.name}</strong><span>{state.stock.filter(item => item.subTankId === tank.id && isPhysicallyInTank(item, outIds)).length} 条鱼</span></button>)}</div>{!group?.subTanks.length && <p className="mm-empty">这个缸组还没有子缸，请先在缸组管理中配置。</p>}</>;
+    content = <>{currentStrip}<h2>选择鱼只所属子缸</h2><p className="mm-lead">缸外治疗的鱼可直接在工作台按治疗桶查找。</p><div className="mm-sub-grid">{group?.subTanks.map(tank => <button key={tank.id} onClick={() => { setSubId(tank.id); setHistoryAll(false); setFishSearch(""); if (draft.scope === "fish") move("fishList"); else { setLossDraft(freshLossDraft()); move("lossList"); } }}><strong>{tank.name}</strong><span>{state.stock.filter(item => item.subTankId === tank.id && isPhysicallyInTank(item, outIds)).length} 条鱼</span></button>)}</div>{!group?.subTanks.length && <p className="mm-empty">这个缸组还没有子缸，请先在缸组管理中配置。</p>}</>;
   } else if (step === "action") {
     title = "当前缸位"; content = <>{currentStrip}<h2>继续记录</h2><div className="mm-actions"><button className="mm-action" onClick={() => { setDraft(freshDraft("fish")); setFishSearch(""); move("fishList"); }}><Fish /><span><strong>单鱼记录 / 拍摄</strong><small>{sub?.name}</small></span><ChevronRight /></button><button className="mm-action" onClick={() => { setSubId(""); setDraft(freshDraft()); move("tankType"); }}><ClipboardList /><span><strong>记录缸组维护</strong><small>{group?.name} · 整个缸组</small></span><ChevronRight /></button>{canReportLoss && <button className="mm-action mm-loss-entry" onClick={startLoss}><AlertTriangle /><span><strong>继续报损</strong><small>选鱼、拍照，原因可事后补</small></span><ChevronRight /></button>}</div></>;
   } else if (step === "tankType") {
@@ -545,7 +551,7 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
   } else if (step === "fishList") {
     title = "选择鱼只"; content = <>{currentStrip}<h2>要记录哪条鱼？</h2><p className="mm-lead">这里显示 {sub?.name} 的鱼，包括缸外治疗中的鱼。</p><label className="mm-search"><Search /><Input aria-label="搜索当前子缸的鱼或治疗桶号" value={fishSearch} onChange={event => setFishSearch(event.target.value)} placeholder="输入编号、桶号、库存 ID 或商品名" /></label><div className="mb-4"><FishArchiveSearch initialQuery={fishSearch} /></div><div className="mm-fish-list">{visibleFish.map(item => <button key={item.id} onClick={() => { setDraft(freshDraft("fish", item.id)); move("fishAction"); }}><span className="mm-fish-icon">{product(item)?.imageUrl ? <ImageWithFallback src={product(item)!.imageUrl} alt="" className="size-12 object-cover" /> : <Fish />}</span><span><strong>{product(item)?.name || "未命名商品"}{item.sold && <span className="ml-2 inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-900">{item.offTankTreatment ? "已售" : "已售 · 仍在缸"}</span>}</strong><small>{item.code ? `编号 ${item.code}` : `库存 ${item.id}`} · {product(item)?.size || "规格未填"}</small>{item.offTankTreatment && <small><b className="text-violet-800">治疗桶 {item.offTankTreatment.bucketNo}</b></small>}</span><ChevronRight /></button>)}</div>{!tankFish.length ? <p className="mm-empty">这个子缸当前没有在缸鱼，仍然可以返回记录缸维护。</p> : !visibleFish.length && <p className="mm-empty">当前子缸没有匹配的鱼，请换一个编号或商品名。</p>}</>;
   } else if (step === "fishAction") {
-    title = "单鱼记录"; content = <>{currentStrip}{identity}{selectedFish && <OffTankTreatmentControl item={selectedFish} disabled={blocked} onSaved={refreshHistory} />}<h2>给这条鱼记录什么？</h2><div className="mm-actions">{[{ kind: "拍照／视频", Icon: Camera, note: "记录这条鱼的画面" }, { kind: "观察", Icon: Eye, note: "填写观察情况，无需拍照" }, { kind: "治疗", Icon: ClipboardList, note: "填写治疗与用药，无需拍照" }, { kind: "其他", Icon: MoreHorizontal, note: "记录这条鱼的其他情况" }].map(({ kind, Icon, note }) => <button className="mm-action" key={kind} disabled={!selectedFish || blocked || !permission.canCreate} onClick={() => { setDraft(value => ({ ...value, kind, placementRevision: dirty ? value.placementRevision : currentRevision })); move("form"); }}><Icon /><span><strong>{kind}</strong><small>{note}</small></span><ChevronRight /></button>)}</div><div className="mm-section-title"><h3>这条鱼的历史记录</h3><button aria-label="刷新这条鱼的历史记录" disabled={historyLoading || blocked} onClick={refreshHistory}><RefreshCw /></button></div><p className="mm-history-caption">所有记录人 · 按时间倒序</p>{historyRows}</>;
+    title = "单鱼记录"; content = <>{currentStrip}{identity}{selectedFish && <OffTankTreatmentControl item={selectedFish} disabled={blocked} onSaved={fromBucket ? () => leave(null) : refreshHistory} />}<h2>给这条鱼记录什么？</h2><div className="mm-actions">{[{ kind: "拍照／视频", Icon: Camera, note: "记录这条鱼的画面" }, { kind: "观察", Icon: Eye, note: "填写观察情况，无需拍照" }, { kind: "治疗", Icon: ClipboardList, note: "填写治疗与用药，无需拍照" }, { kind: "其他", Icon: MoreHorizontal, note: "记录这条鱼的其他情况" }].map(({ kind, Icon, note }) => <button className="mm-action" key={kind} disabled={!selectedFish || blocked || !permission.canCreate} onClick={() => { setDraft(value => ({ ...value, kind, placementRevision: dirty ? value.placementRevision : currentRevision })); move("form"); }}><Icon /><span><strong>{kind}</strong><small>{note}</small></span><ChevronRight /></button>)}</div><div className="mm-section-title"><h3>这条鱼的历史记录</h3><button aria-label="刷新这条鱼的历史记录" disabled={historyLoading || blocked} onClick={refreshHistory}><RefreshCw /></button></div><p className="mm-history-caption">所有记录人 · 按时间倒序</p>{historyRows}</>;
   } else if (step === "health" && healthDraft) {
     title = "健康标注";
     content = <>{currentStrip}{identity}<h2>这条鱼的健康状态？</h2>
@@ -612,7 +618,18 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
         <AlertTriangle aria-hidden="true" />报损记录
       </Button>
     </div>
-    <h3 className="mm-choose-group">选择缸组</h3>
+    <div className="mt-5 mb-3 flex gap-1 rounded-xl bg-secondary p-1" role="group" aria-label="选择维护位置">
+      {[false, true].map(isBucket => <button key={String(isBucket)} type="button" aria-pressed={bucketMode === isBucket}
+        onClick={() => setBucketMode(isBucket)} className="min-h-11 flex-1 rounded-lg font-medium text-muted-foreground aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-primary aria-pressed:shadow-sm">
+        {isBucket ? "治疗桶" : "选择缸组"}
+      </button>)}
+    </div>
+    {bucketMode ? <TreatmentBucketBoard mobile onOpenFish={item => {
+      const source = groups.find(g => g.subTanks.some(s => s.id === item.subTankId));
+      resetDrafts(); setGroupId(source?.id || ""); setSubId(item.subTankId || ""); setFishSearch("");
+      setDraft(freshDraft("fish", item.id)); move("fishAction");
+    }} /> : <>
+
     <label className="mm-search">
       <Search aria-hidden="true" />
       <Input aria-label="搜索缸号" placeholder="输入缸号查找" value={groupSearch} onChange={event => setGroupSearch(event.target.value)} />
@@ -628,6 +645,7 @@ export function MobileMaintenanceWorkbench({ headerAction }: { headerAction?: Re
     </div>
     {!groups.length && <p className="mm-empty">当前场地还没有缸组，请先配置缸位。</p>}
     {groups.length > 0 && !visibleGroups.length && <p role="status" className="mm-empty">没有匹配的缸组，请检查缸号或当前场地。</p>}
-    <Dialog open={step !== null} onOpenChange={open => { if (!open) close(); }}><DialogContent className="mobile-maintenance-dialog" onEscapeKeyDown={event => { event.preventDefault(); close(); }} onInteractOutside={event => event.preventDefault()}><header className="mm-dialog-head" data-no-dialog-drag><button aria-label="返回上一步" disabled={blocked} onClick={back}><ArrowLeft /></button><div><DialogTitle>{title}</DialogTitle>{progress && <span>{progress}</span>}</div><button aria-label="关闭维护记录" disabled={blocked} onClick={close}><X /></button></header><DialogDescription className="sr-only">先选择缸组和操作。缸维护记录整个缸组，单鱼维护再选择子缸定位鱼只。</DialogDescription><div className="mm-dialog-body" ref={bodyRef}>{error && <p role="alert" className="mm-error">{error}</p>}{activeTask && step !== "taskResult" && <aside className="mm-task-context"><strong>正在执行：{activeTask.title}</strong>{activeTask.notes && <p>{activeTask.notes}</p>}<small>请填写实际情况，保存后完成此任务。</small></aside>}{content}</div>{footer && <footer className="mm-dialog-footer">{footer}</footer>}</DialogContent></Dialog>
+    </>}
+    <Dialog open={step !== null} onOpenChange={open => { if (!open) close(); }}><DialogContent className="mobile-maintenance-dialog" onEscapeKeyDown={event => { event.preventDefault(); close(); }} onInteractOutside={event => event.preventDefault()}><header className="mm-dialog-head" data-no-dialog-drag><button aria-label="返回上一步" disabled={blocked} onClick={back}><ArrowLeft /></button><div><DialogTitle>{title}</DialogTitle>{progress && <span>{progress}</span>}</div><button aria-label="关闭维护记录" disabled={blocked} onClick={close}><X /></button></header><DialogDescription className="sr-only">可按缸组或治疗桶记录维护，单鱼记录可从子缸或治疗桶选择鱼只。</DialogDescription><div className="mm-dialog-body" ref={bodyRef}>{error && <p role="alert" className="mm-error">{error}</p>}{activeTask && step !== "taskResult" && <aside className="mm-task-context"><strong>正在执行：{activeTask.title}</strong>{activeTask.notes && <p>{activeTask.notes}</p>}<small>请填写实际情况，保存后完成此任务。</small></aside>}{content}</div>{footer && <footer className="mm-dialog-footer">{footer}</footer>}</DialogContent></Dialog>
   </section>;
 }

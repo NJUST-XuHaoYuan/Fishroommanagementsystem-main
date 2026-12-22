@@ -1,4 +1,5 @@
 import { preserveLegacyStockCondition, stockFeeding, stockFeedingType, stockDiseaseNote, applyStockCondition } from "./stock-condition.mjs";
+import { assertBucketRecordMembers, createTreatmentBucketsHandler } from "./treatment-bucket-records.mjs";
 import { createOffTankTreatmentHandler, hasOffTankTreatment, preserveServerOwnedOffTankTreatment, reconcileOffTankTreatmentLifecycle, fishRecordLocation } from "./off-tank-treatment.mjs";
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -9166,6 +9167,12 @@ const handleTankGroupLegacyHistoryApi = createTankGroupLegacyHistoryHandler({
   requireSite: requireVisibleSiteForAuth, hasPermission: hasModulePermission,
 });
 
+const handleTreatmentBucketsApi = createTreatmentBucketsHandler({
+  pool, stateId, sendJson, refreshAuth: refreshLockedMaintenanceMutationAuth,
+  requireSite: requireVisibleSiteForAuth, hasPermission: hasModulePermission,
+  findTank: findSubTank, normalizeSite: normalizeSiteId, shippedIdsFor: shippedOutStockIds, isInTank: isPhysicallyInTank,
+});
+
 const handleOffTankTreatmentApi = createOffTankTreatmentHandler({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMaintenanceMutationAuth,
   requireSite: requireVisibleSiteForAuth, requirePermission: requireModulePermissionForAuth,
@@ -13376,6 +13383,7 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (await handleTreatmentBucketsApi(req, res, url)) return;
   if (await handleOffTankTreatmentApi(req, res, url)) return;
   if (await handlePurchaseBatchApi(req, res, url)) return;
   if (await handleBatchReceivingApi(req, res, url)) return;
@@ -16991,6 +16999,7 @@ async function handleApi(req, res, url) {
 	        moveNotes = "",
 	        recordDate,
 	        recordText = "",
+	        treatmentBucket,
 	        recordPhotos = [],
 	        recordVideos = [],
 	        lossDate,
@@ -17028,12 +17037,13 @@ async function handleApi(req, res, url) {
 		          error.statusCode = 403;
 		          throw error;
 		        };
+		        if (treatmentBucket) requireVisibleSiteForAuth(req, state, treatmentBucket.siteId);
 		        const requestedIdSet = new Set(itemIds.map((id) => String(id)));
 		        const requestedItems = stock.filter((item) => requestedIdSet.has(String(item?.id ?? "")));
 		        if (requestedItems.length !== requestedIdSet.size) {
 		          const error = new Error("部分库存鱼不存在或已被删除，请刷新后重试");
-		          error.statusCode = mode === "record" ? 400 : 409;
-		          error.code = mode === "record" ? "MAINTENANCE_ITEM_NOT_FOUND" : "MAINTENANCE_STALE";
+		          error.statusCode = mode === "record" && !treatmentBucket ? 400 : 409;
+		          error.code = mode === "record" && !treatmentBucket ? "MAINTENANCE_ITEM_NOT_FOUND" : "MAINTENANCE_STALE";
 		          throw error;
 		        }
 		        let receiveTarget = null;
@@ -17100,6 +17110,11 @@ async function handleApi(req, res, url) {
 		          if (targetItems.length !== idSet.size) throw new Error("部分库存鱼不存在或已被删除");
 		          requireVisibleStockItems(targetItems);
 	          const shippedIds = shippedOutStockIds(state);
+	          if (treatmentBucket) {
+	            assertBucketRecordMembers(treatmentBucket, itemIds, stock, {
+	              stockSiteId, isInTank: item => isPhysicallyInTank(item, shippedIds),
+	            });
+	          }
 	          const invalidItem = targetItems.find((item) => !isPhysicallyInTank(item, shippedIds));
 	          if (invalidItem) throw new Error("已损耗、已发货或移缸在途的鱼不能添加维护记录");
 	          const date = normalizeLocalDateTime(recordDate);
@@ -17113,11 +17128,17 @@ async function handleApi(req, res, url) {
 	          if (!text && photos.length === 0 && videos.length === 0) {
 	            throw new Error("请填写记录内容或上传照片/视频");
 	          }
+	          const bucketRecordId = treatmentBucket ? uid("bucket-record") : null;
+	          const products = treatmentBucket ? new Map((state.products ?? []).map(product => [product.id, product.name])) : null;
 	          const records = targetItems.map((item) => ({
 	            id: uid("bio"),
 		            siteId: stockSiteId(item),
 	            stockItemId: item.id,
 	            ...fishRecordLocation(item),
+	            ...(treatmentBucket ? {
+	              bucketRecordId, bucketRecordKind: treatmentBucket.kind, bucketRecordScope: treatmentBucket.scope,
+	              publicHidden: true, fishCode: item.code, productName: products.get(item.productId),
+	            } : {}),
 	            date,
 	            text,
 	            photos,
@@ -17133,7 +17154,10 @@ async function handleApi(req, res, url) {
 	            operator,
 	            module: "日常管理",
 	            action: "添加记录",
-	            detail: `批量添加观察/治疗记录 ${targetItems.length} 条（${date}）`,
+	            ...(treatmentBucket ? {
+	              maintenanceSiteIds: [treatmentBucket.siteId],
+	              detail: `治疗桶 ${treatmentBucket.bucketNo} 添加${treatmentBucket.kind}记录 ${targetItems.length} 条（${date}）`,
+	            } : { detail: `批量添加观察/治疗记录 ${targetItems.length} 条（${date}）` }),
 	          };
 	        } else if (mode === "transferIssue") {
 	          const movingItems = requestedItems;

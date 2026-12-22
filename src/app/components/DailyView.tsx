@@ -32,6 +32,7 @@ import { buildStockPriceBaselines, buildStockPriceDetailsPatch, isStockSpecialPr
 import { StockPriceField } from "./StockPriceField";
 import { StockStatusHistoryPanel } from "./StockStatusHistoryPanel";
 import { FishArchiveSearch } from "./FishArchiveSearch";
+import { TreatmentBucketBoard } from "./TreatmentBucketBoard";
 import { OffTankTreatmentControl } from "./OffTankTreatmentControl";
 import { TankFishSummary } from "./TankFishSummary";
 import { mobileFishFeeding, mobileFishFeedingType, mobileFishDiseaseNote, mobileFishStatusSummary } from "../utils/mobileFishStatus";
@@ -1297,6 +1298,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
           <h2>日常管理</h2>
           <TabsList>
             <TabsTrigger value="visual">缸位视图</TabsTrigger>
+            <TabsTrigger value="buckets">治疗桶</TabsTrigger>
             <TabsTrigger value="records">养护与水质</TabsTrigger>
           </TabsList>
         </div>
@@ -1735,6 +1737,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               );
             })}
           </div>
+        </TabsContent>
+
+        <TabsContent value="buckets">
+          <TreatmentBucketBoard onOpenFish={openBio} />
         </TabsContent>
 
         <TabsContent value="records" className="flex flex-col gap-4">
