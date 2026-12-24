@@ -693,7 +693,17 @@ export type OrderStatus = "pending" | "confirmed" | "shipped" | "completed" | "c
 export const ORDER_SOURCE_OPTIONS = ["平台下单", "闲鱼平台", "微拍堂平台", "私域线上", "线下", "批发"] as const;
 export type OrderSource = typeof ORDER_SOURCE_OPTIONS[number];
 
+/** 逐鱼记录的 Care 备忘，不参与订单金额或履约计算。 */
+export type OrderCare = {
+  fee?: number | null;
+  expiresOn?: string;
+  replacementFees?: (number | null)[];
+  used?: number | null;
+  note?: string;
+};
+
 export type OrderItem = {
+  care?: OrderCare;
   stockItemId: string;
   /** 成交时的缸位场地和补发前原鱼。均由服务端保存。 */
   saleSiteId?: string;

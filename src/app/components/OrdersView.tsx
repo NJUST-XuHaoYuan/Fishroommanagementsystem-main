@@ -13,6 +13,8 @@ import { OrderFollowupPanel } from "./OrderFollowupPanel";
 import { readOrderFollowupSummary, salesCollectionRemaining, salesPendingShipment, type FollowupSummaryRow, type SalesTodoKind } from "../utils/salesWorkbench";
 import { ShippingSettlementChoice } from "./ShippingSettlementChoice";
 import { OrderCashierPanel } from "./OrderCashierPanel";
+import { OrderCarePanel } from "./OrderCarePanel";
+import { OrderCareDraftButton, OrderCareDraftDialog } from "./OrderCareDraftDialog";
 import { OrderCustomerPointsPanel } from "./OrderCustomerPointsPanel";
 import { OrderProofUploader as ProofUploader } from "./OrderProofUploader";
 import { ShipmentWorkflowHeader } from "./ShipmentWorkflowHeader";
@@ -4370,6 +4372,7 @@ function OrderDetailDialog({
 
   const [editMode, setEditMode] = useState(false);
   const [detailTab, setDetailTab] = useState("info");
+  const [careSummary, setCareSummary] = useState<{ context: string; ids: Set<string> } | null>(null);
   useEffect(() => { setDetailTab(initialTab); }, [order?.id, open, initialTab]);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const [editSaving, setEditSaving] = useState(false);
@@ -4731,6 +4734,10 @@ function OrderDetailDialog({
   const hasOrderAddressOverride = Boolean(String(order?.shippingAddress ?? "").trim());
   const editDefaultAddress = String(customer?.address ?? "").trim();
 
+  // Later Care notes live separately. Do not infer a current count from the original order.
+  const displayCareCount = careSummary?.context === businessContextKey
+    ? order?.items.filter(item => careSummary.ids.has(item.saleStockItemId || item.stockItemId)).length
+    : undefined;
   const displayItems = editMode && editForm ? editForm.items : (order?.items ?? []);
   const displayItemsWithMinimumReturn = displayItems.map((item) => ({
     ...item,
@@ -5302,11 +5309,14 @@ function OrderDetailDialog({
           </div>}
 
           <Tabs value={detailTab} onValueChange={setDetailTab} className="flex min-h-0 flex-1 flex-col gap-3">
-            <TabsList aria-label="订单详情栏目" className="grid h-11 w-full shrink-0 grid-cols-4 rounded-lg">
-              <TabsTrigger value="info" className="rounded-md">订单信息</TabsTrigger>
-              <TabsTrigger value="cashier" disabled={editMode} className="rounded-md"><CircleDollarSign className="size-4" />收银台</TabsTrigger>
-              <TabsTrigger value="logistics" disabled={editMode} className="rounded-md"><Truck className="size-4" />物流运输</TabsTrigger>
-              <TabsTrigger value="followup" disabled={editMode} className="rounded-md">回访记录</TabsTrigger>
+            <TabsList aria-label="订单详情栏目" className="grid h-11 w-full shrink-0 grid-cols-5 rounded-lg">
+              <TabsTrigger value="info" className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><span>订单<span className="hidden sm:inline">信息</span></span></TabsTrigger>
+              <TabsTrigger value="cashier" disabled={editMode} className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><CircleDollarSign className="hidden size-4 sm:block" />收银台</TabsTrigger>
+              <TabsTrigger value="logistics" disabled={editMode} className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><Truck className="hidden size-4 sm:block" /><span>物流<span className="hidden sm:inline">运输</span></span></TabsTrigger>
+              <TabsTrigger value="care" disabled={editMode} className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs">
+                <span><span className="hidden sm:inline">海森 </span>Care</span> {displayCareCount != null && <span className="hidden sm:inline rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary">{displayCareCount}</span>}
+              </TabsTrigger>
+              <TabsTrigger value="followup" disabled={editMode} className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><span>回访<span className="hidden sm:inline">记录</span></span></TabsTrigger>
             </TabsList>
             <div className="min-h-0 flex-1 overflow-y-auto pr-1">
               <TabsContent value="info" className="m-0 space-y-5">
@@ -5657,6 +5667,13 @@ function OrderDetailDialog({
                   onRecordActualFee={permission.canUpdate && orderShipments.some((shipment) => shipmentHasPendingActualShippingFee(order, shipment)) && !["completed", "cancelled"].includes(order.status) ? () => { setDetailTab("logistics"); openShipmentFee(orderShipments.find((shipment) => shipmentHasPendingActualShippingFee(order, shipment))!); } : undefined}>
                   {!editMode && feeContent}
                 </OrderCashierPanel>
+              </TabsContent>
+              <TabsContent value="care" className="m-0 space-y-5">
+                <OrderCarePanel key={`care:${businessContextKey}`} order={order} canManage={canUpdateBusiness}
+                  onCareChange={items => setCareSummary({
+                    context: businessContextKey,
+                    ids: new Set(items.filter(item => item.care).map(item => item.stockItemId)),
+                  })} />
               </TabsContent>
               <TabsContent value="followup" className="m-0 space-y-5">{order.status !== "completed" && <p className="text-sm text-muted-foreground">订单完成后可新增回访，已有回访记录仍可查看。</p>}<OrderFollowupPanel orderId={order.id} siteId={order.siteId || "nanjing"} key={`followup:${businessContextKey}`} allowCreate={canUpdateBusiness && order.status === "completed"} onSaved={onFollowupSaved} /></TabsContent>
               <TabsContent value="logistics" className="m-0 space-y-5">
@@ -6573,7 +6590,9 @@ function NewOrderDialog({
   const [plannedShipDate, setPlannedShipDate] = useState("");
   const [contactPersonnelId, setContactPersonnelId] = useState(defaultContactPersonnelId);
   const [notes, setNotes] = useState("");
+  const [careStockId, setCareStockId] = useState("");
   const [selectedItems, setSelectedItems] = useState<Map<string, {
+    care?: OrderItem["care"];
     price: number;
     minReturnPrice: number;
     minReturnPriceExempt?: boolean;
@@ -6597,6 +6616,7 @@ function NewOrderDialog({
     if (open) {
       setCustomerId(""); setDate(today); setSource(""); setPlatformOrderNo(""); setStep(1); setStepError(""); setPlannedCarrier(""); setShippingAddress(""); setPlannedShipDate(""); setContactPersonnelId(defaultContactPersonnelId); setNotes("");
       setSelectedItems(new Map());
+      setCareStockId("");
       setShippingFeeMode("prepaid"); setShippingSettlementTiming("after_shipping"); setShippingFee(0); setDiscount(0);
       setPickerOpen(false);
       setCustomerDialogOpen(false);
@@ -6670,6 +6690,14 @@ function NewOrderDialog({
 
   const removeItem = (stockItemId: string) =>
     setSelectedItems((prev) => { const n = new Map(prev); n.delete(stockItemId); return n; });
+
+  const setItemCare = (care: OrderItem["care"]) => {
+    setSelectedItems(prev => {
+      const item = prev.get(careStockId);
+      return item ? new Map(prev).set(careStockId, { ...item, care }) : prev;
+    });
+    setCareStockId("");
+  };
 
   const itemsTotal = Array.from(selectedItems.values()).reduce((s, item) => s + item.price, 0);
   const minimumReturnTotal = orderMinimumReturnTotal(Array.from(selectedItems.values()));
@@ -6796,6 +6824,7 @@ function NewOrderDialog({
         stockItemId,
         productId: s.productId,
         price: normalizeMoneyAmount(draft.price),
+        ...(draft.care ? { care: draft.care } : {}),
         minReturnPrice: normalizeMinReturnPrice(draft.minReturnPrice),
         ...(draft.minReturnPriceExempt ? {
           minReturnPriceExempt: true,
@@ -6867,6 +6896,11 @@ function NewOrderDialog({
       return [{ stockItemId, stockItem, product, draftItem, minReturnPrice, minReturnPriceExempt }];
     })
   ), [selectedItems, state.stock, state.products]);
+
+  const careRow = careStockId ? selectedRows.find(row => row.stockItemId === careStockId) : null;
+  const careButton = (id: string, care: OrderItem["care"]) => (
+    <OrderCareDraftButton care={care} onClick={() => setCareStockId(id)} />
+  );
 
   const stepLabels = ["选择类型", "基本信息与商品", "发货方式"];
   return (
@@ -7010,7 +7044,10 @@ function NewOrderDialog({
                     </section>
             <div className="flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card">
               <div className="flex items-center justify-between gap-3 border-b bg-muted/30 px-4 py-3">
-                <div className="min-w-0"><h3 className="text-sm font-semibold">商品明细 <span className="ml-1 font-normal text-muted-foreground">{selectedItems.size} 条</span></h3></div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold">商品明细 <span className="ml-1 font-normal text-muted-foreground">{selectedItems.size} 条</span></h3>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">Care 选填，仅作记录，不影响订单金额。</p>
+                </div>
                 <Button type="button" variant="outline" className="h-9 shrink-0 bg-card" onClick={() => setPickerOpen(true)}><Plus className="size-4" />添加商品</Button>
               </div>
 
@@ -7036,11 +7073,10 @@ function NewOrderDialog({
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-sm font-medium">{product?.name ?? "—"}</div>
                               <div className="mt-1 flex flex-wrap gap-1.5 text-xs text-muted-foreground">
-                                {stockItem.code && (
-                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">
-                                    {stockItem.code}
-                                  </span>
-                                )}
+                                {product?.size && <span>{product.size}</span>}
+                                <span className="break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">
+                                  {stockItem.code || `库存 ${stockItemId}`}
+                                </span>
                                 <span>{subTankName(stockItem.subTankId)}</span>
                               </div>
                             </div>
@@ -7073,6 +7109,7 @@ function NewOrderDialog({
                               </div>
                             </div>
                           </div>
+                          {careButton(stockItemId, draftItem.care)}
                         </div>
                       ))}
                     </div>
@@ -7098,13 +7135,13 @@ function NewOrderDialog({
                                 </div>
                                 <div className="min-w-0">
                                   <span className="text-sm">{product?.name ?? "—"}</span>
-                                  {stockItem.code && (
-                                    <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600">
-                                      {stockItem.code}
-                                    </span>
-                                  )}
+                                  {product?.size && <span className="ml-2 text-xs text-muted-foreground">{product.size}</span>}
+                                  <span className="ml-2 break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600">
+                                    {stockItem.code || `库存 ${stockItemId}`}
+                                  </span>
                                 </div>
                               </div>
+                              {careButton(stockItemId, draftItem.care)}
                             </td>
                             <td className="px-4 py-2.5 text-sm text-muted-foreground">{subTankName(stockItem.subTankId)}</td>
                             <td className="px-4 py-2.5">
@@ -7217,6 +7254,15 @@ function NewOrderDialog({
           </footer>
         </DialogContent>
       </Dialog>
+      {open && careRow && (
+        <OrderCareDraftDialog
+          key={careStockId}
+          care={careRow.draftItem.care}
+          name={[careRow.product?.name, careRow.product?.size, careRow.stockItem.code || careStockId].filter(Boolean).join(" · ")}
+          close={() => setCareStockId("")}
+          save={setItemCare}
+        />
+      )}
       <StockPickerDialog open={pickerOpen} onOpenChange={setPickerOpen} excludeIds={excludeIds} onAdd={addFromPicker} />
       <CreateCustomerDialog wholesaleSource={isWholesaleOrder} open={customerDialogOpen} onOpenChange={setCustomerDialogOpen} sources={state.customerSources ?? []} onCreate={createCustomer} />
     </>

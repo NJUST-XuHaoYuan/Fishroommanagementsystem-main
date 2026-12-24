@@ -112,6 +112,7 @@ import { createMaintenanceWorkbenchHandler } from "./maintenance-workbench.mjs";
 import { createMobileMaintenanceHistoryHandler } from "./mobile-maintenance-history.mjs";
 import { createTankGroupLegacyHistoryHandler, isLegacyRoomId } from "./tank-group-legacy-history.mjs";
 import { createStockLossService } from "./stock-loss-records.mjs";
+import { createOrderCareHandler } from "./order-care.mjs";
 import { createOrderFollowupHandler } from "./order-followups.mjs";
 import { canSubmitPaymentProof, assertPaymentClaimsUnchanged, paymentEvidenceShipmentSnapshot, paymentClaims, linkablePaymentProofPayments } from "./payment-proof-rules.mjs";
 import { paymentCorrectionCapabilities, assertPaymentCorrectionsUnchanged, planPaymentCorrection } from "./payment-correction-rules.mjs";
@@ -219,6 +220,7 @@ import {
   orderMinimumReturnFloorTotal,
   sickMinimumReturnExemption,
 } from "./order-pricing-rules.mjs";
+import { normalizeOrderCareMemo } from "./order-care-memo.mjs";
 import { isSupportedImageMime, validateImageUploadBuffer } from "./media-upload-rules.mjs";
 import { buildPickingSlip, buildPickingPdfEntry, shippingWorkbenchEntry, sanitizePickingSlipForVisibleSites, normalizePackingMedia, assertPackingMediaCount, videoHeaderMatchesMime } from "./shipment-picking.mjs";
 import { createConcurrencyLimiter } from "./concurrency-limiter.mjs";
@@ -6189,8 +6191,10 @@ function normalizeOrderItemInput(state = {}, input = {}, options = {}) {
   const product = findProductById(state, productId);
   const price = normalizeMoney(input.price ?? stockItem.basePrice, "Order item price");
   const minReturnPriceExempt = sickMinimumReturnExemption(stockItem);
+  const care = normalizeOrderCareMemo(input.care);
   return {
     stockItemId: stockId,
+    ...(care ? { care } : {}),
     saleSiteId,
     fishCode: String(stockItem?.code ?? "").trim(),
     productId,
@@ -6385,6 +6389,7 @@ function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null,
       stockItemId: stockId,
       ...(existingItem?.saleSiteId ? { saleSiteId: existingItem.saleSiteId } : {}),
       ...(existingItem?.saleStockItemId ? { saleStockItemId: existingItem.saleStockItemId } : {}),
+      ...(existingItem?.care ? { care: existingItem.care } : {}),
       ...(fishCode ? { fishCode } : {}),
       productId,
       price: normalizeMoney(item.price ?? existingItem?.price, "Order item price"),
@@ -6759,6 +6764,7 @@ function orderMutableFieldsComparable(order = {}, state = {}, currentOrder = nul
         stockItemId,
         ...(item?.saleSiteId ? { saleSiteId: item.saleSiteId } : {}),
         ...(item?.saleStockItemId ? { saleStockItemId: item.saleStockItemId } : {}),
+        ...(item?.care ? { care: item.care } : {}),
         ...(fishCode ? { fishCode } : {}),
         productId,
         price: normalizeMoney(item?.price, "Order item price"),
@@ -9193,6 +9199,11 @@ const stockLossService = createStockLossService({
 const handleMaintenanceWorkbenchApi = createMaintenanceWorkbenchHandler({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMaintenanceMutationAuth,
   requireSite: requireVisibleSiteForAuth, hasPermission: hasModulePermission, nowInChina: nowDatetimeInChina,
+});
+
+const handleOrderCareApi = createOrderCareHandler({
+  pool, stateId, readBody, sendJson, refreshAuth: refreshLockedOrderMutationAuth,
+  resolveOrder: resolveAuthorizedLockedOrderTarget, hasPermission: hasModulePermission, nowInChina: nowDatetimeInChina,
 });
 
 const handleOrderFollowupApi = createOrderFollowupHandler({
@@ -13391,6 +13402,7 @@ async function handleApi(req, res, url) {
   if (await stockLossService.handleReason(req, res, url)) return;
   if (await handleMobileMaintenanceHistoryApi(req, res, url)) return;
   if (await handleMaintenanceWorkbenchApi(req, res, url)) return;
+  if (await handleOrderCareApi(req, res, url)) return;
   if (await handleOrderFollowupApi(req, res, url)) return;
   if (await handlePaymentProofApi(req, res, url)) return;
   if (["/api/orders/credit-sale/request", "/api/orders/credit-sale/confirm"].includes(url.pathname) && req.method === "POST") {
