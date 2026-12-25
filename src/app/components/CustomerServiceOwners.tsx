@@ -246,7 +246,8 @@ function TransfersDialog({ view, data, canReview, loading, loadError, refresh, c
       if (!result?.id || result.status !== expectedStatus ||
         (applying ? result.customerId !== view.id || result.toId !== target?.id : result.id !== selectedId))
         throw new Error("操作结果待确认，请查看转交记录。");
-      toast.success(action === "apply" ? "已提交，等待管理员审批" : action === "approve" ? "已转交客户" : "已驳回，原客服不变");
+      window.dispatchEvent(new CustomEvent("fishroom:notifications-refresh"));
+      toast.success(action === "apply" ? "申请已提交，管理员可在站内信审批" : action === "approve" ? "已转交客户" : "已驳回，原客服不变");
       if (applying) close();
       else reset();
     } catch (error) {

@@ -1,3 +1,4 @@
+import { recordCustomerApproval, SERVICE_NOTICE } from "./customer-approval-notifications.mjs";
 import { randomUUID } from "node:crypto";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { resolveNewCustomerOrderOwner } from "./new-customer-approval.mjs";
@@ -425,6 +426,7 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
         canManagePoints: hasPermission(actor, "customers", "update"), canReview: actor.accessRole === "admin" };
       const result = listing ? await overview(context)
         : submitting ? await submit(context, body) : await review(context, reviewing[1], body);
+      if (!listing) await recordCustomerApproval(client, stateId, state.personnel, SERVICE_NOTICE, result.request.id);
       await client.query("COMMIT");
       reply(200, { ok: true, ...result });
     } catch (error) {

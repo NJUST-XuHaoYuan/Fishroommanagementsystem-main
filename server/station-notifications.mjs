@@ -9,7 +9,7 @@ function notificationMessage(orderNo, amount) {
   return `订单 ${orderNo} 发货前仍有 ¥${amount.toFixed(2)} 未经财务核销。确需先发货，请确认赊销。`;
 }
 
-function sortedNotifications(notifications) {
+export function sortedNotifications(notifications) {
   return [...notifications]
     .sort((left, right) =>
       String(right?.updatedAt ?? right?.createdAt ?? "")

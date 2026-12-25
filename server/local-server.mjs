@@ -21,6 +21,8 @@ import { createStoredValueHandler, hasStoredValueHistory, assertNoPendingStoredV
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
+import { backfillCustomerApprovals, canReadCustomerApproval, customerApprovalDetail, isCustomerApproval,
+  pendingCustomerApprovals, POINT_NOTICE, recordCustomerApproval } from "./customer-approval-notifications.mjs";
 import { normalizePointRequestReview } from "./mini-point-requests.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
 import { isFinanceReviewNotification, receivesFinanceReviewNotifications } from "./finance-review-notification-rules.mjs";
@@ -3343,6 +3345,10 @@ function stationNotificationVisibilityContext(state = {}, req) {
 }
 
 function stationNotificationVisibleForAuth(state = {}, req, notification = {}, context) {
+  if (isCustomerApproval(notification)) {
+    const { account } = context ?? stationNotificationVisibilityContext(state, req);
+    return canReadCustomerApproval(notification, account);
+  }
   const financeTask = isFinanceReviewNotification(notification);
   if (notification.type !== "sold_fish_condition" && !financeTask) return true;
   // Old reviewer assignments remain in the audit trail, but current role/site
@@ -3353,6 +3359,10 @@ function stationNotificationVisibleForAuth(state = {}, req, notification = {}, c
 
 function stationNotificationForAuth(state = {}, req, notification = {}, options = {}) {
   const safeNotification = stationNotificationListRecord(notification);
+  if (isCustomerApproval(notification)) {
+    return { ...safeNotification, canApprove: notification.status === "pending" &&
+      notification.notificationRole === "approver" && req.auth?.account?.accessRole === "admin" };
+  }
   const includeStockDetails = options.includeStockDetails === true;
   if (notification?.type === "order_owner_assignment") {
     const order = visibleOrdersForNotificationAuth(state, req.auth?.account)
@@ -9125,6 +9135,7 @@ async function ensureSchema() {
     // app_state lock. Initialize schemas before acquiring those connections.
     if (miniProgramAppId) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
     else await pool.query(STORED_VALUE_SCHEMA);
+    await backfillCustomerApprovals(pool, stateId, Boolean(miniProgramAppId));
   })();
   return schemaReady;
 }
@@ -9436,6 +9447,9 @@ async function handleMiniMembershipManagement(req, res, url) {
       const shipments = (state.shipments ?? []).filter((shipment) => String(shipment.orderId) === orderId);
       const credit = membershipOrderCredit(order, shipments, legacy, calculateOrderPoints);
       result = { eligible: !credit.reason, ...credit };
+    }
+    if ((gift || pointRequestReview) && result.request && !result.idempotent) {
+      await recordCustomerApproval(client, stateId, state.personnel, POINT_NOTICE, result.request.id);
     }
     await client.query("COMMIT");
     reply(200, { ok: true, ...result });
@@ -10545,6 +10559,9 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (url.pathname === "/api/notifications" || url.pathname.startsWith("/api/notifications/")) {
+    res.setHeader("Cache-Control", "no-store, private");
+  }
   if (url.pathname === "/api/notifications" && req.method === "GET") {
     try {
       const state = await readStationNotificationState();
@@ -10651,6 +10668,16 @@ async function handleApi(req, res, url) {
         includeStockDetails: true,
         includeProfileDetails: notification.type === "personnel_profile_approval",
       });
+      if (isCustomerApproval(notification)) {
+        const detail = await customerApprovalDetail(pool, stateId, notification, req.auth.account);
+        if (!detail) return sendJson(req, res, 404, { ok: false, error: "申请不存在或无权查看" });
+        projectedNotification.customerApproval = detail;
+        if (detail.status !== "pending") {
+          projectedNotification.canApprove = false;
+          projectedNotification.status = "completed";
+          projectedNotification.resolution = detail.status;
+        }
+      }
       if (administratorProfileDetail) {
         const target = (Array.isArray(state.personnel) ? state.personnel : [])
           .find((person) => String(person?.id ?? "") === String(
@@ -11940,11 +11967,15 @@ async function handleApi(req, res, url) {
               : request
           )
         : currentPersonnelProfileRequests(state);
-      const nextNotifications = ensurePendingPersonnelProfileApprovalFanout(
+      let nextNotifications = ensurePendingPersonnelProfileApprovalFanout(
         migratedNotifications,
         nextPersonnelProfileRequests,
         nextPersonnel
       );
+      if (nextPerson.accessRole === "admin" && isPersonnelAccountEnabled(nextPerson) &&
+          (!existing || existing.accessRole !== "admin" || !isPersonnelAccountEnabled(existing))) {
+        nextNotifications = await pendingCustomerApprovals(client, stateId, nextPersonnel, nextNotifications, Boolean(miniProgramAppId));
+      }
       const nextRetiredPersonnelUsernames = usernameChanged && previousUsername
         ? [...new Set([...retiredPersonnelUsernames, previousUsername])]
         : retiredPersonnelUsernames;

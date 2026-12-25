@@ -50,6 +50,7 @@ import {
   type NewCustomerApprovalUpdatedOrder,
 } from "./NewCustomerApprovalPanel";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
+import { CustomerApprovalNotice, customerApprovalLabel } from "./CustomerApprovalNotice";
 import { OrderOwnerAssignmentPanel } from "./OrderOwnerAssignment";
 import { mergeOwnerAssignmentForSession } from "../utils/orderOwnerAssignment";
 import { mergeNewCustomerApproval } from "./OrderAcquisitionTag";
@@ -275,7 +276,7 @@ function notificationResultLabel(notification: StationNotification): string {
     return ({ accepted: "已确认接手", rejected: "已拒绝接手", cancelled: "已撤回或失效" } as Record<string, string>)[notification.resolution || ""] || "已处理";
   }
   if (notification.status === "pending") {
-    return ["stock_approval", "credit_sale_confirmation", "personnel_profile_approval", "new_customer_approval"].includes(notification.type)
+    return Boolean(customerApprovalLabel(notification.type)) || ["stock_approval", "credit_sale_confirmation", "personnel_profile_approval", "new_customer_approval"].includes(notification.type)
       ? "待审批"
       : "待处理";
   }
@@ -300,6 +301,8 @@ function notificationTypeKey(notification: StationNotification): string {
 }
 
 function notificationTypeLabel(notification: StationNotification): string {
+  const customerLabel = customerApprovalLabel(notification.type);
+  if (customerLabel) return customerLabel;
   if (notification.type === "sold_fish_condition") return "订单鱼只状态";
   if (notification.type === "stock_approval") {
     return {
@@ -608,6 +611,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
   const [loadedStockDetailNotificationId, setLoadedStockDetailNotificationId] = useState("");
   const [selectedProfileApproval, setSelectedProfileApproval] = useState<StationNotification | null>(null);
   const [selectedNewCustomerApproval, setSelectedNewCustomerApproval] = useState<StationNotification | null>(null);
+  const [selectedCustomerApproval, setSelectedCustomerApproval] = useState<StationNotification | null>(null);
   const [selectedOwnerAssignment, setSelectedOwnerAssignment] = useState<StationNotification | null>(null);
   const [profileDecision, setProfileDecision] = useState<"approve" | "reject" | null>(null);
   const [profileNote, setProfileNote] = useState("");
@@ -666,7 +670,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
   const hasFacetFilters = Boolean(startDate || endDate || typeFilter !== "all" || senderFilter !== "all");
   const reading = useNotificationReadingPosition(readingState, !loading && !notificationLoadError,
     filteredNotifications,
-    Boolean(proofNotification || selectedApproval || selectedProfileApproval || selectedNewCustomerApproval || selectedOwnerAssignment));
+    Boolean(proofNotification || selectedApproval || selectedProfileApproval || selectedNewCustomerApproval || selectedCustomerApproval || selectedOwnerAssignment));
 
   const loadNotifications = useCallback(async (silent = false) => {
     const session = captureNewCustomerSession();
@@ -1367,6 +1371,13 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
                           {pending && notification.canApprove === true ? "审核新客首单" : "查看新客申请"}
                         </Button>
                       )}
+                      {customerApprovalLabel(notification.type) && notification.approvalRequestId && (
+                        <Button type="button" className="min-h-11" variant={pending && notification.canApprove ? "default" : "outline"}
+                          onClick={() => { setSelectedCustomerApproval(notification); void markRead(notification); }}>
+                          <FileUser className="size-4" />
+                          {pending && notification.canApprove ? (notification.type === "mini_point_approval" ? "审批积分调整" : "审批客服转移") : "查看申请"}
+                        </Button>
+                      )}
                       {notification.type === "order_owner_assignment" && notification.orderId && notification.ownerAssignmentRequestId && (
                         <Button variant={pending && notification.notificationRole === "assignee" ? "default" : "outline"} className="!min-h-[44px]" onClick={() => { setSelectedOwnerAssignment(notification); void markRead(notification); }}>
                           <UserRound className="size-4" aria-hidden="true" />{pending && notification.notificationRole === "assignee" ? "确认负责人" : "查看转交申请"}
@@ -1434,6 +1445,14 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
           </DialogFooter>}
         </DialogContent>
       </Dialog>
+
+      {selectedCustomerApproval && <CustomerApprovalNotice
+        key={selectedCustomerApproval.id}
+        notice={selectedCustomerApproval}
+        onCloseAutoFocus={reading.onCloseAutoFocus}
+        onClose={() => setSelectedCustomerApproval(null)}
+        onRefresh={() => { notifyNotificationRefresh(); void loadNotifications(true); }}
+      />}
 
       <Dialog open={!!selectedOwnerAssignment} onOpenChange={nextOpen => { if (!nextOpen) setSelectedOwnerAssignment(null); }}>
         <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">

@@ -199,7 +199,8 @@ function PointsManagementSession({ customers }: { customers: Customer[] }) {
     setPointsDraft("");
     setReasonDraft("");
     setSaveError("");
-    if (outcome === "pending") toast.success("申请已提交，管理员审核通过后积分生效");
+    window.dispatchEvent(new CustomEvent("fishroom:notifications-refresh"));
+    if (outcome === "pending") toast.success("申请已提交，管理员可在站内信审批，通过后积分入账");
     else if (outcome === "approved") toast.success(`申请已通过，${pointNumber.format(attempt.points)} 积分已入账`);
     else toast.info("申请已被驳回，积分未入账");
   }, [setPendingTicket]);
@@ -562,6 +563,7 @@ function PointRequestReview({ customersById, onBusyChange, onDetail }: {
   const completeReview = async (request: PointRequest, controller: AbortController, current: () => boolean) => {
     setSelected(request); setUncertain(false); setUncertainAction(null); setError("");
     setRequests(items => items.map(item => item.id === request.id ? request : item));
+    window.dispatchEvent(new CustomEvent("fishroom:notifications-refresh"));
     toast.success(request.status === "approved" ? "审核通过，积分已入账" : "已驳回，积分未入账");
     try {
       const response = await fetch(`${pointsPath}/${encodeURIComponent(request.customerId)}`, { headers: authJsonHeaders(), cache: "no-store", signal: controller.signal });

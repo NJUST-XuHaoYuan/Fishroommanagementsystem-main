@@ -573,7 +573,12 @@ test("salespeople can request an assigned or unassigned member for themselves on
     assert.equal(await ownerId("reject"), "bob");
     assert.equal(ok(await s.list("bob")).requests.find(row => row.id === request.id).status, "approved");
     assert.equal(ok(await s.lookup("reject", "bob")).miniProgramBound, true);
-    assert.deepEqual(await s.appState(), before);
+    const after = await s.appState();
+    const unrelated = state => ({ ...state, notifications: state.notifications.filter(n => n.approvalRequestId !== request.id) });
+    assert.deepEqual(unrelated(after), unrelated(before));
+    const notices = after.notifications.filter(n => n.approvalRequestId === request.id);
+    assert.ok(notices.some(n => n.recipientUsername === "bob" && n.notificationRole === "requester"));
+    assert.ok(notices.every(n => n.type === "customer_service_approval" && n.status === "completed" && n.resolution === "approved"));
     status(await s.review("admin", request.id), 409);
     status(await s.create("alice", "reject", "after", "2026-11-12"), 403);
     const created = ok(await s.create("bob", "reject", "after", "2026-11-12", { expectedServiceOwnerId: "bob" })).order;
@@ -743,12 +748,17 @@ test("new customer archives bind their creator before the first order, authentic
     const owners = await s.owners();
     status(await removeCustomers("bob", "mistake"), 409);
     const { request } = ok(await s.apply("alice", "handover", "bob"));
+    const submitted = await s.appState();
+    const alerts = submitted.notifications.filter(n => n.approvalRequestId === request.id);
+    assert.ok(alerts.some(n => n.recipientUsername === "admin" && n.status === "pending" && n.type === "customer_service_approval"));
+    assert.deepEqual(submitted.notifications.filter(n => n.approvalRequestId !== request.id), before.notifications || []);
+    assert.deepEqual({ ...before, notifications: submitted.notifications }, submitted);
     const pending = await s.requests("handover");
     assert.deepEqual(pending.map(row => [row.id, row.status]), [[request.id, "pending"]]);
     status(await removeCustomers("alice", "handover"), 409);
     // A failed multi-delete must also roll back the otherwise removable owner's deletion.
     status(await removeCustomers("alice", "mistake", "handover"), 409);
-    assert.deepEqual(await s.appState(), before);
+    assert.deepEqual(await s.appState(), submitted);
     assert.deepEqual(await s.owners(), owners);
     assert.deepEqual(await s.requests("handover"), pending);
     ok(await removeCustomers("alice", "mistake"));
