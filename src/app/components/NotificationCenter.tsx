@@ -1141,8 +1141,8 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
 
   return (
     <>
-      <div ref={reading.rootRef} tabIndex={-1} onClickCapture={event => reading.rememberAction(event.target)} className="mx-auto flex w-full max-w-6xl flex-col gap-4 outline-none">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div ref={reading.rootRef} tabIndex={-1} onClickCapture={event => reading.rememberAction(event.target)} className="fr-inbox fr-stack w-full outline-none">
+        <div className="fr-page-head">
           <h1 className="fishroom-page-title">站内信中心</h1>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => void loadNotifications()} disabled={loading}>
@@ -1163,7 +1163,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
         </div>
 
         <div className="fishroom-card overflow-hidden">
-          <div role="group" aria-label="消息状态" className="flex gap-1 overflow-x-auto border-b px-2 sm:gap-4 sm:px-4">
+          <div role="group" aria-label="消息状态" className="fr-inbox-tabs flex overflow-x-auto border-b">
             {filters.map((item) => (
               <Button
                 key={item.value}
@@ -1180,7 +1180,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
               </Button>
             ))}
           </div>
-          <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_auto] lg:items-end">
+          <div className="fr-inbox-filters fr-grid">
             <div className="grid gap-1.5">
               <label className="text-xs font-medium text-muted-foreground" htmlFor="notification-start-date">
                 开始日期
@@ -1232,7 +1232,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
             <Button
               type="button"
               variant="ghost"
-              className="col-span-2 w-full lg:col-span-1 lg:w-auto"
+              className="justify-self-end"
               disabled={!hasFacetFilters}
               onClick={() => {
                 reading.clearPosition();
@@ -1248,7 +1248,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
         </div>
 
         <div className="fishroom-card overflow-hidden">
-          <div className="flex min-h-11 items-center justify-between gap-3 border-b bg-muted/30 px-4 py-2">
+          <div className="fr-inbox-heading flex items-center justify-between border-b">
             <div className="text-sm font-semibold">
               {filters.find((item) => item.value === filter)?.label}消息
             </div>
@@ -1296,18 +1296,18 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
                   <div
                     key={notification.id}
                     data-notification-id={notification.id}
-                    className={`px-4 py-4 sm:px-5 ${notification.readAt ? "bg-card" : "bg-sky-50/60"}`}
+                    className="fr-inbox-row fr-grid" data-unread={!notification.readAt}
                   >
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="fr-inbox-info">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          {!notification.readAt && <span className="size-2 shrink-0 rounded-full bg-sky-500"><span className="sr-only">未读</span></span>}
-                          <div className="text-sm font-semibold text-foreground">{notification.title}</div>
-                          <Badge variant="secondary" className="font-normal">
+                          {!notification.readAt && <span className="fr-unread-dot"><span className="sr-only">未读</span></span>}
+                          <div className="text-[15px] font-semibold text-foreground">{notification.title}</div>
+                          <Badge variant="secondary" className="fr-inbox-type font-normal">
                             {notificationTypeLabel(notification)}
                           </Badge>
                         </div>
-                        <div className="mt-1.5 text-sm leading-6 text-muted-foreground">{notification.message}</div>
+                        <div className="mt-1 text-sm leading-6 text-secondary-foreground">{notification.message}</div>
                         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                           <span>{formatNotificationTime(notification.updatedAt || notification.createdAt)}</span>
                           <span className="inline-flex items-center gap-1">
@@ -1340,7 +1340,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
                         {notificationResultLabel(notification)}
                       </Badge>
                     </div>
-                    <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                    <div className="fr-inbox-actions">
                       {!notification.readAt && (
                         <Button variant="ghost" size="sm" onClick={() => void markRead(notification)}>
                           <Check className="size-3.5" />标为已读

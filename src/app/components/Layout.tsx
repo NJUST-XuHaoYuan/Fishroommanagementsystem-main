@@ -152,7 +152,7 @@ function SaveStatus({ saveStatus }: { saveStatus: Props["saveStatus"] }) {
 
 function Brand() {
   return (
-    <div className="fishroom-brand flex items-center gap-3 px-3.5">
+    <div className="fishroom-brand flex items-center gap-[12px] px-[16px]">
       <div className="fishroom-brand-mark size-12 shrink-0">
         <img src={brandLogo} alt="Marine Forest" className="size-full object-contain" />
       </div>
@@ -283,7 +283,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
   const renderNav = () => (
     <>
       <Brand />
-      <nav aria-label="系统导航" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3">
+      <nav aria-label="系统导航" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {canAccessDashboard(user) && (
           <button
             onClick={() => navigate("dashboard")}
@@ -307,7 +307,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
           aria-current={view === "notifications" ? "page" : undefined}
           className={navButtonClass(view === "notifications")}
         >
-          <span className="flex min-w-0 items-center gap-3">
+          <span className="flex min-w-0 items-center gap-[12px]">
             <Inbox className="size-4 shrink-0" />
             <span>站内信中心</span>
           </span>
@@ -384,7 +384,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
           </>
         )}
       </nav>
-      <div className="fishroom-sidebar-footer shrink-0 border-t bg-sidebar px-3 py-2.5">
+      <div className="fishroom-sidebar-footer shrink-0 border-t bg-sidebar px-[16px] py-3">
         <div className="flex flex-col gap-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 px-2">
             <div title={currentAccount?.name || user.username} className="max-w-[calc(100%-4.5rem)] truncate text-sm font-semibold">{currentAccount?.name || user.username}</div>
@@ -444,7 +444,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
       </Sheet>
 
       <main className="flex-1 flex min-h-0 min-w-0 flex-col overflow-hidden">
-        <header className="fishroom-topbar sticky top-0 z-30 flex min-h-[4.25rem] items-center justify-between gap-3 px-3 py-2 text-sm lg:px-5">
+        <header className="fishroom-topbar sticky top-0 z-30 flex items-center justify-between gap-3 py-2 text-sm">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <Button
               variant="ghost"
@@ -506,7 +506,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
           </div>
         </header>
         <div
-          className="fishroom-content min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 sm:p-4 lg:p-5"
+          className="fishroom-content min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
           data-testid="app-scroll-region"
           data-view={view}
         >

@@ -2321,8 +2321,8 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div className="fr-stack">
+      <div className="fr-page-head">
         <div>
           <h2>财务台账</h2>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -2456,7 +2456,7 @@ export function FinanceView({ onOpenOrder, openOrderRequest, onOpenOrderRequestH
             ) : (
               <>
                 <div className="hidden overflow-x-auto rounded-lg border bg-card md:block">
-                  <table className="w-full min-w-[1180px] text-sm [&_td]:px-2.5 [&_th]:whitespace-nowrap [&_th]:px-2.5">
+                  <table className="fr-ledger-orders w-full min-w-[1140px] text-sm [&_td]:px-2.5 [&_th]:whitespace-nowrap [&_th]:px-2.5">
                     <colgroup>
                       <col style={{ width: permission.isAdmin ? "10%" : "18%" }} />
                       <col style={{ width: "16%" }} />

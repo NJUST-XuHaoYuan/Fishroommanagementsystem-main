@@ -513,8 +513,8 @@ function CustomerList() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="fr-stack">
+      <div className="fr-page-head fr-customer-head">
         <div>
           <h2>客户管理</h2>
           <p className="text-sm text-muted-foreground">仅 B 端客户下批发单可免绑小程序。其他客户建单前请先关联会员。老客请使用原档案，避免重复建档。</p>

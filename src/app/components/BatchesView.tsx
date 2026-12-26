@@ -326,7 +326,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const selectedBatch = detailVisible ? state.batches.find(batch => batch.id === requestedDetail?.batchId) : undefined;
 
   return (
-    <div className="purchase-batches flex min-w-0 flex-col gap-4">
+    <div className="purchase-batches fr-stack">
       {detailVisible && requestedDetail ? <BatchDetailsView key={`${requestedDetail.siteId}:${requestedDetail.batchId}`}
         batchId={requestedDetail.batchId} siteId={requestedDetail.siteId} onBack={() => openFishDetails(null)}
         batchIdentity={selectedBatch}
@@ -345,7 +345,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
             </div>
           )}</>}
       /> : <>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="fr-page-head">
         <h2>采购批次管理</h2>
         <p className="text-sm text-muted-foreground">
           销售净额不含运费和包装费。账单匹配后，平台收入计入已核销回款（不扣平台费用）。
@@ -389,6 +389,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           { key: "arrivalDate", title: "到货日期", width: "10rem", render: (r) => <div className="space-y-1 whitespace-nowrap tabular-nums"><div>实际 {r.arrivalDate}</div>{arrivalDisplay(r)}</div> },
           {
             key: "totalCost",
+            align: "right",
             title: "采购成本",
             width: "7rem",
             render: (r) => (
@@ -402,12 +403,14 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           },
           {
             key: "salesNet",
+            align: "right",
             title: <span className="whitespace-nowrap" title="商品售价减订单折扣和报损退款调整，不含运费与包装费">销售净额</span>,
             width: "7rem",
             render: (r) => <span className="whitespace-nowrap font-medium tabular-nums">{metricText(r.id, "salesNet")}</span>,
           },
           {
             key: "pendingReceived",
+            align: "right",
             title: <span className="whitespace-nowrap" title="订单中已登记但尚未核销的商品净回款；负数表示待核销退款">待核销回款</span>,
             width: "7rem",
             render: (r) => (
@@ -418,6 +421,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
           },
           {
             key: "verifiedReceived",
+            align: "right",
             title: <span className="whitespace-nowrap" title="已核销收款减已核销退款；抖店匹配账单后采用平台收入">已核销回款</span>,
             width: "7rem",
             render: (r) => <span className="whitespace-nowrap font-medium text-emerald-700 tabular-nums">{metricText(r.id, "verifiedReceived")}</span>,

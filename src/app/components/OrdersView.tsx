@@ -6937,7 +6937,7 @@ function NewOrderDialog({
                     <span className="new-order-source-icon flex size-11 shrink-0 items-center justify-center rounded-lg"><SourceIcon className="size-5" aria-hidden="true" /></span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2"><span className="text-base font-semibold">{choice.label}</span>{choice.value !== "批发" && <span className="text-xs opacity-85">零售</span>}</span>
-                      <span className="mt-1 block text-xs leading-5 opacity-90">{choice.description}</span>
+                      <span className="mt-1 block text-xs leading-5 text-muted-foreground">{choice.description}</span>
                     </span>
                     {source === choice.value ? <Check className="size-4 shrink-0" aria-hidden="true" /> : <ChevronRight className="size-4 shrink-0" aria-hidden="true" />}
                   </button>;
@@ -8009,9 +8009,10 @@ export function OrdersView({
   };
 
   if (isMobile) return (
-    <div className="orders-management flex flex-col gap-4" data-mobile-orders="create-only">
-      <section className="space-y-3 rounded-xl border bg-card p-4">
-        <div><h2 className="text-lg font-semibold">手机开单</h2><p className="mt-1 text-sm text-muted-foreground">在手机上新建和查看订单。收银和发货请到电脑端办理。</p></div>
+    <div className="orders-management fr-stack" data-mobile-orders="create-only">
+      <section className="fr-phone-order-head">
+        <h2 className="fishroom-page-title">手机开单</h2>
+        <p className="text-sm text-muted-foreground">在手机上新建和查看订单。收银和发货请到电脑端办理。</p>
         {permission.canCreate && <Button type="button" className="min-h-[44px] w-full gap-2" onClick={() => setNewOpen(true)}><Plus className="size-5" />新建订单</Button>}
       </section>
       <section ref={mobileListRef} aria-label="查看订单" className="space-y-3">
@@ -8021,12 +8022,14 @@ export function OrdersView({
           {mobileVisibleOrders.map(order => {
             const customer = getCustomer(order.customerId);
             const names = [...new Set(order.items.map(item => mobileProductById.get(item.productId)?.name || item.productId))];
-            return <button key={order.id} type="button" aria-label={`查看订单 ${order.orderNo}`} className="block w-full space-y-2 bg-card p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-muted/50" onClick={() => { setDetailInitialTab("info"); setViewOrder(order); }}>
-              <div className="flex items-center justify-between gap-3"><span className="font-semibold">{order.orderNo}</span><ChevronRight className="size-4 shrink-0 text-muted-foreground" /></div>
+            return <button key={order.id} type="button" aria-label={`查看订单 ${order.orderNo}`} className="fr-phone-order w-full bg-card text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-muted/50" onClick={() => { setDetailInitialTab("info"); setViewOrder(order); }}>
+              <span className="font-semibold">{order.orderNo}</span>
+              <strong className="justify-self-end text-base tabular-nums">¥{calcAmountDue(order, state.shipments).toFixed(2)}</strong>
+              <ChevronRight className="size-4 text-muted-foreground" />
               <p className="break-words text-sm">{customer?.name || (isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户")}<span className="ml-2 text-xs text-muted-foreground">{order.isWholesaleOrder ? "批发" : orderSourceLabel(order.source)}</span></p>
-              <p className="line-clamp-2 text-xs text-muted-foreground">{names.slice(0, 3).join("、")}{names.length > 3 ? "等" : ""} · {order.items.length} 条</p>
-              <div className="flex items-center justify-between gap-3 text-sm"><span className="text-xs text-muted-foreground">{order.date}</span><strong className="tabular-nums">¥{calcAmountDue(order, state.shipments).toFixed(2)}</strong></div>
-              <OrderStatusTags order={order} shipments={state.shipments} />
+              <span className="justify-self-end text-xs text-muted-foreground">{order.date}</span>
+              <p className="col-span-full line-clamp-2 text-xs text-muted-foreground">{names.slice(0, 3).join("、")}{names.length > 3 ? "等" : ""} · {order.items.length} 条</p>
+              <OrderStatusTags order={order} shipments={state.shipments} className="col-span-full mt-1" />
             </button>;
           })}
         </div> : <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">{mobileSearch ? "没有找到相关订单" : "暂无订单"}</p>}
@@ -8038,7 +8041,7 @@ export function OrdersView({
   );
 
   return (
-    <div className="orders-management flex flex-col gap-4">
+    <div className="orders-management fr-stack">
       {personalWorkspace ? <>
         <SalesWorkbenchToolbar tab={salesTodo} onTabChange={setSalesTodo} counts={salesTodoCounts} search={mobileSearch} onSearchChange={setMobileSearch} onRefresh={() => setFollowupAttempt(value => value + 1)} />
         {salesTodo !== "followup" && followups.error && <p role="status" className="text-sm text-muted-foreground">回访待办暂时无法加载，请在「待回访」中重试；收款和发货待办仍可处理。</p>}

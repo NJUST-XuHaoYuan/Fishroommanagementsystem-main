@@ -34,8 +34,8 @@ export function OperationLogsView() {
   }, [module, q, state.operationLogs]);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
+    <div className="fr-stack">
+      <div className="fr-page-head">
         <h2>操作日志</h2>
         <p className="text-sm text-muted-foreground">{filtered.length > 100 ? `共 ${filtered.length} 条，显示最新 100 条` : `共 ${filtered.length} 条记录`}</p>
       </div>

@@ -91,7 +91,7 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
   };
 
   const planChoices = (
-    <div className="inline-flex items-center rounded-lg bg-muted p-1" role="group" aria-label="发货计划快捷筛选">
+    <div className="fr-segments inline-flex items-center rounded-lg bg-muted p-1" role="group" aria-label="发货计划快捷筛选">
       <Button type="button" size="sm" className="h-9 px-3" variant={!hasPlannedDates ? "default" : "ghost"} aria-pressed={!hasPlannedDates} onClick={props.onClearPlannedDates}>不限</Button>
       <Button type="button" size="sm" className="h-9 px-3" variant={props.quickShip === "today" ? "default" : "ghost"} aria-pressed={props.quickShip === "today"} onClick={() => props.onQuickShipChange(props.quickShip === "today" ? "" : "today")} title={`当前场地预计今天发货 ${props.todayCount} 单，包含已发货订单`}>
         今天
@@ -106,10 +106,10 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
   );
 
   return (
-    <section className="flex min-w-0 flex-col gap-3" aria-label="订单查找与筛选">
+    <section className="fr-order-tools flex min-w-0 flex-col gap-3" aria-label="订单查找与筛选">
       <h1 className="sr-only">订单管理</h1>
-      <div className="min-w-0 rounded-xl border bg-card">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-4">
+      <div className="fr-order-panel fishroom-card min-w-0">
+        <div className="fr-order-head flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b">
           <nav className="-mb-px flex gap-5 sm:gap-7" aria-label="订单范围">
             {([["mine", "我的订单", UserRound], ["all", "全部订单", UsersRound]] as const).filter(([value]) => !props.personalWorkspace || value === "mine").map(([value, label, Icon]) => (
               <button
@@ -140,10 +140,10 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
             </div>
           )}
         </div>
-        <div id={scopePanelId} role="region" aria-labelledby={`${scopePanelId}-${props.scope}`} className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3">
+        <div id={scopePanelId} role="region" aria-labelledby={`${scopePanelId}-${props.scope}`} className="fr-order-filters fr-grid">
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="订单状态">
             <span className="text-sm text-muted-foreground">完成状态</span>
-            <div className="flex min-w-0 flex-1 items-center rounded-lg bg-muted p-1 sm:flex-none">
+            <div className="fr-segments flex min-w-0 items-center rounded-lg bg-muted p-1">
               {([["all", "全部状态"], ["active", "未完成"], ["completed", "已完成"]] as const).map(([value, label]) => (
                 <button
                   key={value}
@@ -163,7 +163,7 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
             <span className="shrink-0 text-sm text-muted-foreground">预计发货</span>
             {planChoices}
           </div>
-          <div className="ml-auto flex min-w-0 flex-[1_1_26rem] items-center gap-2">
+          <div className="fr-order-search flex min-w-0 items-center gap-2">
             <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
               <Input value={props.search} onChange={event => props.onSearchChange(event.target.value)} placeholder="订单号、鱼号、库存 ID、客户或商品" aria-label="搜索订单" className="fishroom-control h-10 pl-9 pr-9" />

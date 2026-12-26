@@ -645,8 +645,8 @@ export function ProductsView() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-start justify-between">
+    <div className="fr-stack">
+      <div className="fr-page-head">
         <div>
           <h2>商品管理</h2>
           <p className="text-sm text-muted-foreground">管理商品规格、产地、图片和定价</p>

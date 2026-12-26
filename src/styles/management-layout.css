@@ -1,0 +1,220 @@
+/* Shared layout for staff pages. Use the same gutters for filters, lists and
+   charts. Public pages and the standalone workbenches keep their own scale. */
+.fr-page-head h2 + p {
+  margin-top: 4px;
+  line-height: 20px;
+}
+.fr-page-head > :first-child { min-width: 0; }
+.fr-page-head > :last-child:not(:first-child) { max-width: 100%; }
+.fishroom-admin-shell .fishroom-nav-button:is(:focus-visible, :hover):not(.is-active) {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.fishroom-sidebar .fishroom-nav-title { line-height: 16px; }
+.fishroom-admin-shell :where(input, textarea)::placeholder {
+  color: var(--muted-foreground);
+  opacity: 1;
+}
+.fr-table-tools { align-items: center; gap: 8px var(--fr-gap); }
+.fr-table-tools > * { grid-column: 1 / -1; }
+.fr-data-table .fishroom-table-shell { min-width: 0; }
+.fr-data-table thead th { height: 44px; line-height: 18px; }
+.fr-data-table tbody td { height: 52px; vertical-align: middle; }
+.fr-data-table tbody td { overflow-wrap: break-word; }
+.fr-data-table table tr > :first-child { padding-left: var(--fr-inset); }
+.fr-data-table table tr > :last-child { padding-right: var(--fr-inset); }
+.fr-data-table .fishroom-card { padding: var(--fr-inset); }
+/* Keep detailed records accessible while the amounts scroll horizontally. */
+@media (max-width: 1500px) {
+  .orders-management .fr-data-table .fr-actions-cell,
+  .fr-ledger-orders tr > :last-child:not([colspan]) {
+    position: sticky;
+    right: 0;
+    z-index: 1;
+    background-color: var(--card);
+    box-shadow: -1px 0 var(--border);
+  }
+  .orders-management .fr-data-table th.fr-actions-cell,
+  .fr-ledger-orders thead tr > :last-child { background-color: #f7f9fa; }
+  .orders-management .fr-data-table tbody tr:hover .fr-actions-cell,
+  .fr-ledger-orders tbody tr:hover > :last-child { background-color: #f3faf9; }
+}
+@media (min-width: 640px) {
+  .fr-table-tools > div { grid-column: span 5; }
+  .fr-table-tools > button { grid-column: -4 / -1; justify-self: end; }
+}
+@media (min-width: 1200px) {
+  .fr-table-tools > div { grid-column: span 6; }
+}
+@media (min-width: 1600px) {
+  .fr-table-tools > div { grid-column: span 5; }
+}
+
+/* Align order scope, list and creation actions, even when search wraps. */
+.fr-order-panel { container-type: inline-size; }
+.fr-order-head { padding-inline: var(--fr-inset); }
+.fr-order-head nav button { min-height: 56px; padding-inline: 0; }
+.fr-order-filters {
+  padding: 12px var(--fr-inset);
+  align-items: center;
+  row-gap: 12px;
+}
+.fr-order-filters > * { grid-column: 1 / -1; }
+.fr-order-filters .fr-segments {
+  flex: 1;
+  padding: 3px;
+  min-height: var(--fr-control);
+}
+.fr-order-filters .fr-segments button {
+  flex: 1;
+  height: auto;
+  min-height: calc(var(--fr-control) - 6px);
+  padding: 4px 8px;
+}
+.fr-order-search :is(input, button[data-slot]) { height: var(--fr-control); }
+@container (min-width: 660px) {
+  .fr-order-filters > :nth-child(-n + 2) { grid-column: span calc(var(--fr-columns) / 2); }
+}
+@container (min-width: 1070px) {
+  .fr-order-filters > :first-child { grid-column: span 3; }
+  .fr-order-filters > :nth-child(2) { grid-column: span 4; }
+  .fr-order-filters > .fr-order-search { grid-column: span 5; }
+}
+.fr-phone-order-head, .fr-phone-order {
+  display: grid;
+  align-items: center;
+  gap: 4px 8px;
+  grid-template-columns: minmax(0, 1fr) auto 16px;
+  overflow-wrap: anywhere;
+}
+.fr-phone-order-head {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 8px;
+}
+.fr-phone-order-head > p { grid-column: 1 / -1; }
+.fr-phone-order-head > button { grid-row: 1; grid-column: 2; }
+.fr-phone-order { padding: var(--fr-inset); }
+.fr-phone-order > svg { grid-column: 3; grid-row: 1 / span 2; }
+
+/* Inbox. One row per request, with a dedicated action column on wide screens. */
+.fr-inbox-tabs { gap: var(--fr-gap); padding-inline: var(--fr-inset); }
+.fr-inbox-tabs > button { padding-inline: 0; min-height: 44px; }
+.fr-inbox-filters {
+  padding: var(--fr-inset);
+  align-items: end;
+  row-gap: 12px;
+}
+.fr-inbox-filters > div { grid-column: span 2; min-width: 0; }
+.fr-inbox-filters > button { grid-column: 1 / -1; }
+.fr-inbox-filters :is(input, button) { min-width: 0; height: var(--fr-control); }
+.fr-inbox-heading {
+  padding: 8px var(--fr-inset);
+  background: var(--muted);
+  min-height: 40px;
+}
+.fr-inbox-row {
+  position: relative;
+  align-items: center;
+  padding: 16px var(--fr-inset);
+  overflow-wrap: anywhere;
+}
+.fr-inbox-row[data-unread="true"] { background: color-mix(in srgb, var(--accent) 28%, var(--card)); }
+.fr-inbox-info, .fr-inbox-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 8px;
+  min-width: 0;
+}
+.fr-inbox-info { align-items: flex-start; }
+.fr-inbox-info > [data-slot="badge"] { align-self: flex-start; }
+.fr-inbox-filters input[type="date"] { padding-inline: 8px; }
+.fr-inbox-actions { align-items: center; flex-wrap: wrap; justify-content: end; }
+.fr-inbox-actions:empty { display: none; }
+.fr-inbox-type { color: var(--muted-foreground); padding: 0; border: 0; background: none; }
+.fr-unread-dot {
+  position: absolute;
+  left: calc(var(--fr-inset) / 2 - 3px);
+  margin-top: 1px;
+  width: 6px;
+  height: 6px;
+  background: var(--primary);
+  border-radius: 50%;
+}
+@media (min-width: 768px) {
+  .fr-inbox-info { grid-column: span 5; }
+  .fr-inbox-actions { grid-column: span 3; }
+  .fr-inbox-info > [data-slot="badge"] { align-self: center; }
+}
+@media (min-width: 1200px) {
+  .fr-inbox-filters > div:nth-child(n+3) { grid-column: span 3; }
+  .fr-inbox-filters > button { grid-column: span 2; }
+  .fr-inbox-info { grid-column: span 8; }
+  .fr-inbox-actions { grid-column: span 4; }
+}
+@media (max-width: 639px) {
+  .fr-inbox-tabs { justify-content: space-between; gap: 12px; }
+  .fr-inbox-filters { row-gap: 8px; padding-block: 12px 4px; }
+  .fr-inbox-row { row-gap: 8px; }
+  .fr-inbox-info .fr-inbox-type { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .fr-inbox-info > [data-slot="badge"] { padding: 2px 6px; }
+  .fr-inbox-actions button { min-height: 44px; }
+  .fr-inbox-row .fr-inbox-actions > button:first-child:not(:only-child) { margin-right: auto; }
+  .fr-inbox .fr-page-head { gap: 8px; }
+}
+@media (max-width: 359px) {
+  .fr-inbox-filters > div:has(input[type="date"]) { grid-column: 1 / -1; }
+  .fr-inbox .fr-page-head > div { width: 100%; }
+  .fr-inbox .fr-page-head button { flex: 1; }
+}
+
+/* A shared, wrapping tank rack avoids cutting through a sub-tank on phones. */
+.fr-tank-group { padding: var(--fr-inset); gap: 12px; }
+.fr-tanks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 244px), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.fr-tank-group h3 { font-size: 16px; line-height: 24px; font-weight: 600; }
+.fr-stock-tools { padding: 12px var(--fr-inset); }
+.fr-stock-views [data-slot="toggle-group-item"] { min-height: var(--fr-control); }
+.fr-stock-tools > :last-child > button { height: var(--fr-control); }
+.fr-daily [role="tabpanel"], .fr-daily [data-slot="tabs"] { gap: var(--fr-gap); }
+.fr-daily .fr-daily-tools {
+  top: calc(-1 * var(--fr-edge));
+  padding: 12px;
+  gap: 8px;
+  box-shadow: 0 1px 2px rgb(20 56 71 / 4%);
+}
+.fr-daily-tools [aria-pressed] { min-height: var(--fr-control); }
+.fr-care-grid { padding-top: 12px; }
+.fr-care-grid > button { grid-column: 1 / -1; padding: 12px; }
+.fr-care-grid > button > span { row-gap: 8px; }
+.fr-readings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 124px), 1fr));
+  gap: 12px;
+  color: var(--muted-foreground);
+  line-height: 20px;
+}
+@media (min-width: 1200px) {
+  .fr-care-grid > :first-child { grid-column: span 4; }
+  .fr-care-grid > :last-child { grid-column: span 8; }
+}
+@media (max-width: 639px) {
+  .fr-customer-head > div:last-child { gap: 8px; }
+  .fr-stock-views, .fr-stock-actions, .fr-stock-tools > div { width: 100%; }
+  .fr-stock-views { justify-content: space-between; gap: 8px; }
+  .fr-stock-views [data-slot="toggle-group"] { width: auto; }
+  .fr-stock-actions, .fr-stock-tools > div { gap: 8px; }
+  .fr-stock-actions > button { flex: 1 0 auto; gap: 4px; padding-inline: 6px; }
+  .fr-daily-tools input::placeholder { font-size: 14px; }
+  .fr-stock-tools, .fr-daily .fr-daily-tools { padding: 8px; gap: 8px; }
+  .fr-stock-tools > div:first-child > button { width: 100%; }
+  .fr-stock-tools > div:last-child { justify-content: space-between; }
+  .fr-stock-tools > div:last-child > button { flex: 1 0 auto; max-width: 100%; }
+  .fr-care-grid { gap: 8px; }
+  .fr-care-grid > button { padding: 10px; }
+  .fr-tank-group { padding: 12px; }
+  .fr-readings { gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

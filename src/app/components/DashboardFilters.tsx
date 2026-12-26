@@ -26,29 +26,29 @@ export function DashboardDateFilter({ value, today, onChange }: {
   };
   const changed = draft.startDate !== value.startDate || draft.endDate !== value.endDate;
   return (
-    <div className="mb-4">
-      <form className="overview-date-range grid items-end gap-2" onSubmit={(event) => { event.preventDefault(); apply(draft); }}>
+    <div className="overview-period">
+      <form className="overview-date-range" onSubmit={(event) => { event.preventDefault(); apply(draft); }}>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           开始日期
           <input type="date" required aria-label="销售开始日期" aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
             value={draft.startDate} onChange={(event) => { setDraft({ ...draft, startDate: event.target.value }); setError(""); }}
-            className="fishroom-control h-[2.65rem] w-full min-w-0 rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
+            className="fishroom-control w-full min-w-0 rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
           结束日期
           <input type="date" required aria-label="销售结束日期" aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
             value={draft.endDate} onChange={(event) => { setDraft({ ...draft, endDate: event.target.value }); setError(""); }}
-            className="fishroom-control h-[2.65rem] w-full min-w-0 rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
+            className="fishroom-control w-full min-w-0 rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring" />
         </label>
-        <Button type="submit" variant={changed ? "default" : "outline"} className="h-[2.65rem]" disabled={!changed}>应用日期</Button>
         <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-          快捷范围
-          <select aria-label="销售快捷范围" value="" className="fishroom-control h-[2.65rem] min-w-0 cursor-pointer rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          <span className="overview-quick-label">快捷范围</span>
+          <select aria-label="销售快捷范围" value="" className="fishroom-control min-w-0 cursor-pointer rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             onChange={(event) => { if (event.target.value) apply(resolveDashboardDateRange({ financeDays: Number(event.target.value) }, today)); }}>
             <option value="" disabled>选择天数</option>
             {[14, 30, 90, 180, 365, 730].map((days) => <option key={days} value={days}>近 {days} 天</option>)}
           </select>
         </label>
+        <Button type="submit" variant={changed ? "default" : "outline"} disabled={!changed}>应用日期</Button>
       </form>
       {error ? <p id={errorId} role="alert" className="mt-2 text-xs text-destructive">{error}</p>
         : <p className="mt-2 text-xs text-muted-foreground">{changed && <strong className="mr-2 text-primary">点击「应用日期」更新</strong>}日期含首尾，最多 {MAX_DASHBOARD_DAYS} 天，同步筛选销售、人员成交额和损耗趋势。</p>}
@@ -66,10 +66,10 @@ export function DashboardSalespersonFilter({ options, series, automatic, onChang
   const selected = new Set(selectedNames);
   const filtered = options.filter((option) => option.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="overview-people flex flex-wrap items-center">
       <Popover open={open} onOpenChange={(value) => { setOpen(value); if (!value) setSearch(""); }}>
         <PopoverTrigger asChild>
-          <Button type="button" size="sm" variant="outline" className="h-9 gap-2">
+          <Button type="button" size="sm" variant="outline" className="gap-2">
             <SlidersHorizontal className="size-4" />选择人员 <span className="rounded bg-muted px-1.5 tabular-nums">{selectedNames.length}</span>
           </Button>
         </PopoverTrigger>

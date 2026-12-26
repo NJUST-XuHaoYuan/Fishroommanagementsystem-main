@@ -17,6 +17,7 @@ type Column<T> = {
   title: ReactNode | ((visibleRows: T[]) => ReactNode);
   render?: (row: T) => ReactNode;
   width?: string;
+  align?: "left" | "right";
 };
 
 type Props<T> = {
@@ -136,9 +137,9 @@ export function DataTable<T extends { id: string }>({
   };
 
   return (
-    <div ref={tableRootRef} className="flex flex-col gap-4">
-      {!hideToolbar && <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative min-w-0 flex-1 sm:max-w-lg">
+    <div ref={tableRootRef} className="fr-data-table fr-stack">
+      {!hideToolbar && <div className="fr-table-tools fr-grid">
+        <div className="relative min-w-0">
           <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
           <Input
             value={q}
@@ -166,13 +167,13 @@ export function DataTable<T extends { id: string }>({
                 <th
                   key={c.key}
                   scope="col"
-                  className="px-3 py-3 text-left text-xs font-semibold whitespace-nowrap first:pl-4"
+                  className={`px-3 py-3 text-xs font-semibold whitespace-nowrap first:pl-4 ${c.align === "right" ? "text-right" : "text-left"}`}
                   style={c.width ? { width: c.width } : undefined}
                 >
                   {typeof c.title === "function" ? c.title(slice) : c.title}
                 </th>
               ))}
-              {actions && <th scope="col" style={{ width: actionWidth }} className="w-40 px-4 py-3 text-right text-xs font-semibold">操作</th>}
+              {actions && <th scope="col" style={{ width: actionWidth }} className="fr-actions-cell w-40 px-4 py-3 text-right text-xs font-semibold">操作</th>}
             </tr>
           </thead>
           <tbody>
@@ -193,11 +194,11 @@ export function DataTable<T extends { id: string }>({
                   onDoubleClick={() => onRowDoubleClick?.(row)}
                 >
                   {columns.map((c, index) => (
-                    <td key={c.key} className={`px-3 py-2.5 text-sm first:pl-4 ${index === 0 ? "font-medium text-foreground" : ""}`}>
+                    <td key={c.key} className={`px-3 py-2.5 text-sm first:pl-4 ${c.align === "right" ? "text-right tabular-nums" : ""} ${index === 0 ? "font-medium text-foreground" : ""}`}>
                       {c.render ? c.render(row) : String((row as any)[c.key] ?? "")}
                     </td>
                   ))}
-                  {actions && <td className="px-4 py-2.5 text-right">{actions(row)}</td>}
+                  {actions && <td className="fr-actions-cell px-4 py-2.5 text-right">{actions(row)}</td>}
                 </tr>
               ))
             )}

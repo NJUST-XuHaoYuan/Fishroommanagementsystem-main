@@ -255,8 +255,8 @@ export function SpeciesView() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
+    <div className="fr-stack">
+      <div className="fr-page-head">
         <div>
           <h2>物种管理</h2>
           <p className="text-sm text-muted-foreground">维护物种基础信息并选择后台已配置的小类</p>

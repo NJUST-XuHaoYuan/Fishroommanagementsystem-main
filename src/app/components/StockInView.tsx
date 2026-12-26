@@ -779,10 +779,10 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
     });
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="fr-stock fr-stack">
       {receiving && <BatchReceivingDialog key={`${activeSiteId}:${state.user?.username}:${receiving.subTankId}`} initialSubTankId={receiving.subTankId} onClose={() => setReceiving(null)} />}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
+      <div className="fr-page-head">
+        <div className="fr-stock-views flex min-w-0 flex-wrap items-center gap-3">
           <h2>库存明细</h2>
           <ToggleGroup
             type="single"
@@ -804,13 +804,13 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="fr-stock-actions flex flex-wrap items-center gap-2">
           <StockTransferPoolButton refreshKey={state.stock} />
           {(permission.canCreate || permission.canDelete) && <InventoryAdjustmentDialog />}
           {permission.canCreate && <Button onClick={() => setReceiving({ subTankId: "" })}><Plus aria-hidden="true" />从批次入库</Button>}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3">
+      <div className="fr-stock-tools flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3">
         <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-2 sm:basis-80">
           <div className="relative w-full sm:min-w-64 sm:flex-1 sm:max-w-lg">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
@@ -868,13 +868,13 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
             </div>
           )}
           {filteredGroups.map((g) => (
-          <Card key={g.id} className="gap-3 p-3 sm:p-4">
+          <Card key={g.id} className="fr-tank-group gap-3 p-3 sm:p-4">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <h3 className="text-base">{g.name}</h3>
               <div className="text-xs text-muted-foreground">{g.location}</div>
             </div>
-            {/* 子缸横向排列，溢出滚动 */}
-            <div className="flex flex-row gap-3 overflow-x-auto pb-1">
+            {/* 子缸按可用宽度排列，窄屏自动换行 */}
+            <div className="fr-tanks">
               {g.subTanks.map((t) => {
                 const items = stockBySub(t.id);
                 const grouped = groupByProduct(items);
@@ -882,7 +882,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                 const selectableIds = selectableItems(items).map((item) => item.id);
                 const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id));
                 return (
-                  <div key={t.id} className="bg-white rounded-md border flex flex-col min-w-[220px] flex-shrink-0">
+                  <div key={t.id} className="bg-white rounded-md border flex min-w-0 flex-col">
                     {/* 子缸标题行 */}
                     <div className="flex items-center justify-between rounded-t-md border-b bg-muted/50 px-3 py-2">
                       <div className="flex items-center gap-2">

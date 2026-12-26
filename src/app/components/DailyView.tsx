@@ -1292,7 +1292,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   const STATUS_ORDER: StockStatus[] = ["sick", "feeding", "healthy"];
 
   return (
-    <div ref={dailyViewRef} className="flex flex-col gap-3">
+    <div ref={dailyViewRef} className="fr-daily fr-stack">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <h2>日常管理</h2>
@@ -1308,7 +1308,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
           <div
             role="region"
             aria-label="缸位操作与筛选"
-            className="sticky -top-3 z-[25] flex max-h-[calc(var(--fishroom-viewport-height,100dvh)*0.55)] shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto rounded-xl border bg-card p-2 shadow-sm sm:-top-4 sm:gap-2 sm:p-3 lg:-top-5"
+            className="fr-daily-tools sticky z-[25] flex max-h-[calc(var(--fishroom-viewport-height,100dvh)*0.55)] shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto rounded-xl border bg-card"
           >
             {canBatchSelect && (
               <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:gap-2">
@@ -1458,7 +1458,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
               const visibleStockItems = subTanks.flatMap(t => stockBySub(t.id));
               const visibleStockCount = visibleStockItems.length;
               return (
-              <Card key={g.id} className="gap-3 p-3 sm:p-4">
+              <Card key={g.id} className="fr-tank-group gap-3 p-3 sm:p-4">
                 <div className="grid gap-2.5">
                   <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-start md:justify-between">
                     <button
@@ -1483,7 +1483,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                     </button>
                     <TankFishSummary items={visibleStockItems} products={state.products} filtered={anyFilter} groupName={g.name} />
                   </div>
-                  <div className="grid gap-2 border-t pt-2.5 lg:grid-cols-[minmax(21rem,1fr)_minmax(0,2fr)] lg:gap-3">
+                  <div className="fr-care-grid fr-grid border-t">
                     <button
                       type="button"
                       aria-label={`${g.name}最新养护，查看养护记录${permission.canCreate ? "或录入" : ""}`}
@@ -1526,7 +1526,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                           </span>
                         </span>
                         {latestWaterValues.length > 0 ? (
-                          <span className="grid gap-x-3 gap-y-2.5 leading-relaxed text-slate-700 [grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))]">
+                          <span className="fr-readings">
                             {latestWaterValues.map(({ measurement, measuredAt }) => (
                               <span key={measurement.parameterId} className="grid min-w-0 content-start gap-0.5 break-words [overflow-wrap:anywhere]">
                                 <span>
@@ -1545,9 +1545,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                     </button>
                   </div>
                 </div>
-                {/* 子缸横向排列，溢出滚动 */}
+                {/* 与库存共用子缸网格 */}
                 {isGroupExpanded && (
-                <div id={`daily-group-${g.id}`} className="flex flex-row gap-2.5 overflow-x-auto pb-0.5">
+                <div id={`daily-group-${g.id}`} className="fr-tanks">
                   {subTanks.map((t) => {
                     const items = stockBySub(t.id);
                     const allItems = state.stock.filter((s) =>
@@ -1559,7 +1559,7 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
                     const visibleIds = items.map((item) => item.id);
                     const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
                     return (
-                      <div key={t.id} className="flex min-w-[208px] flex-shrink-0 flex-col overflow-hidden rounded-lg border border-slate-300 bg-white">
+                      <div key={t.id} className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-slate-300 bg-white">
                         {/* 子缸标题行 */}
                         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/80 px-2.5 py-1.5">
                           <div className="flex items-center gap-2">
