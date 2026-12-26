@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
 let server, ui, media;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({
+    configFile: false,
+    resolve: { alias: { "./ui/dialog": fileURLToPath(new URL("./test-support/inline-dialog.mjs", import.meta.url)) } },
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, entries: [] },
+    esbuild: { jsx: "automatic" },
+  });
   ui = await server.ssrLoadModule("/src/app/components/MediaPreviewDialog.tsx");
   media = await server.ssrLoadModule("/src/app/utils/media.ts");
 });
@@ -95,8 +102,19 @@ test("explicit downloads never finish with a stale login session", async () => w
 }));
 
 test("video preview remains streamed, inline and controlled; close removes its source and no preview opens a window", async () => {
+  const src = "/uploads/original/videos/abc123.mp4";
+  const markup = renderToStaticMarkup(createElement(ui.MediaPreviewDialog, {
+    open: true, onOpenChange() {}, items: [{ type: "video", src }],
+  }));
+  const videos = markup.match(/<video\b[^>]*>/g) ?? [];
+  assert.equal(videos.length, 1);
+  assert.ok(videos[0].includes(`src="${src}"`));
+  assert.match(videos[0], / controls=/);
+  assert.match(videos[0], / playsinline=/i);
+  assert.match(videos[0], / preload="metadata"/);
+  assert.doesNotMatch(videos[0], / autoplay\b/i);
   const source = await readFile(new URL("./MediaPreviewDialog.tsx", import.meta.url), "utf8");
-  assert.match(source, /<MediaVideo src=\{item.src\} controls playsInline preload="metadata" autoPlay=\{false\}/);
+  assert.match(source, /<MediaVideo\b[^>]*\sallowCompatibilityFallback(?=\s|\/>)/);
   assert.match(source, /video.pause\(\); video.removeAttribute\("src"\); video.load\(\)/);
   assert.match(source, /document.querySelectorAll\("video"\).forEach\(video => video.pause\(\)\)/);
   assert.match(source, /\{open && <MediaPreviewContent/);

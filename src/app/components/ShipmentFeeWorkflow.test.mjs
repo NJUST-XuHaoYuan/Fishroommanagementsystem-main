@@ -1,13 +1,20 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
 let server, orders;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({
+    configFile: false,
+    resolve: { alias: { "./ui/dialog": fileURLToPath(new URL("./test-support/inline-dialog.mjs", import.meta.url)) } },
+    server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, entries: [] },
+    esbuild: { jsx: "automatic" },
+  });
   orders = await server.ssrLoadModule("/src/app/components/OrdersView.tsx");
 });
 after(async () => { await server?.close(); });
@@ -77,8 +84,13 @@ test("order workflow independently saves during outbound and after receipt, only
   const complete = source.slice(source.indexOf("const completeOrder ="), source.indexOf("const markShipmentDelivered ="));
   assert.match(complete, /completionChecks\.find\(\(check\) => !check\.complete\)/);
   assert.match(complete, /if \(unmetCheck\).*return false/);
-  assert.match(source, /id: "freight", label: "运费信息齐全", complete: !pendingActualShippingFee/);
-  assert.match(source, /id: "finance", label: "收退款已核验并结清", complete: completionFinancial\.canComplete/);
+  assert.match(source, /id: "freight",[^{}]*complete: !pendingActualShippingFee,/);
+  assert.match(source, /const completionFinancial = orderCompletionFinancialCheck\(order \?\? \{\}, amountDue\)/);
+  const finance = source.match(/\{\s*id: "finance",[^{}]*\}/)?.[0];
+  assert.ok(finance, "order completion must include the financial check");
+  assert.match(finance, /complete: completionFinancial\.canComplete,/);
+  assert.match(finance, /target: "cashier"/);
+  assert.match(finance, /completionFinancial\.reasons\.map/);
   assert.match(source, /onShipmentAction=\{permission\.canUpdate && !\["completed", "cancelled"\]\.includes\(order\.status\)/);
   assert.match(source, /onEditShipmentFee && canEditShipmentActualShippingFee\(sh, orderShippingFeeMode\(order\), order\.status\)/);
   assert.match(source, /postOrderApi\("shipments\/actual-shipping-fee", payload\)/);
@@ -158,8 +170,13 @@ test("exported shipment actual-fee cells distinguish pending from recorded amoun
   }
 });
 
+const verified = {
+  version: 1, shippingTimeStatus: "known", actualShippedAt: "2026-11-19T10:00:00",
+  receiptStatus: "received", actualDeliveredAt: "2026-11-20T10:00:00",
+  reason: "核对", updatedAt: "2026-11-20T11:00:00", operator: "admin",
+};
+
 test("corrected shipment status preserves the action entry while retaining pending evidence labels", () => {
-  const verified = { version: 1, shippingTimeStatus: "known", actualShippedAt: "2026-11-19T10:00:00", receiptStatus: "received", actualDeliveredAt: "2026-11-20T10:00:00", reason: "核对", updatedAt: "2026-11-20T11:00:00", operator: "admin" };
   for (const correction of [verified, { ...verified, shippingTimeStatus: "unknown", actualShippedAt: undefined, receiptStatus: "unknown", actualDeliveredAt: undefined }]) {
     const shipment = { id: "sh1", status: "shipped", fulfillmentCorrection: correction };
     const interactive = renderToStaticMarkup(createElement(orders.ShipmentStatusBadge, { shipment, onClick() {} }));
@@ -172,11 +189,43 @@ test("corrected shipment status preserves the action entry while retaining pendi
   }
 });
 
-test("shipment and receipt actions consult their own evidence rather than blocking every corrected record", async () => {
+test("shipment and receipt actions consult their own evidence rather than blocking every corrected record", () => {
+  function buttons(status, fulfillmentCorrection, saving = false) {
+    const html = renderToStaticMarkup(createElement(orders.ShipmentActionDialog, {
+      open: true, saving, order: { id: "o1", status: "confirmed", shippingFeeMode: "prepaid" },
+      shipment: { id: "sh1", status, shipMethod: "express", fulfillmentCorrection },
+    }));
+    return html.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
+  }
+  function assertDisabled(controls, label, disabled) {
+    const button = controls.find(button => button.includes(label));
+    assert.ok(button, label);
+    assert.equal(button.includes(' disabled=""'), disabled, label);
+  }
+  for (const [correction, blockShipping, blockReceipt] of [
+    [undefined, false, false],
+    [verified, false, false],
+    [{ ...verified, receiptStatus: "unknown", actualDeliveredAt: undefined }, false, true],
+    [{ ...verified, shippingTimeStatus: "unknown", actualShippedAt: undefined }, true, true],
+  ]) {
+    const outbound = buttons("outbound", correction);
+    assertDisabled(outbound, "保存凭证", false);
+    assertDisabled(outbound, "确认发货", blockShipping);
+    assertDisabled(buttons("shipped", correction), "客户已正常收货", blockReceipt);
+  }
+  const busy = buttons("outbound", verified, true);
+  assertDisabled(busy, "保存凭证", true);
+  assertDisabled(busy, "保存中", true);
+  assertDisabled(buttons("shipped", verified, true), "客户已正常收货", true);
+});
+
+test("confirming dispatch uses saved packing evidence and keeps dispatch and receipt checks independent", async () => {
   const source = await readFile(new URL("./OrdersView.tsx", import.meta.url), "utf8");
   const dialog = source.slice(source.indexOf("function ShipmentActionDialog("), source.indexOf("function ReportDamageDialog("));
-  assert.match(dialog, /onClick=\{confirmShipment\} disabled=\{actionLocked \|\| !editableOrder \|\| Boolean\(shipmentFulfillmentState\(shipment\)\?\.shippingTimePending\)\}/);
-  assert.match(dialog, /onClick=\{\(\) => onDelivered\(shipment\)\}[\s\S]*?disabled=\{actionLocked \|\| Boolean\(shipmentFulfillmentState\(shipment\)\?\.pending\)\}/);
+  assert.match(dialog, /savePackingProof\(false\)/);
+  assert.match(dialog, /savePackingProof\(true\)/);
+  assert.match(dialog, /const updated = await onSavePackingProof\([\s\S]*?if \(confirmAfterSave\) await onConfirmShipment\(updated, nextSaved\.photos, nextSaved\.videos\)/);
+  assert.match(dialog, /onDelivered\(shipment\)/);
   const deliver = source.slice(source.indexOf("const markShipmentDelivered ="), source.indexOf("const saveShipmentActualShippingFee ="));
   assert.match(deliver, /if \(shipmentFulfillmentState\(shipment\)\?\.pending\) return toast\.error/);
   assert.doesNotMatch(deliver, /if \(shipment\.fulfillmentCorrection\)/);

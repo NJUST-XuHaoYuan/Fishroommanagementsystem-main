@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { readFile } from "node:fs/promises";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
 const names = ["DailyView", "OrdersView", "BatchDetailsView", "LossRecordsView", "ShipmentProofDialog"];
@@ -48,8 +50,32 @@ test("draft photo/video preview does not wrap removal or upload controls in the 
     assert.match(source[name], /<\/MediaPreviewTrigger>\s*<button[^]*?setLossProof\(/);
     assert.match(source[name], /uploadOriginalMedia/);
   }
-  assert.match(source.OrdersView, /<\/MediaPreviewTrigger>\s*<button[^]*?onChange\(images\.filter\(/);
   assert.match(source.DailyView, /<\/MediaPreviewTrigger>\s*<button[^]*?setBatchRecord\(/);
+});
+
+test("order proofs have separate preview and removal buttons, even when edits are locked", async () => {
+  const { OrderProofUploader } = await vite.ssrLoadModule("/src/app/components/OrderProofUploader.tsx");
+  assert.match(source.OrdersView, /<ProofUploader\b[^>]*images=\{packingProof\}/);
+  const images = ["/uploads/first.jpg", "/uploads/second.jpg"];
+  for (const disabled of [false, true]) {
+    const html = renderToStaticMarkup(createElement(OrderProofUploader, { images, disabled, onChange() {} }));
+    const buttons = html.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
+    for (const button of buttons) assert.doesNotMatch(button, /<button\b[^>]*>[\s\S]*?<(?:button|input)\b/);
+    for (const [index, src] of images.entries()) {
+      const preview = buttons.find(button => button.includes('aria-label="预览凭证 ' + (index + 1) + '"'));
+      const remove = buttons.find(button => button.includes('aria-label="删除凭证 ' + (index + 1) + '"'));
+      assert.ok(preview?.includes(src) && preview.includes('aria-haspopup="dialog"'));
+      assert.doesNotMatch(preview, / disabled=/);
+      assert.ok(remove);
+      assert.doesNotMatch(remove, /aria-haspopup=/);
+      assert.equal(remove.includes(' disabled=""'), disabled);
+    }
+    for (const label of ["添加图片凭证", "粘贴截图"]) {
+      const upload = buttons.find(button => button.includes(label));
+      assert.ok(upload);
+      assert.equal(upload.includes(' disabled=""'), disabled);
+    }
+  }
 });
 
 test("batch history resolves media and passes the underlying bio record identity to video downloads", () => {
