@@ -218,3 +218,23 @@
   .fr-tank-group { padding: 12px; }
   .fr-readings { gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* The customer summary and its order history share the same dialog gutter. */
+.order-customer-detail { overflow-wrap: anywhere; }
+.order-customer-account > div { padding-inline: var(--fr-inset); min-width: 0; }
+.order-customer-account > div + div { border-inline-start: 1px solid var(--border); }
+.order-customer-account dt { font-size: 0.8125rem; line-height: 1.25rem; color: var(--muted-foreground); }
+.order-customer-account dd { font-weight: 600; line-height: 1.5rem; margin-top: 4px; }
+.order-customer-row {
+  grid-template-columns: 11rem 6rem minmax(0, 1fr) minmax(7rem, max-content);
+  column-gap: 16px;
+  padding-inline: 16px;
+}
+.order-customer-status > span { display: flex; }
+@media (max-width: 767px) {
+  .order-customer-account > div:nth-child(3) { border-inline-start: 0; }
+  .order-customer-account > div { padding-inline: 12px; }
+  .order-customer-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto); padding-inline: 12px; column-gap: 8px; }
+  .order-customer-amount { grid-row: 1; grid-column: 2; }
+  .order-customer-byline, .order-customer-status { grid-column: 1 / -1; }
+}

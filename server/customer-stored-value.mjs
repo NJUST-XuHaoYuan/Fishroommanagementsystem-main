@@ -125,6 +125,12 @@ async function accounts(client, stateId, customerId = null) {
   return rows.map(row => ({ ...row, balanceFen: Number(row.balanceFen) }));
 }
 
+export async function storedValueSummary(client, stateId, customerId) {
+  if (!validId(customerId)) fail(400, "请选择有效的客户档案");
+  const [account] = await accounts(client, stateId, customerId);
+  return account?.enabled ? { enabled: true, balanceFen: account.balanceFen } : { enabled: false, balanceFen: null };
+}
+
 function publicRequest(row, actor) {
   const own = row.requested_by_id === actor.id;
   const details = own || actor.accessRole === "admin";

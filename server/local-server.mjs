@@ -9161,7 +9161,8 @@ const handleStoredValue = createStoredValueHandler({
 const handleCustomerService = createCustomerServiceHandler({
   pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
   isBoundForOrder: miniMemberships.isBoundForOrder, serviceLinkKey: miniMemberships.serviceLinkKey,
-  linkedMembers: client => miniProgramAppId ? miniMemberships.activeMembers(client) : [],
+  linkedMembers: (client, customerId = null) => miniProgramAppId ? miniMemberships.activeMembers(client, customerId) : [],
+  readPoints: miniMemberships.readPoints,
 });
 
 const handlePaymentProofApi = createPaymentProofHandler({

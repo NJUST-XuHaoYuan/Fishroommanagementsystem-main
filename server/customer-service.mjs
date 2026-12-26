@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { resolveNewCustomerOrderOwner } from "./new-customer-approval.mjs";
 import { selectCustomerServiceOwners } from "./customer-service-selection.mjs";
+import { storedValueSummary } from "./customer-stored-value.mjs";
 
 // Finance adds verification duties without taking away an employee's sales
 // permissions. Membership links and customer handoffs use the same eligibility.
@@ -363,7 +364,26 @@ export async function miniServiceContact(pool, stateId, appId, session) {
   return { serviceName: text(owner?.name), serviceWechatId: owner?.wechat_id ?? "" };
 }
 
-export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder, linkedMembers, serviceLinkKey }) {
+// Membership lookup, point management and stored value have separate permissions.
+// Omit restricted fields, and reserve null for an authorized, absent account.
+async function customerAccountSummary({ client, stateId, actor, hasPermission, linkedMembers, readPoints }, customerId, bound) {
+  const summary = { customerId };
+  const canReadPoints = hasPermission(actor, "customers", "update");
+  if (canReadPoints || canServeSalesCustomers(actor, hasPermission)) {
+    const [member] = bound ? await linkedMembers(client, customerId) : [];
+    if (bound && (member?.id !== customerId || !member.memberNo)) fail(409, "会员关联已变化，请重新查看");
+    summary.memberNo = member?.memberNo ?? null;
+  }
+  if (canReadPoints) {
+    summary.points = bound ? (await readPoints(client, [customerId])).get(customerId).points : null;
+  }
+  if (canReadPoints || hasPermission(actor, "finance", "update")) {
+    summary.storedValue = await storedValueSummary(client, stateId, customerId);
+  }
+  return summary;
+}
+
+export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPermission, readBody, sendJson, isBoundForOrder, linkedMembers, readPoints, serviceLinkKey }) {
   const path = "/api/customers/service-owners";
   const reviewPath = /^\/api\/customers\/service-owners\/requests\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/review$/i;
   return async (req, res, url) => {
@@ -374,6 +394,11 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
     try {
       if (personal && (url.search || !["GET", "POST"].includes(req.method))) fail(400, "客服微信号仅支持本人查看或修改");
       const listing = (personal || url.pathname === path) && req.method === "GET";
+      const includeAccount = url.searchParams.get("include") === "account";
+      if (url.searchParams.has("include") && (!listing || !includeAccount ||
+          url.searchParams.getAll("include").length !== 1 || url.searchParams.getAll("customerId").length !== 1)) {
+        fail(400, "请选择一个客户档案查看账户信息");
+      }
       const submitting = url.pathname === path + "/requests" && req.method === "POST";
       const reviewing = req.method === "POST" && reviewPath.exec(url.pathname);
       if (!personal && !listing && !submitting && !reviewing) fail(400, "请选择有效的客服操作");
@@ -406,15 +431,20 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
         // Order forms only need the selected customer's assignment. Do not
         // include transfer reasons, candidates or unrelated customer records.
         const customerId = requiredId(url.searchParams.get("customerId"));
-        if (!customers.get(customerId)) fail(409, "客户档案不存在或不唯一，请重新选择");
+        const customer = customers.get(customerId);
+        if (!customer || (includeAccount && customer.id !== customerId)) fail(409, "客户档案不存在或不唯一，请重新选择");
         const { rows } = await client.query(`SELECT owner_id, owner_name FROM customer_service_owners
           WHERE state_id=$1 AND customer_id=$2`, [stateId, customerId]);
         const bindings = rows.map(row => ({ customerId, ownerId: row.owner_id,
           ownerName: nameOf(people.get(row.owner_id)) || row.owner_name, isMine: row.owner_id === actor.id }));
         const miniProgramBound = await isBoundForOrder(client, customerId);
+        const accountSummary = includeAccount ? await customerAccountSummary(
+          { client, stateId, actor, hasPermission, linkedMembers, readPoints }, customerId, miniProgramBound,
+        ) : null;
         await client.query("COMMIT");
         reply(200, { ok: true, bindings, miniProgramBound,
-          ...(isWholesaleCustomer(customers.get(customerId)) ? { isWholesaleCustomer: true } : {}) });
+          ...(accountSummary ? { accountSummary } : {}),
+          ...(isWholesaleCustomer(customer) ? { isWholesaleCustomer: true } : {}) });
         return true;
       }
       const candidates = new Map();

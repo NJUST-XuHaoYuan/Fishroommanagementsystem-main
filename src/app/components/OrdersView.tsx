@@ -8,6 +8,7 @@ import {
 } from "../store";
 import { DataTable } from "./common";
 import { OrdersToolbar } from "./OrdersToolbar";
+import { OrderCustomerDetail, orderOwnerName } from "./OrderCustomerDetail";
 import { SalesWorkbenchToolbar, SalesWorkbenchOrderList } from "./SalesWorkbenchToolbar";
 import { OrderFollowupPanel } from "./OrderFollowupPanel";
 import { readOrderFollowupSummary, salesCollectionRemaining, salesPendingShipment, type FollowupSummaryRow, type SalesTodoKind } from "../utils/salesWorkbench";
@@ -58,7 +59,7 @@ import {
   Fish, CheckCircle, XCircle, Eye, ShoppingCart, Plus, Trash2,
   ChevronDown, Check, Truck, X, MapPin, AlertTriangle,
   Camera, Clock, PackageCheck, Download, Video, ArrowRightLeft,
-  Phone, MessageCircle, UserRound, RotateCcw, Search,
+  MessageCircle, RotateCcw, Search,
   ChevronLeft, ChevronRight, Loader2, Tag, Gavel,
   CircleDollarSign, UploadCloud,
 } from "lucide-react";
@@ -209,11 +210,6 @@ function historicalOrderPaymentMethodId(orderId: string): string {
   return `historical-order-${orderId}`;
 }
 
-function customerTypeLabel(type?: CustomerType) {
-  if (type === "B") return "B端（批发）";
-  if (type === "C") return "C端（零售）";
-  return "未设置";
-}
 
 function effectiveOrderAddress(order?: Pick<Order, "shippingAddress"> | null, customer?: Pick<Customer, "address"> | null) {
   return String(order?.shippingAddress ?? "").trim() || String(customer?.address ?? "").trim();
@@ -1741,136 +1737,6 @@ function CreateCustomerDialog({
         <DialogFooter>
           <Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>取消</Button>
           <Button disabled={saving} onClick={submit}>{saving ? "正在保存…" : "保存客户"}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// ─── Customer Detail ──────────────────────────────────────────────────────────
-
-function CustomerDetailDialog({
-  customer,
-  open,
-  onOpenChange,
-  orders,
-  shipments,
-}: {
-  customer: Customer | null;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  orders: Order[];
-  shipments: Shipment[];
-}) {
-  const customerOrders = useMemo(() => {
-    if (!customer) return [];
-    return orders
-      .filter((order) => order.customerId === customer.id)
-      .sort((a, b) => b.date.localeCompare(a.date));
-  }, [customer, orders]);
-
-  const totalDue = customerOrders.reduce((sum, order) => sum + calcAmountDue(order, shipments), 0);
-  const activeCount = customerOrders.filter((order) => order.status !== "completed" && order.status !== "cancelled").length;
-  const completedCount = customerOrders.filter((order) => order.status === "completed").length;
-  const recentOrders = customerOrders.slice(0, 5);
-
-  const field = (label: string, value?: string) => (
-    <div className="rounded-lg border bg-muted/20 px-3 py-2">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="mt-1 min-h-5 break-words text-sm font-medium">{value || "—"}</div>
-    </div>
-  );
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <span className="flex size-9 items-center justify-center rounded-full bg-sky-100 text-sky-700">
-              <UserRound className="size-5" />
-            </span>
-            <span>{customer?.name ?? "客户详情"}</span>
-          </DialogTitle>
-        </DialogHeader>
-
-        {customer && (
-          <div className="grid gap-4">
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="rounded-lg border bg-card p-3">
-                <div className="text-xs text-muted-foreground">订单总数</div>
-                <div className="mt-1 text-2xl font-semibold">{customerOrders.length}</div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  未完成 {activeCount} · 已完成 {completedCount}
-                </div>
-              </div>
-              <div className="rounded-lg border bg-card p-3">
-                <div className="text-xs text-muted-foreground">累计订单应收</div>
-                <div className="mt-1 text-2xl font-semibold text-sky-700">{money(totalDue)}</div>
-                <div className="mt-1 text-xs text-muted-foreground">按当前订单金额计算</div>
-              </div>
-            </div>
-
-            <div className="grid gap-3 md:grid-cols-2">
-              {field("类型", customerTypeLabel(customer.customerType))}
-              {field("来源", customer.source)}
-              {field("添加时间", customer.addedDate)}
-              <div className="rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-xs text-muted-foreground">手机号</div>
-                <div className="mt-1 flex min-h-5 items-center gap-1.5 break-words text-sm font-medium">
-                  <Phone className="size-3.5 text-muted-foreground" />
-                  {customer.phone || "—"}
-                </div>
-              </div>
-              <div className="rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-xs text-muted-foreground">微信号</div>
-                <div className="mt-1 flex min-h-5 items-center gap-1.5 break-words text-sm font-medium">
-                  <MessageCircle className="size-3.5 text-muted-foreground" />
-                  {customer.wechat || "—"}
-                </div>
-              </div>
-              <div className="rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-xs text-muted-foreground">抖音号</div>
-                <div className="mt-1 flex min-h-5 items-center gap-1.5 break-words text-sm font-medium">
-                  <Video className="size-3.5 text-muted-foreground" />
-                  {customer.douyin || "—"}
-                </div>
-              </div>
-              <div className="rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-xs text-muted-foreground">常用地址</div>
-                <div className="mt-1 flex min-h-5 items-start gap-1.5 break-words text-sm font-medium">
-                  <MapPin className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                  <span>{customer.address || "—"}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="text-xs text-muted-foreground">客户备注</div>
-              <div className="mt-1 min-h-5 whitespace-pre-wrap break-words text-sm">{customer.notes || "—"}</div>
-            </div>
-
-            <div className="rounded-lg border overflow-hidden">
-              <div className="border-b bg-muted/40 px-3 py-2 text-sm font-medium">最近订单</div>
-              {recentOrders.length === 0 ? (
-                <div className="px-3 py-8 text-center text-sm text-muted-foreground">暂无订单</div>
-              ) : (
-                <div className="divide-y">
-                  {recentOrders.map((order) => (
-                    <div key={order.id} className="grid gap-2 px-3 py-2 text-sm md:grid-cols-[1.2fr_0.9fr_0.9fr_0.9fr]">
-                      <span className="font-medium">{order.orderNo}</span>
-                      <span className="text-muted-foreground">{order.date}</span>
-                      <OrderStatusTags order={order} shipments={shipments} />
-                      <span className="font-medium text-sky-700">{money(calcAmountDue(order, shipments))}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -7938,6 +7804,10 @@ export function OrdersView({
                 <div className="text-xs text-muted-foreground">订单应收</div>
                 <div className="mt-0.5 font-semibold text-sky-700">¥{due.toFixed(2)}</div>
               </div>
+              <div>
+                <div className="text-xs text-muted-foreground">订单负责人</div>
+                <div className="mt-0.5 font-medium [overflow-wrap:anywhere]">{orderOwnerName(order, state.personnel ?? [])}</div>
+              </div>
             </div>
 
             <div className="mt-3 rounded-md bg-background px-2.5 py-2 text-xs text-muted-foreground">
@@ -8008,8 +7878,19 @@ export function OrdersView({
     );
   };
 
+  const customerDetail = viewCustomer && <OrderCustomerDetail
+    key={JSON.stringify([viewCustomer.id, activeSiteId, personalWorkspace, state.user?.username, state.user?.role, state.user?.account])}
+    customer={viewCustomer}
+    orders={orderList}
+    amountDue={order => calcAmountDue(order, state.shipments)}
+    renderStatus={order => <OrderStatusTags order={order} shipments={state.shipments} />}
+    onClose={() => setViewCustomerId(null)}
+    onOpenOrder={order => { setViewCustomerId(null); setDetailInitialTab("info"); setViewOrder(order); }}
+  />;
+
   if (isMobile) return (
     <div className="orders-management fr-stack" data-mobile-orders="create-only">
+      {customerDetail}
       <section className="fr-phone-order-head">
         <h2 className="fishroom-page-title">手机开单</h2>
         <p className="text-sm text-muted-foreground">在手机上新建和查看订单。收银和发货请到电脑端办理。</p>
@@ -8022,15 +7903,24 @@ export function OrdersView({
           {mobileVisibleOrders.map(order => {
             const customer = getCustomer(order.customerId);
             const names = [...new Set(order.items.map(item => mobileProductById.get(item.productId)?.name || item.productId))];
-            return <button key={order.id} type="button" aria-label={`查看订单 ${order.orderNo}`} className="fr-phone-order w-full bg-card text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-muted/50" onClick={() => { setDetailInitialTab("info"); setViewOrder(order); }}>
-              <span className="font-semibold">{order.orderNo}</span>
+            return <article key={order.id} className="fr-phone-order relative w-full bg-card text-left active:bg-muted/50">
+              <button type="button" aria-label={`查看订单 ${order.orderNo}`} onClick={() => { setDetailInitialTab("info"); setViewOrder(order); }}
+                className="text-left font-semibold after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring">{order.orderNo}</button>
               <strong className="justify-self-end text-base tabular-nums">¥{calcAmountDue(order, state.shipments).toFixed(2)}</strong>
               <ChevronRight className="size-4 text-muted-foreground" />
-              <p className="break-words text-sm">{customer?.name || (isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户")}<span className="ml-2 text-xs text-muted-foreground">{order.isWholesaleOrder ? "批发" : orderSourceLabel(order.source)}</span></p>
+              <div className="min-w-0 text-sm">
+                {customer ? <button type="button" className="relative z-10 -mx-2 -my-1 min-h-[44px] max-w-full px-2 text-left font-medium text-primary underline-offset-4 hover:underline"
+                  onClick={() => setViewCustomerId(customer.id)}>{customer.name || "客户详情"}</button>
+                  : isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户"}
+                <span className="ml-2 text-xs text-muted-foreground">{order.isWholesaleOrder ? "批发" : orderSourceLabel(order.source)}</span>
+              </div>
               <span className="justify-self-end text-xs text-muted-foreground">{order.date}</span>
-              <p className="col-span-full line-clamp-2 text-xs text-muted-foreground">{names.slice(0, 3).join("、")}{names.length > 3 ? "等" : ""} · {order.items.length} 条</p>
+              <div className="col-span-full flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>订单负责人 <span className="font-medium text-foreground">{orderOwnerName(order, state.personnel ?? [])}</span></span>
+                <span className="line-clamp-2">{names.slice(0, 3).join("、")}{names.length > 3 ? "等" : ""} · {order.items.length} 条</span>
+              </div>
               <OrderStatusTags order={order} shipments={state.shipments} className="col-span-full mt-1" />
-            </button>;
+            </article>;
           })}
         </div> : <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">{mobileSearch ? "没有找到相关订单" : "暂无订单"}</p>}
         {mobileTotalPages > 1 && <nav aria-label="订单分页" className="flex items-center justify-between gap-3"><Button type="button" variant="outline" className="min-h-[44px]" disabled={currentMobilePage <= 1} onClick={() => changeMobilePage(currentMobilePage - 1)}><ChevronLeft className="size-4" />上一页</Button><span className="text-xs text-muted-foreground">{currentMobilePage} / {mobileTotalPages}</span><Button type="button" variant="outline" className="min-h-[44px]" disabled={currentMobilePage >= mobileTotalPages} onClick={() => changeMobilePage(currentMobilePage + 1)}>下一页<ChevronRight className="size-4" /></Button></nav>}
@@ -8235,6 +8125,11 @@ export function OrdersView({
               <span className="text-muted-foreground">—</span>
             ),
           },
+          {
+            key: "contactPerson",
+            title: <span className="whitespace-nowrap">订单负责人</span>,
+            render: r => <span className="block max-w-32 font-medium [overflow-wrap:anywhere]">{orderOwnerName(r, state.personnel ?? [])}</span>,
+          },
           { key: "date", title: "下单日期", render: (r) => <span className="whitespace-nowrap tabular-nums">{r.date}</span> },
           {
             key: "plannedShipDate",
@@ -8407,13 +8302,7 @@ export function OrdersView({
         }}
       />
 
-      <CustomerDetailDialog
-        customer={viewCustomer}
-        open={!!viewCustomerId}
-        onOpenChange={(open) => { if (!open) setViewCustomerId(null); }}
-        orders={orderList}
-        shipments={state.shipments}
-      />
+      {customerDetail}
 
       <AlertDialog open={!!deleteOrder} onOpenChange={(o) => !o && setDeleteOrder(null)}>
         <AlertDialogContent>

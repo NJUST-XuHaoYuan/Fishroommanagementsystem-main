@@ -110,7 +110,7 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
     const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
       method: body ? "POST" : "GET", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
     });
-    if (response.ok && [personalWechatPath, serviceContactPath].includes(endpoint)) {
+    if (response.ok && ([personalWechatPath, serviceContactPath].includes(endpoint) || endpoint.includes("include=account"))) {
       assert.match(response.headers.get("cache-control") ?? "", /no-store/);
     }
     return { status: response.status, body: await response.json() };
@@ -291,6 +291,68 @@ test("personal service WeChat and the current Mini Program customer's approved s
     ok(await s.request("/api/mini/logout", member, {}));
     status(await s.request(serviceContactPath, member), 401);
   });
+});
+
+test("single-customer account summary limits fields by permission and only shows approved balances", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const fixture = fixtureState();
+  fixture.personnel.find(row => row.id === "bob").permissions = {};
+  const s = await startFixture(t, fixture, ["majority", "none"]);
+  const lookup = (customerId, actor) => s.request(path + "?customerId=" + customerId + "&include=account", actor);
+  const summary = async (id, actor = "admin") => {
+    const { accountSummary, ...rest } = ok(await lookup(id, actor));
+    assert.deepEqual(rest, ok(await s.lookup(id, actor)));
+    return accountSummary;
+  };
+  const storedPath = "/api/customers/stored-value/requests";
+  const open = async (customerId, amountFen) => ok(await s.request(storedPath, "viewer", {
+    mutationId: randomUUID(), customerId, amountFen, expectedVersion: 0, kind: "open", reason: "PRIVATE_VALUE_REASON",
+  })).request.id;
+  const approve = async id => ok(await s.request(storedPath + "/" + id + "/review", "admin", { action: "approve" }));
+  const disabled = { enabled: false, balanceFen: null };
+
+  status(await lookup("majority", null), 401);
+  status(await lookup("not-found", "admin"), 409);
+  for (const params of ["include=account", "customerId=tie&customerId=none&include=account", "customerId=tie&include=account&include=account"]) {
+    status(await s.request(path + "?" + params, "admin"), 400);
+  }
+  const mutationId = randomUUID();
+  const { member } = ok(await s.request("/api/customers/mini-points/majority", "viewer", {
+    mutationId, points: 63, reason: "PRIVATE_POINTS_REASON",
+  }));
+  assert.match(member.memberNo, /^MF\d{8}$/);
+  const pending = await open("majority", 12345);
+  const identity = { customerId: "majority", memberNo: member.memberNo };
+  assert.deepEqual(await summary("majority"), { ...identity, points: 0, storedValue: disabled });
+  await approve(pending);
+  ok(await s.request("/api/customers/mini-point-requests/" + mutationId + "/review", "admin", { action: "approve" }));
+  const storedValue = { enabled: true, balanceFen: 12345 };
+  const before = await s.appState();
+  for (const actor of ["admin", "viewer"]) {
+    assert.deepEqual(await summary("majority", actor), { ...identity, points: 63, storedValue });
+  }
+  assert.deepEqual(await summary("majority", "alice"), identity);
+  assert.deepEqual(await summary("majority", "finance"), { ...identity, storedValue });
+  assert.deepEqual(await summary("majority", "finance-only"), { customerId: "majority", storedValue });
+  assert.deepEqual(await summary("majority", "bob"), { customerId: "majority" });
+  assert.deepEqual(await s.appState(), before);
+
+  // Stored value is independent of a current-app membership. Closed and
+  // enabled-but-empty accounts have different meanings even at zero balance.
+  await s.addMembership("tie", { application: "wx00000000000000b2" });
+  await approve(await open("tie", 0));
+  const unbound = { customerId: "tie", memberNo: null, points: null };
+  assert.deepEqual(await summary("tie"), { ...unbound, storedValue: { enabled: true, balanceFen: 0 } });
+  const close = ok(await s.request(storedPath, "viewer", {
+    mutationId: randomUUID(), customerId: "tie", kind: "close", amountFen: 0, expectedVersion: 1, reason: "测试取消",
+  }));
+  await approve(close.request.id);
+  assert.deepEqual(await summary("tie"), { ...unbound, storedValue: disabled });
+  const other = await summary("none");
+  assert.match(other.memberNo, /^MF\d{8}$/);
+  assert.notEqual(other.memberNo, member.memberNo);
+  assert.deepEqual(other, { customerId: "none", memberNo: other.memberNo, points: 0, storedValue: disabled });
 });
 
 test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {

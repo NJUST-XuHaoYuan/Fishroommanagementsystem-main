@@ -3,9 +3,16 @@ import { CheckCircle, LockKeyhole } from "lucide-react";
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { Button } from "./ui/button";
+import { isMemberNumber } from "./MemberNumber";
 
 type ServiceOwner = { ownerId: string; ownerName: string; isMine: boolean };
-type CustomerService = { owner: ServiceOwner | null; miniProgramBound?: boolean; isWholesaleCustomer?: boolean };
+type AccountSummary = {
+  customerId: string;
+  memberNo?: string | null;
+  points?: number | null;
+  storedValue?: { enabled: boolean; balanceFen: number | null };
+};
+type CustomerService = { accountSummary?: AccountSummary; owner: ServiceOwner | null; miniProgramBound?: boolean; isWholesaleCustomer?: boolean };
 type Snapshot = CustomerService & { key: string; error: string };
 type Lookup = CustomerService & { loading: boolean; error: string; retry: () => void };
 
@@ -21,20 +28,36 @@ export function readCustomerService(result: unknown, customerId: string): Servic
   return { ownerId: row.ownerId, ownerName: row.ownerName, isMine: row.isMine };
 }
 
+function isNonnegativeInteger(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 // The membership belongs to the customer, including legacy customers without an owner.
-export function readOrderCustomerLookup(result: unknown, customerId: string): CustomerService {
+export function readOrderCustomerLookup(result: unknown, customerId: string, includeAccount = false): CustomerService {
   const owner = readCustomerService(result, customerId);
   const { miniProgramBound, isWholesaleCustomer } = result as { miniProgramBound?: unknown; isWholesaleCustomer?: unknown };
-  return { owner, miniProgramBound: typeof miniProgramBound === "boolean" ? miniProgramBound : undefined,
+  const service: CustomerService = { owner, miniProgramBound: typeof miniProgramBound === "boolean" ? miniProgramBound : undefined,
     isWholesaleCustomer: isWholesaleCustomer === true };
+  if (!includeAccount) return service;
+
+  // A missing key is permission-restricted. A null value means a confirmed absence.
+  const { accountSummary } = result as { accountSummary?: AccountSummary };
+  const invalid = "客户会员信息不完整，请重试。";
+  if (typeof miniProgramBound !== "boolean" || !accountSummary || accountSummary.customerId !== customerId) throw new Error(invalid);
+  const { memberNo, points, storedValue } = accountSummary;
+  if (memberNo !== undefined && (miniProgramBound ? !isMemberNumber(memberNo) : memberNo !== null)) throw new Error(invalid);
+  if (points !== undefined && (miniProgramBound ? !isNonnegativeInteger(points) : points !== null)) throw new Error(invalid);
+  if (storedValue !== undefined && (typeof storedValue?.enabled !== "boolean" ||
+    (storedValue.enabled ? !isNonnegativeInteger(storedValue.balanceFen) : storedValue.balanceFen !== null))) throw new Error(invalid);
+  return { ...service, accountSummary };
 }
 
 /** Only fetch when selecting a customer. Unchanged historical links keep the order's original owner. */
-export function useOrderCustomerService(customerId: string, scope: string): Lookup {
+export function useOrderCustomerService(customerId: string, scope: string, includeAccount = false): Lookup {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [revision, setRevision] = useState(0);
   const sessionKey = captureNewCustomerSession()?.key;
-  const key = JSON.stringify([customerId, scope, sessionKey, revision]);
+  const key = JSON.stringify([customerId, scope, sessionKey, revision, includeAccount]);
   useEffect(() => {
     setSnapshot(null);
     if (!customerId || !sessionKey) return;
@@ -48,25 +71,26 @@ export function useOrderCustomerService(customerId: string, scope: string): Look
     }, 15000);
     void (async () => {
       try {
-        const response = await fetch(`/api/customers/service-owners?customerId=${encodeURIComponent(customerId)}`, {
+        const response = await fetch(`/api/customers/service-owners?customerId=${encodeURIComponent(customerId)}${includeAccount ? "&include=account" : ""}`, {
           headers: authJsonHeaders(), cache: "no-store", signal: controller.signal,
         });
         const result = await response.json().catch(() => null);
         if (!current()) return;
         if (!response.ok) throw new Error(result?.error || "无法核对客服，请重试。");
-        setSnapshot({ key, ...readOrderCustomerLookup(result, customerId), error: "" });
+        setSnapshot({ key, ...readOrderCustomerLookup(result, customerId, includeAccount), error: "" });
       } catch (error) {
         if (current()) setSnapshot({ key, owner: null, error: error instanceof Error && !(error instanceof TypeError)
           ? error.message : "无法核对客服，请检查网络后重试。" });
       } finally { window.clearTimeout(timeout); }
     })();
     return () => { window.clearTimeout(timeout); controller.abort(); };
-  }, [key, customerId, sessionKey]);
+  }, [key, customerId, sessionKey, includeAccount]);
   const matching = snapshot?.key === key ? snapshot : null;
   return {
     loading: Boolean(customerId && sessionKey && !matching),
     error: customerId && !sessionKey ? "登录已过期，请重新登录。" : matching?.error || "",
     owner: matching?.owner ?? null,
+    accountSummary: matching?.accountSummary,
     miniProgramBound: matching?.miniProgramBound,
     isWholesaleCustomer: matching?.isWholesaleCustomer,
     retry: () => setRevision(value => value + 1),
