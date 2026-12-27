@@ -168,6 +168,35 @@
   line-height: 22px;
 }
 
+/* Align native lettering with the divider on the 100:58 stored-value print. */
+.stored-plate { height: min(58vw, 348px); }
+.stored-print { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stored-plate .account-logo { position: absolute; top: 8.67%; width: 25.4%; height: 43.8%; }
+.stored-plate .account-brand-name,
+.stored-plate .account-status {
+  position: absolute;
+  font-family: var(--display);
+  white-space: nowrap;
+}
+
+.stored-plate .account-brand-name {
+  top: 54.67%;
+  font-size: min(6.43vw, 38.58px);
+  line-height: 1.25;
+  letter-spacing: 0.076em;
+  padding-left: 0.076em;
+}
+
+.stored-plate .account-status {
+  top: 78.08%;
+  margin-top: 0;
+  font-size: min(4.22vw, 25.32px);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.15em;
+  padding-left: 0.15em;
+}
+
 .consent-label,
 .login-consent .login-privacy-link,
 .membership-panel .membership-link {

@@ -44,7 +44,11 @@ function harness(extra = {}) {
 
 test("active stored-value members see exact yuan, including zero, separately from points and outside the profile editor", async () => {
   const { page, auth, calls } = harness();
-  assert.match(template, /membership\.storedBalanceText\}\}" class="account-status">储值会员/);
+  const header = template.match(/<view wx:if="\{\{!checking && membership && membership\.storedBalanceText\}\}" class="account-plate stored-plate">([\s\S]*?)<view wx:else class="account-plate">/)?.[1];
+  assert.ok(header, "show the stored-value cover only after the membership query succeeds");
+  assert.match(header, /src="\/assets\/stored-engraving\.jpg"[^>]*aria-hidden="true"/);
+  assert.match(header, /class="account-status">储值会员</);
+  assert.doesNotMatch(header, /marine-engraving|account-reef/);
   const summary = template.split('class="member-balance"')[1].split('class="profile-section"')[0];
   assert.match(summary, /会员编号[\s\S]*wx:if="\{\{membership\.storedBalanceText\}\}"[\s\S]*储值余额[\s\S]*\{\{membership\.storedBalanceText\}\}[\s\S]*当前积分/);
   for (const [balanceFen, expected] of [[0, "¥0.00"], [1, "¥0.01"], [805, "¥8.05"], [268050, "¥2,680.50"], [9999999999, "¥99,999,999.99"]]) {
