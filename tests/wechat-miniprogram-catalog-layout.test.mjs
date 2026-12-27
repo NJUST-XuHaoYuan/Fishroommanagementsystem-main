@@ -101,21 +101,18 @@ test("guest login stays inside the cover and reading the privacy notice is separ
   assert.match(account, /<button wx:if="\{\{customer \|\| checking\}\}" class="account-row" bindtap="onPrivacyTap"/);
 });
 
-test("the signed-in heading frames the brand with both full-height sides of the shared cover", async () => {
+test("all signed-in accounts and loading states share the eight-fish print while guests keep the login cover", async () => {
   const account = await readFile(new URL("../account/index.wxml", base), "utf8");
   const header = account.match(/<block wx:if="\{\{customer \|\| checking\}\}">([\s\S]*?)<\/block>/)?.[1];
   assert.ok(header);
-  assert.match(header, /class="account-logo"[\s\S]*class="account-identity"[\s\S]*class="account-status"/);
-  assert.match(header, /account-edge-left[\s\S]*account-edge-right/);
-  assert.equal((header.match(/class="account-print" src="\/assets\/marine-engraving\.jpg" mode="widthFix" aria-hidden="true"/g) || []).length, 2);
-  assert.doesNotMatch(header, /assets\/member-|https?:\/\//);
+  assert.match(header, /^\s*<view class="account-plate">\s*<image class="account-print" src="\/assets\/stored-engraving\.jpg" mode="aspectFill" aria-hidden="true"/);
+  assert.match(header, /class="account-logo"[\s\S]*class="account-brand-name"[\s\S]*class="account-status/);
+  assert.equal((header.match(/class="account-plate"/g) || []).length, 1);
+  assert.doesNotMatch(header, /marine-engraving|account-reef|account-edge|https?:\/\//);
+  assert.match(account, /class="account-cover">\s*<image class="cover-art" src="\/assets\/marine-engraving\.jpg"/);
   const accountStyles = await readFile(new URL("../account/index.wxss", base), "utf8");
-  assert.match(accountStyles, /\.account-edge\s*\{[^}]*top: 0;[^}]*bottom: 0;[^}]*overflow: hidden;/);
-  assert.equal((header.match(/class="account-reef account-reef-(?:left|right)" src="\/assets\/marine-engraving\.jpg" mode="widthFix" aria-hidden="true"/g) || []).length, 2);
-  assert.match(accountStyles, /\.account-edge-left \.account-print\s*\{[^}]*left: 0;/);
-  assert.match(accountStyles, /\.account-edge-right \.account-print\s*\{[^}]*right: 0;/);
-  assert.match(accountStyles, /\.account-reef\s*\{[^}]*bottom: 0;/);
-  assert.equal((accountStyles.match(/clip-path: polygon\([^)]*\);/g) || []).length, 4);
+  assert.match(accountStyles, /\.account-plate\s*\{[^}]*height: min\(58vw, 348px\);/);
+  assert.match(accountStyles, /\.account-print\s*\{[^}]*width: 100%;[^}]*height: 100%;/);
 });
 
 test("category tap preserves the existing product route and encodes category keys", async () => {

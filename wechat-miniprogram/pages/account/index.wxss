@@ -78,123 +78,54 @@
   .login-form .login-consent .login-privacy-link { font-size: 13px; }
 }
 
-/* The header and all four cutouts scale with the same 600px page width. */
+/* Keep the lettering aligned with the divider on the 100:58 eight-fish print. */
 .account-plate {
   position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: center;
   align-items: center;
-  height: min(55vw, 330px);
+  height: min(58vw, 348px);
   overflow: hidden;
   background: var(--surface);
 }
 
-/* Plain side crops for renderers without clipping support. */
-.account-edge {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.account-edge-left { left: 0; width: 26.2%; }
-.account-edge-right { right: 0; width: 31.5%; }
-.account-print { position: absolute; top: 0; display: block; width: 300%; }
-.account-edge-left .account-print { left: 0; }
-.account-edge-right .account-print { right: 0; }
-.account-reef { display: none; }
-
-/* The polygons follow the fins in the 820 × 1160 manual cover. The lower
-   pair keeps the coral beneath each fish, with no slivers of adjacent rows. */
-@supports (clip-path: polygon(0 0, 100% 0, 0 100%)) {
-  .account-edge { width: 100%; }
-  .account-print { top: -2%; }
-  .account-edge-left .account-print {
-    width: 97%;
-    clip-path: polygon(0% 0%, 33.41% 0%, 33.41% 18.1%, 14.63% 17.84%, 10.85% 15.69%,
-      8.9% 15.43%, 6.34% 15.52%, 0% 16.47%);
-  }
-  .account-edge-right .account-print {
-    width: 96%;
-    clip-path: polygon(66.46% 0%, 100% 0%, 100% 18.45%, 97.32% 18.53%, 93.05% 18.79%,
-      88.54% 19.57%, 82.68% 19.48%, 79.15% 20.52%, 66.46% 20.26%);
-  }
-  .account-reef {
-    position: absolute;
-    bottom: 0;
-    display: block;
-    pointer-events: none;
-  }
-  .account-reef-left {
-    left: 0;
-    width: 89%;
-    transform: translateY(32.33%);
-    clip-path: polygon(0% 40.95%, 2.93% 40.26%, 6.22% 39.05%, 8.17% 38.28%, 10.73% 37.93%,
-      12.56% 38.02%, 14.27% 39.22%, 15.85% 39.91%, 17.93% 40.78%, 20.73% 41.9%,
-      22.93% 44.05%, 25.49% 46.03%, 32.56% 46.03%, 32.56% 69.14%, 0% 69.14%);
-  }
-  .account-reef-right {
-    right: 0;
-    width: 90.25%;
-    transform: translateY(6.64%);
-    clip-path: polygon(55.24% 74.05%, 65.37% 74.05%, 67.2% 69.31%, 68.54% 68.79%, 70.85% 68.28%,
-      73.17% 68.02%, 75.85% 68.02%, 79.76% 68.28%, 82.44% 68.45%, 84.51% 67.93%,
-      86.34% 67.5%, 88.41% 66.98%, 90.49% 66.55%, 93.54% 66.9%, 100% 69.91%,
-      100% 100%, 55.24% 100%);
-  }
-}
-
-.account-logo { position: relative; display: block; width: 32%; height: 56%; flex-shrink: 0; }
-.account-identity { position: relative; padding-bottom: 12px; text-align: center; }
-
+.account-print { position: absolute; inset: 0; width: 100%; height: 100%; }
+.account-logo { position: absolute; top: 8.67%; width: 25.4%; height: 43.8%; }
 .account-plate + .account-error { margin: 0 var(--gutter) 12px; text-align: center; }
 
 .account-brand-name {
   color: var(--engraving);
   font-family: var(--display);
-  font-size: 23px;
   font-weight: 700;
-  letter-spacing: 2px;
-  line-height: 31px;
 }
 
-.account-status {
-  margin-top: 4px;
-  color: var(--brand-dark);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 22px;
-}
-
-/* Align native lettering with the divider on the 100:58 stored-value print. */
-.stored-plate { height: min(58vw, 348px); }
-.stored-print { position: absolute; inset: 0; width: 100%; height: 100%; }
-.stored-plate .account-logo { position: absolute; top: 8.67%; width: 25.4%; height: 43.8%; }
-.stored-plate .account-brand-name,
-.stored-plate .account-status {
+.account-plate .account-brand-name {
   position: absolute;
-  font-family: var(--display);
-  white-space: nowrap;
-}
-
-.stored-plate .account-brand-name {
   top: 54.67%;
+  white-space: nowrap;
   font-size: min(6.43vw, 38.58px);
   line-height: 1.25;
   letter-spacing: 0.076em;
   padding-left: 0.076em;
 }
 
-.stored-plate .account-status {
+.account-status {
+  position: absolute;
   top: 78.08%;
-  margin-top: 0;
+  color: var(--brand-dark);
+  font-family: var(--display);
+  white-space: nowrap;
   font-size: min(4.22vw, 25.32px);
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: 0.15em;
   padding-left: 0.15em;
+}
+
+.account-checking {
+  font-size: min(3.8vw, 22.8px);
+  letter-spacing: 0;
+  padding-left: 0;
 }
 
 .consent-label,
