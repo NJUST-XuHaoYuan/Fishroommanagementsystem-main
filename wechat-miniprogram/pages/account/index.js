@@ -27,6 +27,8 @@ function validMobile(value) {
 
 function pointsEntryTitle({ kind, orderNo }) {
   if (kind === "gift") return "赠送积分";
+  if (kind === "redeem") return "积分兑换";
+  if (kind === "return") return "兑换取消退回";
   if (orderNo) return `订单 ${orderNo}`;
   return kind === "order" ? "订单积分" : "积分调整";
 }
@@ -47,7 +49,7 @@ function displayMembership(membership) {
   const entries = (membership.entries || []).map((entry, index) => {
     const timestamp = new Date(entry.createdAt).getTime();
     const date = Number.isFinite(timestamp) ? new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) : "";
-    const reason = entry.kind === "gift" && typeof entry.reason === "string" ? entry.reason.trim() : "";
+    const reason = ["gift", "redeem", "return"].includes(entry.kind) && typeof entry.reason === "string" ? entry.reason.trim() : "";
     return { title: pointsEntryTitle(entry), reason, points: entry.points, date, key: `${entry.orderNo}-${entry.createdAt}-${index}` };
   });
   return { ...details, memberNo, entries, storedBalanceText: storedBalanceText(storedValue?.balanceFen) };
@@ -202,6 +204,16 @@ Page({
   },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
+  onPointsShopTap() {
+    const { customer, membership, checking, savingProfile } = this.data;
+    if (!customer || checking || savingProfile || membership?.status !== "active" || this.openingShop) return;
+    this.openingShop = true;
+    wx.navigateTo({
+      url: "/pages/points-shop/index",
+      fail: () => wx.showToast({ title: "暂时无法打开积分商城", icon: "none" }),
+      complete: () => { this.openingShop = false; }
+    });
+  },
   onCopyServiceAccount: copyServiceWechat,
   onCopyMemberNo() {
     const { membership } = this.data;

@@ -20,6 +20,7 @@ const path = "/api/customers/service-owners";
 const appId = "wx00000000000000a1";
 const membershipPath = "/api/customers/mini-memberships";
 const personalWechatPath = "/api/personnel/service-wechat";
+const contactAdminPath = path + "/contacts";
 const serviceContactPath = "/api/mini/service-contact";
 const status = (response, expected) => assert.equal(response.status, expected, JSON.stringify(response.body));
 function ok(response) {
@@ -110,7 +111,7 @@ async function startFixture(t, fixture = fixtureState(), boundCustomerIds = fixt
     const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
       method: body ? "POST" : "GET", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
     });
-    if (response.ok && ([personalWechatPath, serviceContactPath].includes(endpoint) || endpoint.includes("include=account"))) {
+    if (response.ok && ([personalWechatPath, contactAdminPath, serviceContactPath].includes(endpoint) || endpoint.includes("include=account"))) {
       assert.match(response.headers.get("cache-control") ?? "", /no-store/);
     }
     return { status: response.status, body: await response.json() };
@@ -273,6 +274,47 @@ test("personal service WeChat and the current Mini Program customer's approved s
     await save("alice", "new_alice");
     await contact(member, "new_alice", "海星");
     await contact(peer, "bob_wx", "乙");
+  });
+
+  await t.test("admin edits only published service contacts, checks target eligibility and prevents stale writes", async () => {
+    const payload = { personnelId: "alice", expectedServiceWechatId: "new_alice", serviceWechatId: "support_1" };
+    for (const [actor, code] of [[null, 401], [member, 401], ["viewer", 403], ["alice", 403], ["finance", 403]]) {
+      status(await s.request(contactAdminPath, actor), code);
+      status(await s.request(contactAdminPath, actor, payload), code);
+    }
+    for (const personnelId of ["disabled", "resigned", "viewer", "missing"]) {
+      status(await s.request(contactAdminPath, "admin", { ...payload, personnelId }), 409);
+    }
+    for (const data of [{ ...payload, extra: true }, { ...payload, serviceWechatId: "not valid!" },
+        { ...payload, expectedServiceWechatId: undefined }]) {
+      status(await s.request(contactAdminPath, "admin", data), 400);
+    }
+    const staff = await s.appState();
+    await s.updatePerson("alice", { wechat: "internal_only" });
+    const directory = async () => ok(await s.request(contactAdminPath, "admin")).contacts;
+    const contacts = await directory();
+    assert.ok(contacts.every(row => !["disabled", "resigned", "viewer"].includes(row.personnelId)));
+    assert.deepEqual(contacts.find(row => row.personnelId === "alice"), {
+      personnelId: "alice", name: "海星", serviceWechatId: "new_alice",
+    });
+    assert.deepEqual(ok(await s.request(contactAdminPath, "admin", payload)),
+      { ok: true, personnelId: "alice", serviceWechatId: "support_1" });
+    await expectId(personalWechatPath, "alice", "support_1");
+    await contact(member, "support_1", "海星");
+    await contact(peer, "bob_wx", "乙");
+    status(await s.request(personalWechatPath, "alice", { serviceWechatId: "old", expectedServiceWechatId: "new_alice" }), 409);
+    await save("alice", "updated");
+    status(await s.request(contactAdminPath, "admin", payload), 409);
+    await contact(member, "updated", "海星");
+    ok(await s.request(contactAdminPath, "admin", { ...payload, serviceWechatId: "", expectedServiceWechatId: "updated" }));
+    await contact(member, "", "海星");
+    assert.ok(!JSON.stringify(await directory()).includes("internal_only"));
+    const saves = await Promise.all(["first", "second"].map(serviceWechatId => s.request(contactAdminPath, "admin",
+      { ...payload, serviceWechatId, expectedServiceWechatId: "" })));
+    assert.deepEqual(saves.map(row => row.status).sort(), [200, 409]);
+    await contact(member, saves.find(row => row.status === 200).body.serviceWechatId, "海星");
+    await save("alice", "new_alice");
+    await s.updatePerson("alice", { wechat: staff.personnel.find(row => row.id === "alice").wechat ?? "" });
   });
 
   await t.test("handoff and membership relink change the contact only after approval, without a new login", async () => {

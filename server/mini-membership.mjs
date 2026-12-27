@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
+import { POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { createMiniPointRequests, MINI_POINT_REQUESTS_SCHEMA } from "./mini-point-requests.mjs";
 import { createMiniMembershipRelinks, MINI_MEMBERSHIP_RELINKS_SCHEMA } from "./mini-membership-relinks.mjs";
 import { createApplicationMatcher, mobileKey } from "./mini-application-matches.mjs";
@@ -62,6 +63,7 @@ const schema = `
   CREATE INDEX IF NOT EXISTS mini_order_point_awards_customer_idx
     ON mini_order_point_awards (state_id, customer_id, created_at DESC);
   ${MINI_GIFT_POINTS_SCHEMA}
+  ${POINTS_SHOP_SCHEMA}
   ${MINI_POINT_REQUESTS_SCHEMA}
   ${MINI_MEMBERSHIP_RELINKS_SCHEMA}
   ${STORED_VALUE_SCHEMA}
@@ -342,6 +344,7 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     const { rowCount } = await client.query(`SELECT 1 FROM (
       SELECT customer_id FROM mini_customer_point_gifts WHERE state_id = $1 AND customer_id = ANY($2::text[])
       UNION ALL SELECT customer_id FROM mini_customer_point_requests WHERE state_id = $1 AND customer_id = ANY($2::text[])
+      UNION ALL SELECT customer_id FROM mini_points_redemptions WHERE state_id = $1 AND customer_id = ANY($2::text[])
     ) AS point_history LIMIT 1`, [stateId, customerIds]);
     return rowCount > 0;
   }

@@ -1,0 +1,87 @@
+<view class="safe-page shop">
+  <view class="page-back-row">
+    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+  </view>
+  <view class="shop-balance">
+    <view class="shoal shoal-left" aria-hidden="true"><image class="print" src="/assets/stored-engraving.jpg" mode="scaleToFill" /></view>
+    <view class="balance-title">可用积分</view>
+    <view class="balance-total {{points && points.length > 11 ? 'long-total' : ''}}">{{points === null ? '—' : points}}</view>
+    <view class="shoal shoal-right" aria-hidden="true"><image class="print" src="/assets/stored-engraving.jpg" mode="scaleToFill" /></view>
+  </view>
+  <view class="shop-tabs">
+    <button class="shop-tab {{tab === 'items' ? 'current' : ''}}" size="mini" data-tab="items" bindtap="onTabTap"
+      aria-pressed="{{tab === 'items'}}">兑换商品</button>
+    <button class="shop-tab {{tab === 'records' ? 'current' : ''}}" size="mini" data-tab="records" bindtap="onTabTap"
+      aria-pressed="{{tab === 'records'}}">我的兑换</button>
+  </view>
+  <view class="shop-content">
+    <view wx:if="{{notice}}" class="shop-notice" role="status">{{notice}}</view>
+    <view wx:if="{{loading}}" class="shop-state" role="status">正在查询积分与商品…</view>
+    <view wx:elif="{{error}}" class="shop-state" role="alert">
+      <view class="empty-title">{{error}}</view>
+      <button class="primary-button" bindtap="onRefresh" size="mini">重新加载</button>
+    </view>
+    <block wx:elif="{{tab === 'items'}}">
+      <view wx:if="{{!items.length}}" class="shop-state">
+        <view class="empty-title">暂无可兑换的商品</view>
+        <view class="empty-text">商品上架后可在这里查看。</view>
+      </view>
+      <button wx:for="{{items}}" wx:key="id" class="shop-item" size="mini" data-id="{{item.id}}" bindtap="onItemTap"
+        aria-label="{{item.name}}，{{item.cost}} 积分，{{item.blocked || '查看兑换详情'}}">
+        <view wx:if="{{item.image}}" class="shop-photo">
+          <image class="shop-image" mode="aspectFill" src="{{item.image}}" data-id="{{item.id}}" binderror="onImageError" lazy-load="{{true}}" />
+        </view>
+        <view wx:else class="shop-position" aria-hidden="true">{{index < 9 ? '0' : ''}}{{index + 1}}</view>
+        <view class="item-copy">
+          <view class="item-name two-line">{{item.name}}</view>
+          <view wx:if="{{item.description}}" class="item-intro">{{item.description}}</view>
+          <view class="price-row"><text class="price">{{item.cost}} <text class="unit">积分</text></text>
+            <text class="availability {{item.blocked ? 'blocked' : ''}}">{{item.blocked || (item.retry ? '重试兑换' : '余 ' + item.stock + ' 件')}}</text>
+          </view>
+        </view>
+        <text class="row-arrow" aria-hidden="true">›</text>
+      </button>
+    </block>
+    <block wx:else>
+      <view wx:if="{{!records.length}}" class="shop-state">
+        <view class="empty-title">还没有兑换记录</view>
+        <button class="primary-button" data-tab="items" bindtap="onTabTap" size="mini">查看兑换商品</button>
+      </view>
+      <view wx:for="{{records}}" wx:key="id" class="shop-record">
+        <view class="record-heading">
+          <view class="item-name">{{item.itemName}}</view>
+          <text class="record-state {{item.status}}">{{item.label}}</text>
+        </view>
+        <view class="price-row">
+          <text class="record-time">{{item.time}}</text>
+          <text class="record-cost">{{item.status === 'cancelled' ? '已退回 ' : '已使用 '}}{{item.cost}} 积分</text>
+        </view>
+        <view wx:if="{{item.status === 'pending'}}" class="record-detail">客服将与你确认领取方式。</view>
+        <view wx:if="{{item.note}}" class="record-detail">{{item.note}}</view>
+        <view wx:if="{{item.completed}}" class="record-time">{{item.status === 'cancelled' ? '取消' : '发放'}}时间 {{item.completed}}</view>
+      </view>
+    </block>
+  </view>
+  <page-container show="{{!!selected}}" position="bottom" round="{{true}}" bind:leave="onCloseItem">
+    <view wx:if="{{selected}}" class="shop-sheet">
+      <view class="sheet-heading">
+        <view role="heading">兑换详情</view>
+        <button class="sheet-close" size="mini" bindtap="onCloseItem" aria-label="关闭兑换详情">关闭</button>
+      </view>
+      <scroll-view scroll-y="{{true}}" class="sheet-scroll">
+        <image wx:if="{{selected.image}}" class="detail-image" mode="aspectFit" src="{{selected.image}}" data-id="{{selected.id}}" binderror="onImageError" />
+        <view class="detail-name">{{selected.name}}</view>
+        <view class="price-row">
+          <text class="price">{{selected.cost}} <text class="unit">积分</text></text>
+          <text class="availability">库存 {{selected.stock}} 件</text>
+        </view>
+        <view wx:if="{{selected.description}}" class="detail-copy">{{selected.description}}</view>
+        <view class="detail-copy">每次兑换 1 件，确认后扣除积分，客服将与你确认领取方式。</view>
+        <view wx:if="{{!selected.blocked}}" class="detail-balance">兑换后剩余 {{selected.after}} 积分</view>
+      </scroll-view>
+      <button class="primary-button" size="mini" disabled="{{submitting || !!selected.blocked}}" loading="{{submitting}}" bindtap="onRedeem">
+        {{submitting ? '正在提交' : selected.blocked || (selected.retry ? '重试上次兑换' : '确认兑换')}}
+      </button>
+    </view>
+  </page-container>
+</view>

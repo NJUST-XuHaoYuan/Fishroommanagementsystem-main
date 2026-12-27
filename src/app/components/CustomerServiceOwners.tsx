@@ -7,6 +7,7 @@ import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils
 import { confirmWrite } from "../utils/writeConfirm";
 import { isMemberNumber } from "./MemberNumber";
 import { SearchableSelect } from "./SearchableSelect";
+import { ServiceWechatDirectory } from "./ServiceWechatDirectory";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
@@ -163,6 +164,7 @@ export function useCustomerServiceOwners() {
         {pending.size}<span className="max-sm:sr-only"> 待审批</span>
       </span>}
     </Button>}
+    {canReview && user && <ServiceWechatDirectory key={user.username} username={user.username} />}
     {view && data && <TransfersDialog view={view} data={data} canReview={canReview} loading={loading}
       loadError={error} refresh={refresh} close={() => setView(null)} />}
   </>;

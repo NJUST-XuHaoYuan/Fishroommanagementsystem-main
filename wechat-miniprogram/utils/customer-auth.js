@@ -5,11 +5,13 @@ const MEMBERSHIP_PRIVACY_VERSION = "2026-12-22";
 let memorySession = null;
 let memorySessionKey = "";
 let loginPending = null;
+let shopSession = null;
 const storageKey = () => `marineforest.customer.v1:${getApiBaseUrl()}`;
 
 function clearSession() {
   memorySession = null;
   memorySessionKey = "";
+  shopSession = null;
   try { wx.removeStorageSync(storageKey()); } catch (_) {}
 }
 
@@ -29,6 +31,7 @@ function savedSession() {
 
 function request(path, method = "GET", data, authenticated = false) {
   const session = authenticated ? savedSession() : null;
+  const shop = path === "points-shop" || path === "points-shop/redeem";
   if (authenticated && !session) return Promise.reject(Object.assign(new Error("请先微信登录"), { status: 401 }));
   return new Promise((resolve, reject) => wx.request({
     url: buildUrl(`/api/mini/${path}`), method, data, timeout: 12000,
@@ -38,12 +41,16 @@ function request(path, method = "GET", data, authenticated = false) {
       const status = Number(response.statusCode);
       const body = response.data || {};
       // Never show another login's member number or profile after switching accounts.
-      if (session && ["session", "membership", "profile"].includes(path) && savedSession()?.token !== session.token) {
+      if (session && (shop || ["session", "membership", "profile"].includes(path)) && savedSession()?.token !== session.token) {
         return reject(Object.assign(new Error("登录状态已变更，请重新进入会员中心"), { status: 401 }));
       }
       if (status >= 200 && status < 300 && body.ok === true) return resolve(body);
       // A delayed response for the previous login must not sign out a new one.
       if (status === 401 && session && savedSession()?.token === session.token) clearSession();
+      if (shop) {
+        const message = typeof body.error === "string" ? body.error : "积分商城暂不可用，请稍后重试";
+        return reject(Object.assign(new Error(message), { status }));
+      }
       const unavailable = status === 404 || (path === "config" && status === 401);
       const unavailableMessage = path === "membership" || path === "profile" ? "会员服务暂不可用，请稍后重试" : "账号服务尚未上线，仍可浏览鱼单和咨询客服";
       reject(Object.assign(new Error(unavailable ? unavailableMessage : body.error || "账号服务暂时不可用"), { status }));
@@ -105,6 +112,20 @@ async function currentMembership() {
   return result.membership;
 }
 
+async function currentPointsShop() {
+  const scope = shopSession = { token: savedSession()?.token };
+  const result = await request("points-shop", "GET", undefined, true);
+  scope.bindingKey = result.bindingKey;
+  return result;
+}
+
+function redeemPoints({ itemId, revision, memberNo, bindingKey, mutationId }) {
+  if (!bindingKey || shopSession?.bindingKey !== bindingKey || shopSession.token !== savedSession()?.token) {
+    return Promise.reject(Object.assign(new Error("账号已变更，请重新确认兑换"), { status: 409 }));
+  }
+  return request("points-shop/redeem", "POST", { itemId, revision, memberNo, bindingKey, mutationId }, true);
+}
+
 function readProfile({ profile }) {
   if (!profile || typeof profile.revision !== "string" || !profile.revision ||
     !["name", "wechat", "phone", "address"].every(key => typeof profile[key] === "string")) {
@@ -144,4 +165,5 @@ async function endSession(deleteAccount = false) {
   }
 }
 
-module.exports = { PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership, currentProfile, updateProfile, endSession };
+module.exports = { PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership,
+  currentProfile, updateProfile, currentPointsShop, redeemPoints, endSession };

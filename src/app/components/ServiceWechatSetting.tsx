@@ -35,7 +35,7 @@ export function ServiceWechatSetting({ username }: { username: string }) {
     setSaving(true);
     setError("");
     try {
-      const value = await requestServiceWechat(username, draft);
+      const value = await requestServiceWechat(username, draft, saved ?? undefined);
       setSaved(value);
       setDraft(value);
       toast.success(value ? "客服微信号已保存" : "已恢复公共微信号");
@@ -54,7 +54,7 @@ export function ServiceWechatSetting({ username }: { username: string }) {
             <MessageCircle className="size-5 text-primary" aria-hidden="true" />客服微信号
           </Label>
           <p id="service-wechat-hint" className="mt-1 text-sm leading-6 text-muted-foreground">
-            你负责的已绑定会员可在小程序看到你的系统姓名，并复制客服微信号。微信号留空时显示公共微信 marineforest2024。
+            你负责的会员可在小程序看到你的姓名，并复制这里填写的微信号。此处与管理员的客服微信设置同步。留空时显示公共微信，内部档案微信不会公开。
           </p>
         </div>
         <div className="grid min-w-0 gap-1.5">
@@ -64,9 +64,9 @@ export function ServiceWechatSetting({ username }: { username: string }) {
               placeholder={saved !== null ? "填写客服微信号" : error ? "加载失败" : "正在加载…"}
               aria-invalid={Boolean(invalid)} aria-describedby={invalid || error ? "service-wechat-hint service-wechat-error" : "service-wechat-hint"}
               onChange={e => { setDraft(e.target.value); setError(""); }} />
-            {saved === null && error ? (
-              <Button type="button" variant="outline" className="min-h-11" onClick={() => setRetry(n => n + 1)}>
-                <RefreshCw aria-hidden="true" />重试
+            {error ? (
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => { setSaved(null); setRetry(n => n + 1); }}>
+                <RefreshCw aria-hidden="true" />{saved === null ? "重试" : "刷新核对"}
               </Button>
             ) : (
               <Button type="submit" className="min-h-11" disabled={!canSave}>

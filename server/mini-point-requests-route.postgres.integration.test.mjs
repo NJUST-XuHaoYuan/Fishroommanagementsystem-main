@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +86,9 @@ async function startFixture(t) {
   assert.match(output, /Local Fishroom API\/static server:/);
   const request = async (path, { token, body, method = body === undefined ? "GET" : "POST" } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (response.headers.get("content-type") === "image/jpeg") {
+      return { status: response.status, image: Buffer.from(await response.arrayBuffer()) };
+    }
     return { status: response.status, body: await response.json() };
   };
   const tokens = {};
@@ -224,3 +227,156 @@ test("mini point requests: real HTTP permissions and isolated PostgreSQL transac
   });
   t.diagnostic(`Actual PostgreSQL lock wait observations: ${s.observedLockWaits}; disposable container: ${s.container}`);
 });
+
+test("points shop: real member, staff and administrator HTTP flows",
+  { skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000 }, async t => {
+    const s = await startFixture(t);
+    const admin = s.tokens["pricing-admin"], staff = s.tokens["pricing-editor"], viewer = s.tokens["pricing-viewer"];
+    const tokenFor = async id => {
+      const token = "mfs_" + randomBytes(32).toString("base64url");
+      await s.pool.query("INSERT INTO mini_customer_sessions(token_hash, customer_id, expires_at) VALUES($1,$2,now()+interval '10 minutes')",
+        [createHash("sha256").update(token).digest("hex"), s.memberIds[id]]);
+      return token;
+    };
+    const a = await tokenFor("automatic"), b = await tokenFor("legacy"), poor = await tokenFor("staff");
+    const path = "/api/customers/points-shop", mini = "/api/mini/points-shop";
+    const list = async (token = admin) => {
+      const result = await s.request(path, { token }); ok(result); return result.body;
+    };
+    const shop = async (token = a) => {
+      const result = await s.request(mini, { token }); ok(result); return result.body;
+    };
+    const save = (body, token = admin) => s.request(path + "/items", { body, token });
+    const redeem = (body, token = a) => s.request(mini + "/redeem", { body, token });
+    const review = (id, action, note = "已沟通", token = staff) =>
+      s.request(path + "/redemptions/" + id + "/review", { body: { action, note }, token });
+    const intent = ({ memberNo, bindingKey, items }, i = 0) =>
+      ({ mutationId: randomUUID(), memberNo, bindingKey, itemId: items[i].id, revision: items[i].revision });
+    const product = { name: "鱼食", description: "每次一份", points: 7, stock: 3, sortOrder: 2, enabled: true };
+    const jpeg = await readFile(new URL("../wechat-miniprogram/assets/brand-logo.jpg", import.meta.url));
+    const photo = "data:image/jpeg;base64," + jpeg.toString("base64");
+    const { points: original } = await shop();
+    const membership = async () => (await s.request("/api/mini/membership", { token: a })).body.membership;
+    await t.test("no cross-session access, editor cannot publish, validated JPEGs only and drafts stay private", async () => {
+      status(await s.request(path), 401);
+      status(await s.request(mini, { token: admin }), 401);
+      status(await s.request(path, { token: a }), 401);
+      status(await s.request(path, { token: viewer }), 403);
+      assert.equal((await list(staff)).canManage, false);
+      assert.equal((await list()).canManage, true);
+      const input = { ...product, enabled: false, mutationId: randomUUID(), imageData: photo };
+      status(await save(input, staff), 403);
+      for (const patch of [{ points: 0 }, { points: "7" }, { stock: -1 }, { stock: 0.1 }, { imageData: "data:image/jpeg;base64,YWJj" }]) {
+        status(await save({ ...input, ...patch }), 400);
+      }
+      ok(await save(input)); ok(await save(input));
+      status(await save({ ...input, stock: 5 }), 409);
+      const { items } = await list();
+      assert.equal(items.length, 1);
+      const { id, revision, imageUrl } = items[0];
+      assert.equal((await shop()).items.length, 0);
+      status(await s.request(imageUrl), 401);
+      assert.ok((await s.request(imageUrl, { token: admin })).image?.equals(jpeg));
+      status(await s.request(imageUrl.replace(path, mini)), 404);
+      ok(await save({ ...product, id, revision, mutationId: randomUUID() }));
+      status(await save({ ...product, id, revision, mutationId: randomUUID() }), 409);
+      const [shown] = (await shop()).items;
+      assert.ok((await s.request(shown.imageUrl)).image?.equals(jpeg));
+      assert.equal(shown.enabled, undefined);
+    });
+    await t.test("exactly once charge even for concurrent retries, no spoofed points or stale stock", async () => {
+      const request = intent(await shop());
+      status(await redeem({ ...request, points: 0 }), 400);
+      status(await redeem(request, poor), 409);
+      status(await redeem(intent(await shop(poor)), poor), 409);
+      const [first, second] = await Promise.all([redeem(request), redeem(request)]);
+      ok(first); ok(second);
+      assert.equal(first.body.redemption.id, second.body.redemption.id);
+      assert.equal(first.body.points, original - 7);
+      const current = await shop();
+      assert.equal(current.items[0].stock, 2);
+      assert.equal(current.redemptions.length, 1);
+      assert.equal(current.redemptions[0].mutationId, request.mutationId);
+      assert.equal((await shop(b)).redemptions.length, 0);
+      assert.equal((await membership()).points, original - 7);
+      assert.equal((await s.detail("automatic")).body.member.points, original - 7);
+      assert.equal((await membership()).entries.find(e => e.kind === "redeem").points, -7);
+      assert.doesNotMatch(JSON.stringify(current), /"customerId"|"handledBy"|"miniCustomerId"|"grantedBy"/);
+      status(await redeem({ ...request, mutationId: randomUUID() }), 409);
+      status(await redeem({ ...intent(current), mutationId: request.mutationId }), 409);
+    });
+    await t.test("cancel once refunds the original price and restocks even after repricing and delisting", async () => {
+      const { items: [item], redemptions: [r] } = await list();
+      assert.equal(r.customerId, "automatic");
+      ok(await save({ ...product, id: item.id, revision: item.revision, stock: item.stock, name: "新鱼食",
+        points: 3, enabled: false, mutationId: randomUUID(), imageData: "" }));
+      status(await review(r.id, "cancelled", ""), 400);
+      status(await review(r.id, "fulfilled", "未授权", viewer), 403);
+      const results = await Promise.all([review(r.id, "cancelled"), review(r.id, "cancelled")]);
+      results.forEach(ok);
+      status(await review(r.id, "fulfilled"), 409);
+      const { items: [updated] } = await list();
+      assert.equal(updated.stock, 3);
+      assert.equal(updated.imageUrl, "");
+      assert.equal((await shop()).points, original);
+      assert.equal((await membership()).entries.find(e => e.kind === "return").points, 7);
+      assert.equal((await shop()).redemptions[0].itemName, "鱼食");
+      assert.equal((await shop()).redemptions[0].status, "cancelled");
+    });
+    await t.test("two members racing for one unit cannot oversell; completion never charges twice", async () => {
+      ok(await save({ ...product, stock: 1, mutationId: randomUUID() }));
+      const first = intent(await shop(a)), second = intent(await shop(b));
+      const results = await s.whileLocked([() => redeem(first), () => redeem(second, b)]);
+      assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+      const winner = results.find(r => r.status === 200).body;
+      const id = winner.redemption.id;
+      ok(await review(id, "fulfilled")); ok(await review(id, "fulfilled"));
+      status(await review(id, "cancelled"), 409);
+      assert.equal((await shop()).items[0].stock, 0);
+      const updated = await shop(results[0].status === 200 ? a : b);
+      assert.equal(updated.points, winner.points);
+      assert.equal(updated.redemptions.find(r => r.id === id).status, "fulfilled");
+    });
+    await t.test("two different goods cannot spend the same points; a later refund removes earned credit", async () => {
+      const remaining = (await shop()).points;
+      for (const name of ["礼品一", "礼品二"]) {
+        ok(await save({ ...product, name, sortOrder: 0, points: remaining, mutationId: randomUUID() }));
+      }
+      const current = await shop();
+      const results = await s.whileLocked([0, 1].map(i => () => redeem(intent(current, i))));
+      assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+      assert.equal((await shop()).points, 0);
+      const record = results.find(r => r.status === 200).body.redemption;
+      const before = await s.data();
+      await s.mutate(state => ({ ...state, orders: state.orders.map(o => o.id !== "automatic-order" ? o : {
+        ...o, payments: [...o.payments, { id: "qa-refund", type: "refund", amount: 1, verificationStatus: "verified" }]
+      }) }));
+      assert.equal((await shop()).points, 0);
+      assert.match((await list()).redemptions.find(r => r.id === record.id).blockReason, /积分已不足/);
+      status(await review(record.id, "fulfilled"), 409);
+      ok(await review(record.id, "cancelled"));
+      assert.equal((await shop()).points, remaining - 100);
+      await s.mutate(state => ({ ...state, orders: before.orders }));
+      assert.equal((await shop()).points, remaining);
+    });
+    await t.test("stale account, stale staff permission, and logged-out sessions cannot mutate", async () => {
+      ok(await save({ ...product, sortOrder: 0, stock: 4, mutationId: randomUUID() }));
+      const request = intent(await shop());
+      await s.pool.query("UPDATE mini_memberships SET reviewed_at=clock_timestamp() WHERE mini_customer_id=$1", [s.memberIds.automatic]);
+      status(await redeem(request), 409);
+      const result = await redeem(intent(await shop())); ok(result);
+      const id = result.body.redemption.id;
+      const [revoked] = await s.whileLocked([() => review(id, "fulfilled", "", s.tokens["revocable-editor"])], state => ({
+        ...state, personnel: state.personnel.map(p => p.id === "revocable-editor" ? { ...p, accountEnabled: false } : p)
+      }));
+      status(revoked, 403);
+      assert.equal((await list()).redemptions.find(r => r.id === id).status, "pending");
+      await s.pool.query("UPDATE mini_memberships SET reviewed_at=clock_timestamp() WHERE mini_customer_id=$1", [s.memberIds.automatic]);
+      assert.match((await list()).redemptions.find(r => r.id === id).blockReason, /会员绑定已变化/);
+      status(await review(id, "fulfilled"), 409);
+      ok(await review(id, "cancelled", "档案有变更"));
+      assert.equal((await shop()).points, result.body.points + product.points);
+      await s.pool.query("DELETE FROM mini_customer_sessions WHERE customer_id=$1", [s.memberIds.automatic]);
+      status(await redeem(request), 401);
+    });
+  });

@@ -5,6 +5,7 @@ import { useCustomerServiceOwners } from "./CustomerServiceOwners";
 import { useCustomerStoredValue } from "./CustomerStoredValue";
 import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
 import { customerDraft, mergeCustomerEdit } from "../utils/customerProfileEdit";
+import { PointsShop } from "./PointsShop";
 import { MiniCustomerPointsManagement } from "./MiniCustomerPointsManagement";
 import { MemberNumber } from "./MemberNumber";
 import { MiniMembershipReview } from "./MiniMembershipReview";
@@ -528,6 +529,7 @@ function CustomerList() {
             </div>
           )}
           {permission.canUpdate && <MiniCustomerPointsManagement key={state.user?.username} customers={customers} />}
+          {permission.canUpdate && <PointsShop customers={customers} />}
           {(permission.canCreate || permission.canUpdate || permission.canDelete) && (
             <Button variant="outline" size="sm" onClick={() => setManageOpen(true)}>
               <Settings2 className="size-3.5 mr-1.5" />管理来源

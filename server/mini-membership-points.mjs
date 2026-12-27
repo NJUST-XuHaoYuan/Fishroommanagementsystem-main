@@ -50,10 +50,10 @@ export function membershipOrderCredit(order, shipments, legacy, calculate) {
 }
 
 export function createMembershipPointReader(stateId, calculate) {
-  return async (client, customerIds) => {
+  return async (client, customerIds, { includeShortfall = false } = {}) => {
     const summaries = new Map(customerIds.map((id) => [id, { points: 0, entries: [], giftEntries: [] }]));
     if (!customerIds.length) return summaries;
-    // Resolve all relevant orders, shipments and gifts in a single database snapshot.
+    // Orders, shipments, gifts and redemptions must use the same database snapshot.
     const { rows: [source] } = await client.query(`
       WITH sale_orders AS MATERIALIZED (
         SELECT o.value AS record, o.value->>'id' AS id
@@ -73,7 +73,11 @@ export function createMembershipPointReader(stateId, calculate) {
           JOIN relevant r ON r.id = sh.value->>'orderId' WHERE s.id = $1) AS shipments,
         (SELECT jsonb_agg(legacy) FROM legacy) AS legacy,
         ARRAY(SELECT to_jsonb(g) FROM mini_customer_point_gifts g
-          WHERE g.state_id = $1 AND g.customer_id = ANY($2::text[]) ORDER BY g.created_at DESC, g.mutation_id) AS gifts`,
+          WHERE g.state_id = $1 AND g.customer_id = ANY($2::text[]) ORDER BY g.created_at DESC, g.mutation_id) AS gifts,
+        ARRAY(SELECT to_jsonb(r) FROM (
+          SELECT customer_id, points, item_name, created_at, status, completed_at
+          FROM mini_points_redemptions WHERE state_id = $1 AND customer_id = ANY($2::text[])
+        ) r) AS redemptions`,
     [stateId, customerIds]);
     const orders = source.orders ?? [];
     const orderCounts = new Map();
@@ -101,7 +105,19 @@ export function createMembershipPointReader(stateId, calculate) {
         id: gift.mutation_id, points: gift.points, reason: gift.reason, createdAt: gift.created_at, grantedBy: gift.granted_by,
       });
     }
+    for (const record of source.redemptions ?? []) {
+      const summary = summaries.get(record.customer_id);
+      const entry = { orderNo: "", reason: record.item_name };
+      summary.entries.push({ ...entry, points: -record.points, kind: "redeem", createdAt: record.created_at });
+      if (record.status === "cancelled") {
+        summary.entries.push({ ...entry, points: record.points, kind: "return", createdAt: record.completed_at });
+      } else summary.points -= record.points;
+    }
     for (const summary of summaries.values()) {
+      // A later refund can invalidate spent credit. Carry it forward against future
+      // earnings without publishing a negative spendable balance or issuing a gift.
+      if (includeShortfall) summary.shortfall = Math.max(0, -summary.points);
+      summary.points = Math.max(0, summary.points);
       summary.entries.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
       summary.entries = summary.entries.slice(0, 50);
     }

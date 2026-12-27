@@ -27,6 +27,12 @@ const schema = `
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (state_id, personnel_id)
   );
+  -- Keep a record of who changed a published contact, without logging WeChat IDs.
+  CREATE TABLE IF NOT EXISTS customer_service_contact_events (
+    state_id text NOT NULL, personnel_id text NOT NULL, operator_id text NOT NULL,
+    action text NOT NULL CHECK (action IN ('publish', 'update', 'clear')),
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
   CREATE TABLE IF NOT EXISTS customer_service_owners (
     state_id text NOT NULL, customer_id text NOT NULL,
     owner_id text NOT NULL, owner_name text NOT NULL,
@@ -314,26 +320,52 @@ async function review({ client, stateId, customers, actor, candidates, canReview
   return { request: requestView(row) };
 }
 
-// Only the WeChat ID explicitly published by this staff member may be used.
-async function ownContact(client, stateId, actorId, body) {
-  if (body === undefined) {
-    const { rows } = await client.query(`SELECT wechat_id FROM customer_service_contacts
-      WHERE state_id=$1 AND personnel_id=$2`, [stateId, actorId]);
-    return rows[0]?.wechat_id ?? "";
-  }
-  if (Object.keys(body).length !== 1 || typeof body.serviceWechatId !== "string") {
-    fail(400, "请只提交本人的客服微信号");
-  }
+// Only explicitly published service IDs may be shared. The personnel record's
+// internal contact field is never a default here, even for administrators.
+async function serviceContact(client, stateId, actorId, personnelId, body) {
+  const { rows } = await client.query(`SELECT wechat_id FROM customer_service_contacts
+    WHERE state_id=$1 AND personnel_id=$2`, [stateId, personnelId]);
+  const current = rows[0]?.wechat_id ?? "";
+  if (body === undefined) return current;
+  if (typeof body.serviceWechatId !== "string") fail(400, "请填写有效的客服微信号");
   const id = body.serviceWechatId.trim();
+  if (current === id) return id;
+  if (body.expectedServiceWechatId !== undefined && body.expectedServiceWechatId !== current) {
+    fail(409, "客服微信号已变化，请刷新后重新核对");
+  }
   if (!id) {
-    await client.query("DELETE FROM customer_service_contacts WHERE state_id=$1 AND personnel_id=$2", [stateId, actorId]);
+    await client.query("DELETE FROM customer_service_contacts WHERE state_id=$1 AND personnel_id=$2", [stateId, personnelId]);
   } else {
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id) || !/[A-Za-z0-9]/.test(id)) fail(400, "请填写有效的客服微信号");
     await client.query(`INSERT INTO customer_service_contacts (state_id, personnel_id, wechat_id)
       VALUES ($1, $2, $3) ON CONFLICT (state_id, personnel_id) DO UPDATE
-      SET wechat_id=EXCLUDED.wechat_id, updated_at=now()`, [stateId, actorId, id]);
+      SET wechat_id=EXCLUDED.wechat_id, updated_at=now()`, [stateId, personnelId, id]);
   }
+  await client.query(`INSERT INTO customer_service_contact_events (state_id, personnel_id, operator_id, action)
+    VALUES ($1, $2, $3, $4)`, [stateId, personnelId, actorId, !id ? "clear" : current ? "update" : "publish"]);
   return id;
+}
+
+async function manageServiceContacts(client, stateId, actor, people, hasPermission, body) {
+  if (actor.accessRole !== "admin") fail(403, "仅管理员可以管理客服微信号");
+  const { rows } = await client.query(
+    "SELECT DISTINCT owner_id FROM customer_service_owners WHERE state_id=$1", [stateId]);
+  const assigned = new Set(rows.map(row => row.owner_id));
+  const eligible = [...people.values()].filter(person => person && isPersonnelAccountEnabled(person)
+    && (assigned.has(person.id) || canServeSalesCustomers(person, hasPermission)));
+  if (!body) {
+    const result = await client.query(
+      "SELECT personnel_id, wechat_id FROM customer_service_contacts WHERE state_id=$1", [stateId]);
+    const ids = new Map(result.rows.map(row => [row.personnel_id, row.wechat_id]));
+    return { contacts: eligible.map(person => ({
+      personnelId: person.id, name: nameOf(person), serviceWechatId: ids.get(person.id) ?? "",
+    })) };
+  }
+  if (Object.keys(body).length !== 3 || typeof body.expectedServiceWechatId !== "string"
+    || typeof body.personnelId !== "string" || typeof body.serviceWechatId !== "string") fail(400, "请核对客服和微信号");
+  if (!eligible.some(person => person.id === body.personnelId)) fail(409, "客服已变更或停用，请重新选择");
+  const serviceWechatId = await serviceContact(client, stateId, actor.id, body.personnelId, body);
+  return { personnelId: body.personnelId, serviceWechatId };
 }
 
 // Resolve the live session, approved membership, current owner and enabled
@@ -359,8 +391,7 @@ export async function miniServiceContact(pool, stateId, appId, session) {
       WHERE customer->>'id'=contact.customer_id
     ) LIMIT 2`, [stateId, appId, session.id, session.tokenHash]);
   const owner = rows.length === 1 && isPersonnelAccountEnabled(rows[0]) ? rows[0] : null;
-  // A name follows the current staff record, even if contact is via the public
-  // WeChat account. Never fall back to a login or a historical assignment name.
+  // Never substitute a login, private contact or historical assignment name.
   return { serviceName: text(owner?.name), serviceWechatId: owner?.wechat_id ?? "" };
 }
 
@@ -388,12 +419,14 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
   const reviewPath = /^\/api\/customers\/service-owners\/requests\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/review$/i;
   return async (req, res, url) => {
     const personal = url.pathname === "/api/personnel/service-wechat";
+    const contacts = url.pathname === path + "/contacts";
     if (!personal && url.pathname !== path && !url.pathname.startsWith(path + "/")) return false;
     const reply = (status, body) => sendJson(req, res, status, body, { "Cache-Control": "no-store, private" });
     let client;
     try {
       if (personal && (url.search || !["GET", "POST"].includes(req.method))) fail(400, "客服微信号仅支持本人查看或修改");
-      const listing = (personal || url.pathname === path) && req.method === "GET";
+      if (contacts && (url.search || !["GET", "POST"].includes(req.method))) fail(400, "请选择有效的客服操作");
+      const listing = (personal || contacts || url.pathname === path) && req.method === "GET";
       const includeAccount = url.searchParams.get("include") === "account";
       if (url.searchParams.has("include") && (!listing || !includeAccount ||
           url.searchParams.getAll("include").length !== 1 || url.searchParams.getAll("customerId").length !== 1)) {
@@ -401,7 +434,7 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
       }
       const submitting = url.pathname === path + "/requests" && req.method === "POST";
       const reviewing = req.method === "POST" && reviewPath.exec(url.pathname);
-      if (!personal && !listing && !submitting && !reviewing) fail(400, "请选择有效的客服操作");
+      if (!personal && !contacts && !listing && !submitting && !reviewing) fail(400, "请选择有效的客服操作");
       let body;
       if (!listing) {
         if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) fail(415, "请使用 JSON 格式提交");
@@ -413,18 +446,23 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
       await client.query("BEGIN");
       // Same lock order as order creation and customer edits. Recheck auth and
       // target eligibility after waiting for concurrent personnel changes.
-      const { rows: [state] } = await client.query(personal
-        ? "SELECT data->'personnel' AS personnel FROM app_state WHERE id=$1 FOR SHARE"
+      const { rows: [state] } = await client.query(personal || contacts
+        ? `SELECT data->'personnel' AS personnel FROM app_state WHERE id=$1 ${listing ? "FOR SHARE" : "FOR UPDATE"}`
         : `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state
            WHERE id=$1 ${listing ? "FOR SHARE" : "FOR UPDATE"}`, [stateId]);
       if (!state) fail(409, "客户数据不可用");
       const actor = refreshAuth(req, state);
       const customers = byUniqueId(state.customers), people = byUniqueId(state.personnel);
       if (!actor.id || people.get(actor.id) !== actor) fail(403, "当前账号身份不唯一，请联系管理员");
-      if (personal) {
-        const serviceWechatId = await ownContact(client, stateId, actor.id, body);
+      if (personal || contacts) {
+        if (personal && body && Object.keys(body).some(key => !["serviceWechatId", "expectedServiceWechatId"].includes(key))) {
+          fail(400, "请只提交本人的客服微信号");
+        }
+        const result = personal
+          ? { serviceWechatId: await serviceContact(client, stateId, actor.id, actor.id, body) }
+          : await manageServiceContacts(client, stateId, actor, people, hasPermission, body);
         await client.query("COMMIT");
-        reply(200, { ok: true, serviceWechatId });
+        reply(200, { ok: true, ...result });
         return true;
       }
       if (listing && url.searchParams.has("customerId")) {

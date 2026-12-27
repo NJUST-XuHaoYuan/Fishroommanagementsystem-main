@@ -5,6 +5,7 @@
     "pages/specimens/index",
     "pages/detail/index",
     "pages/account/index",
+    "pages/points-shop/index",
     "pages/privacy/index"
   ],
   "window": {

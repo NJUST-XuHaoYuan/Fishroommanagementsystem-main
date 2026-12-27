@@ -57,9 +57,12 @@
           <text>储值余额</text>
           <text class="points-total">{{membership.storedBalanceText}}</text>
         </view>
-        <view class="points-summary">
+        <view class="points-summary points-with-shop">
           <text>当前积分</text>
           <text class="points-total">{{membership.points}} 分</text>
+          <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{savingProfile}}">
+            <text>积分商城</text><text class="row-arrow" aria-hidden="true">›</text>
+          </button>
         </view>
       </view>
       <view class="profile-section">
@@ -102,7 +105,7 @@
           <view wx:if="{{item.reason}}" class="points-reason">{{item.reason}}</view>
           <text wx:if="{{item.date}}" class="points-date">{{item.date}}</text>
         </view>
-        <text class="points-delta">{{item.points > 0 ? '+' : ''}}{{item.points}} 分</text>
+        <text class="points-delta {{item.points < 0 ? 'points-spent' : ''}}">{{item.points > 0 ? '+' : ''}}{{item.points}} 分</text>
       </view>
     </block>
     <block wx:elif="{{membership && membership.status === 'pending'}}">
@@ -169,12 +172,12 @@
     </button>
     <view wx:if="{{serviceWechatId && (showCustomerTools || customer)}}" class="account-row service-account">
       <view class="service-info">
-        <view wx:if="{{serviceName}}" class="service-label service-person">专属客服<text class="service-name">{{serviceName}}</text></view>
+        <view wx:if="{{serviceName}}" class="service-label service-person">专属客服<text class="service-name">{{serviceName}}</text><text wx:if="{{!personalService}}"> · 微信未设置</text></view>
         <view wx:else class="service-label">{{personalService ? '专属客服微信' : '客服微信'}}</view>
         <text wx:if="{{serviceName}}" class="service-wechat-label">{{personalService ? '微信号' : '公共微信'}}</text>
         <text class="service-id" user-select="{{true}}">{{serviceWechatId}}</text>
       </view>
-      <button class="account-copy" size="mini" bindtap="onCopyServiceAccount" disabled="{{copyingServiceWechat}}" aria-label="复制客服微信号 {{serviceWechatId}}">{{copyingServiceWechat ? '复制中' : '复制'}}</button>
+      <button class="account-copy" size="mini" bindtap="onCopyServiceAccount" disabled="{{copyingServiceWechat}}" aria-label="复制{{personalService ? '专属客服' : '公共'}}微信号 {{serviceWechatId}}">{{copyingServiceWechat ? '复制中' : '复制'}}</button>
     </view>
     <button wx:if="{{customer || checking}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
   </view>

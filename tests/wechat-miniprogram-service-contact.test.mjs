@@ -11,7 +11,7 @@ const session = id => ({ customer: { id }, token: "mfs_" + id.repeat(43), expire
 // Load the actual page, auth, clipboard and catalog code together. Only the
 // WeChat host and HTTP responses are simulated, with controllable response order.
 function harness() {
-  const modules = new Map(), requests = [], pending = [], copied = [];
+  const modules = new Map(), requests = [], pending = [], copied = [], toasts = [];
   const app = { globalData: { apiBaseUrl: "https://example.test" } };
   const authKey = "marineforest.customer.v1:" + app.globalData.apiBaseUrl;
   const storage = new Map();
@@ -20,7 +20,7 @@ function harness() {
     setStorageSync: (key, value) => storage.set(key, value),
     removeStorageSync: key => storage.delete(key),
     login: ({ success }) => success({ code: "wechat-code" }),
-    showToast() {}, stopPullDownRefresh() {},
+    showToast({ title }) { toasts.push(title); }, stopPullDownRefresh() {},
     setClipboardData({ data, success, complete }) { copied.push(data); success(); complete(); },
     request(opts) {
       const path = new URL(opts.url).pathname;
@@ -53,7 +53,7 @@ function harness() {
     return module.exports;
   }
   return {
-    app, requests, pending, copied, storage,
+    app, requests, pending, copied, storage, toasts,
     page: name => load(new URL("pages/" + name + "/index.js", root)),
     signIn: id => storage.set(authKey, session(id)),
     user: () => storage.get(authKey)?.customer.id,
@@ -129,6 +129,7 @@ test("a contact lookup never blocks the catalog and a new owner wins over a late
   assert.equal(home.data.serviceName, longName);
   home.onCopyServiceWechat();
   assert.deepEqual(h.copied, [longId]);
+  assert.equal(h.toasts.at(-1), "已复制专属客服微信号");
   home.onHide();
   assert.equal(home.data.serviceWechatId, "");
   assert.equal(home.data.serviceName, "");
@@ -172,6 +173,7 @@ test("an assigned owner without a usable WeChat ID keeps their name and only the
     page.onHide();
   }
   assert.deepEqual(h.copied, [fallback, fallback, fallback]);
+  assert.equal(h.toasts.at(-1), "已复制公共微信号");
 });
 
 test("a missing owner, invalid contact, failed request and expired session all fall back to the public number", async () => {
@@ -243,6 +245,8 @@ test("all contact pages bind the displayed and copied value, including active me
     assert.match(template, /专属客服微信/);
     assert.match(template, /wx:if="\{\{serviceName\}\}"[^>]*>专属客服<text[^>]*>\{\{serviceName\}\}/);
     assert.match(template, /\{\{personalService \? '微信号' : '公共微信'\}\}/);
+    assert.match(template, /\{\{serviceName\}\}<\/text><text wx:if="\{\{!personalService\}\}"> · 微信未设置<\/text>/);
+    assert.match(template, /aria-label="复制\{\{personalService \? '专属客服' : '公共'\}\}微信号 \{\{serviceWechatId\}\}"/);
     assert.match(template, /user-select="\{\{true\}\}">\{\{serviceWechatId\}\}/);
     assert.match(template, /bindtap="onCopyService(Wechat|Account)"/);
     if (name === "account") {

@@ -306,6 +306,22 @@
 
 .stored-balance { margin-bottom: 6px; }
 .stored-balance .points-total { margin-left: auto; }
+.points-with-shop { justify-content: flex-start; }
+.points-with-shop .shop-link {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 44px;
+  width: auto;
+  gap: 5px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  color: var(--brand);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.shop-link .row-arrow { color: inherit; }
 
 .points-heading {
   margin-top: 24px;
@@ -378,6 +394,8 @@
   text-align: right;
   overflow-wrap: anywhere;
 }
+
+.points-entry .points-spent { color: var(--ink-soft); }
 
 .account-actions {
   padding: 0 var(--gutter);

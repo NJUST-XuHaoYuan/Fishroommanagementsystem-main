@@ -30,11 +30,15 @@ async function refreshServiceContact(page) {
 }
 
 function copyServiceWechat() {
-  if (this.data.copyingServiceWechat || !this.data.serviceWechatId) return;
+  const { serviceWechatId, personalService, copyingServiceWechat } = this.data;
+  if (copyingServiceWechat || !serviceWechatId) return;
   this.setData({ copyingServiceWechat: true });
   wx.setClipboardData({
-    data: this.data.serviceWechatId,
-    success: () => wx.showToast({ title: "已复制，可到微信添加朋友", icon: "none", duration: 2200, mask: false }),
+    data: serviceWechatId,
+    success: () => wx.showToast({
+      title: personalService ? "已复制专属客服微信号" : "已复制公共微信号",
+      icon: "none", duration: 2200, mask: false
+    }),
     fail: () => wx.showToast({ title: "复制失败，请长按微信号复制", icon: "none", duration: 2500, mask: false }),
     complete: () => this.setData({ copyingServiceWechat: false })
   });

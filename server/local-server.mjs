@@ -21,6 +21,7 @@ import { createStoredValueHandler, hasStoredValueHistory, assertNoPendingStoredV
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
+import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { backfillCustomerApprovals, canReadCustomerApproval, customerApprovalDetail, isCustomerApproval,
   pendingCustomerApprovals, POINT_NOTICE, recordCustomerApproval } from "./customer-approval-notifications.mjs";
 import { normalizePointRequestReview } from "./mini-point-requests.mjs";
@@ -719,6 +720,12 @@ let schemaReady;
 const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
 const miniIdentitySecret = process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret;
 const miniMemberships = createMiniMemberships({ pool, stateId, appId: miniProgramAppId, calculateOrderPoints });
+const pointsShop = createPointsShop({
+  pool, stateId, appId: miniProgramAppId, sendJson,
+  ensure: () => miniMemberships.ensureSchema(miniProgramAuth.ensureSchema),
+  readPoints: miniMemberships.readPoints, readJson: (req, limit) => readMembershipBody(req, readBody, limit),
+  refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
+});
 const miniProgramAuth = createMiniProgramAuth({
   pool,
   appId: miniProgramAppId,
@@ -731,6 +738,7 @@ const miniProgramAuth = createMiniProgramAuth({
   profile: createMiniProfile({ pool, stateId, appId: miniProgramAppId, identitySecret: miniIdentitySecret, persist: persistMiniProfile }),
   readBody,
   membership: miniMemberships,
+  pointsShop: pointsShop.customer,
   readMembershipBody,
 });
 
@@ -9134,7 +9142,7 @@ async function ensureSchema() {
     // Order creation and approval read the active binding while holding the
     // app_state lock. Initialize schemas before acquiring those connections.
     if (miniProgramAppId) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
-    else await pool.query(STORED_VALUE_SCHEMA);
+    else await pool.query(STORED_VALUE_SCHEMA + POINTS_SHOP_SCHEMA);
     await backfillCustomerApprovals(pool, stateId, Boolean(miniProgramAppId));
   })();
   return schemaReady;
@@ -9470,6 +9478,7 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (await pointsShop.handle(req, res, url, false)) return;
   const miniResponse = await miniProgramAuth.handle(req, url);
   if (miniResponse) {
     sendJson(req, res, miniResponse.status, miniResponse.body, miniResponse.headers);
@@ -9634,6 +9643,7 @@ async function handleApi(req, res, url) {
   }
 
   if (await handleStoredValue(req, res, url)) return;
+  if (await pointsShop.handle(req, res, url, true)) return;
   if (await handleCustomerService(req, res, url)) return;
   if (await handleMembershipCustomerDetail(req, res, url)) return;
   if (await handleMiniMembershipManagement(req, res, url)) return;
