@@ -379,4 +379,244 @@ test("points shop: real member, staff and administrator HTTP flows",
       await s.pool.query("DELETE FROM mini_customer_sessions WHERE customer_id=$1", [s.memberIds.automatic]);
       status(await redeem(request), 401);
     });
+    await t.test("one voucher product uses fixed artwork, prices in yuan, and the existing stock and points journal", async () => {
+      const token = await tokenFor("automatic");
+      const publish = await readFile(new URL("../scripts/publish-points-voucher.sql", import.meta.url), "utf8");
+      const values = [10, 50, 88, 100, 200, 500, 1000];
+      for (const value of values) {
+        const art = await readFile(new URL("../public/assets/vouchers-v1/" + value + ".jpg", import.meta.url));
+        assert.equal(art.readUInt16BE(0), 0xffd8);
+      }
+      await s.pool.query(publish);
+      const details = async () => {
+        const data = await shop(token);
+        const vouchers = data.items.filter(i => i.voucherAmounts);
+        assert.equal(vouchers.length, 1);
+        return { item: vouchers[0], points: data.points, request: intent(data, data.items.indexOf(vouchers[0])) };
+      };
+      const { item, request } = await details();
+      assert.equal(item.name, "抵扣券");
+      assert.deepEqual(item.voucherAmounts, values);
+      assert.equal(item.points, 1000);
+      const update = { ...product, id: item.id, name: item.name, revision: item.revision, stock: 8, points: 1000,
+        voucherAmounts: values, mutationId: randomUUID() };
+      for (const patch of [{ voucherAmounts: [10, 10] }, { voucherAmounts: [10, 99] }, { voucherAmounts: [] },
+        { variants: [{ name: "套装", points: update.points, stock: update.stock }] },
+        { points: 1 }, { imageData: photo }, { id: undefined, revision: undefined }]) {
+        status(await save({ ...update, ...patch }), 400);
+      }
+      status(await save({ ...update, voucherAmounts: undefined }), 409);
+      const ordinary = (await shop(token)).items.findIndex(i => !i.voucherAmounts);
+      assert.ok(ordinary >= 0);
+      status(await redeem({ ...intent(await shop(token), ordinary), voucherAmount: 10 }, token), 409);
+      for (const value of [0, 1, 1.5, "88", null, 999, 1001]) {
+        status(await redeem({ ...request, voucherAmount: value }, token), 400);
+      }
+      status(await redeem(request, token), 409);
+      status(await redeem({ ...request, voucherAmount: 88, points: 1 }, token), 400);
+      status(await redeem({ ...request, voucherAmount: 88 }, token), 409);
+      assert.equal((await details()).item.stock, item.stock);
+      await s.pool.query(`INSERT INTO mini_customer_point_gifts
+        (state_id,mutation_id,customer_id,points,reason,granted_by,granted_by_id)
+        VALUES('main',$1,'automatic',200000,'测试兑换','fixture','fixture')`, [randomUUID()]);
+      ok(await save(update));
+      status(await redeem({ ...request, voucherAmount: 88 }, token), 409);
+      const start = await details();
+      status(await redeem({ ...start.request, voucherAmount: 10, quantity: 2 }, token), 400);
+      status(await redeem({ ...start.request, voucherAmount: 10, variantName: "套装" }, token), 400);
+      assert.equal((await details()).points, start.points);
+      assert.equal((await details()).item.stock, start.item.stock);
+      for (const amount of values) {
+        const before = await details();
+        const choice = { ...before.request, voucherAmount: amount };
+        const one = await redeem(choice, token); ok(one);
+        const r = one.body.redemption;
+        assert.equal(r.voucherAmount, amount);
+        assert.equal(r.points, amount * 100);
+        assert.equal(r.itemName, "抵扣券 · " + amount + " 元");
+        assert.equal(r.quantity, 1);
+        assert.equal(r.variantName, undefined);
+        assert.equal(one.body.points, before.points - amount * 100);
+        assert.equal((await redeem(choice, token)).body.redemption.id, r.id);
+        status(await redeem({ ...choice, voucherAmount: amount === 88 ? 10 : 88 }, token), 409);
+        assert.equal((await details()).item.stock, before.item.stock - 1);
+        assert.equal((await list(staff)).redemptions.find(entry => entry.id === r.id).voucherAmount, amount);
+        if (amount === 88) {
+          ok(await review(r.id, "fulfilled"));
+          status(await review(r.id, "cancelled"), 409);
+        } else {
+          ok(await review(r.id, "cancelled")); ok(await review(r.id, "cancelled"));
+          assert.equal((await details()).points, before.points);
+          assert.equal((await details()).item.stock, before.item.stock);
+        }
+      }
+      const end = await details();
+      assert.equal(end.item.stock, start.item.stock - 1);
+      assert.equal(end.points, start.points - 8800);
+      ok(await save({ ...update, voucherAmounts: [500, 50], points: 5000, stock: 1, revision: end.item.revision, mutationId: randomUUID() }));
+      await s.pool.query(publish);
+      const edited = await details();
+      assert.deepEqual(edited.item.voucherAmounts, [50, 500]);
+      assert.equal(edited.item.stock, 1);
+      assert.equal(edited.item.points, 5000);
+      status(await redeem({ ...edited.request, voucherAmount: 88 }, token), 409);
+      const history = (await shop(token)).redemptions.find(entry => entry.voucherAmount === 88);
+      assert.equal(history.points, 8800);
+      assert.equal(history.status, "fulfilled");
+      ok(await save({ ...update, revision: edited.item.revision, enabled: false, mutationId: randomUUID() }));
+      await s.pool.query(publish);
+      assert.ok(!(await shop(token)).items.some(i => i.voucherAmounts));
+      assert.equal((await list()).items.find(i => i.id === item.id).enabled, false);
+    });
+
+    const stockFields = variants => ({
+      variants, points: Math.min(...variants.map(v => v.points)),
+      stock: variants.reduce((sum, v) => sum + v.stock, 0),
+    });
+    const findProduct = async (token, name) => {
+      const data = await shop(token);
+      const index = data.items.findIndex(i => i.name === name);
+      assert.notEqual(index, -1, name);
+      const item = data.items[index];
+      return { item, request: intent(data, index), points: data.points, redemptions: data.redemptions };
+    };
+    const editProduct = (item, patch) => save({
+      ...product, id: item.id, revision: item.revision, name: item.name, category: item.category,
+      points: item.points, stock: item.stock, ...patch, mutationId: randomUUID(),
+    });
+    await t.test("category limits, unique named variants and aggregate stock and price are server validated", async () => {
+      const variants = Array.from({ length: 20 }, (_, i) => ({
+        name: i === 0 ? "鱼".repeat(30) : "规格" + i, points: 20 - i, stock: i,
+      }));
+      const input = { ...product, name: "海水鱼图册", category: "图鉴".repeat(10), ...stockFields(variants), mutationId: randomUUID() };
+      const row = { name: "甲", points: 1, stock: input.stock };
+      for (const patch of [
+        { category: "鱼".repeat(21) }, { category: 1 }, { variants: [] }, { variants: {} },
+        stockFields([...variants, { ...row, stock: 0 }]), stockFields([row, { ...row, name: " 甲 " }]),
+        { points: 2 }, { stock: input.stock + 1 },
+        ...[{ name: "鱼".repeat(31) }, { name: " " }, { points: 0 }, { points: "1" }, { stock: -1 }, { stock: 1.5 },
+          { hidden: true }].map(change => ({ variants: [{ ...row, ...change }] })),
+      ]) status(await save({ ...input, ...patch }), 400);
+      ok(await save(input));
+      const item = (await list(staff)).items.find(i => i.name === input.name);
+      assert.equal(item.category, input.category);
+      assert.deepEqual(item.variants, variants);
+      const miniItem = (await findProduct(b, input.name)).item;
+      assert.equal(miniItem.category, input.category);
+      assert.deepEqual(miniItem.variants, variants);
+      assert.equal(miniItem.stock, input.stock);
+      assert.equal(miniItem.points, 1);
+      status(await editProduct(item, { voucherAmounts: [10], points: 1000 }), 409);
+    });
+
+    await t.test("single-price goods support multiple units, default quantity, total cap and safe conversion to variants", async () => {
+      const token = await tokenFor("duplicate");
+      await s.pool.query(`INSERT INTO mini_customer_point_gifts
+        (state_id,mutation_id,customer_id,points,reason,granted_by,granted_by_id)
+        VALUES('main',$1,'duplicate',1000000,'测试兑换','fixture','fixture'),
+              ('main',$2,'duplicate',500000,'测试兑换','fixture','fixture')`, [randomUUID(), randomUUID()]);
+      const name = "水质测试套件";
+      const current = () => findProduct(token, name);
+      ok(await save({ ...product, name, stock: 100, points: 500000, mutationId: randomUUID() }));
+      const before = await current();
+      assert.equal(before.points, 1500000);
+      for (const quantity of [0, -1, 1.5, "1", 100, null, true]) {
+        status(await redeem({ ...before.request, quantity }, token), 400);
+      }
+      status(await redeem({ ...before.request, quantity: 3 }, token), 400);
+      status(await redeem({ ...before.request, variantName: "标准" }, token), 409);
+      const choice = { ...before.request, quantity: 2 };
+      const result = await redeem(choice, token); ok(result);
+      const r = result.body.redemption;
+      assert.equal(r.itemName, name + " × 2");
+      assert.equal(r.quantity, 2);
+      assert.equal(r.variantName, undefined);
+      assert.equal(r.points, 1000000);
+      assert.equal(result.body.points, 500000);
+      assert.equal((await redeem(choice, token)).body.redemption.id, r.id);
+      status(await redeem(before.request, token), 409);
+      const after = await current();
+      assert.equal(after.item.stock, 98);
+      assert.equal(after.points, 500000);
+      status(await redeem({ ...after.request, quantity: 2 }, token), 409);
+      status(await editProduct(after.item, { stock: 1000000 }), 409);
+      const named = stockFields([{ name: "标准", points: 5, stock: 99 }]);
+      status(await editProduct(after.item, named), 409);
+      ok(await review(r.id, "cancelled"));
+      const restored = await current();
+      assert.equal(restored.item.stock, 100);
+      assert.equal(restored.points, before.points);
+      ok(await editProduct(restored.item, named));
+      const withVariants = await current();
+      assert.deepEqual(withVariants.item.variants, named.variants);
+      ok(await editProduct(withVariants.item, { points: 5, stock: 99 }));
+      const simple = await current();
+      const all = await redeem({ ...simple.request, quantity: 99 }, token); ok(all);
+      assert.equal(all.body.redemption.quantity, 99);
+      assert.equal(all.body.points, before.points - 495);
+      assert.equal((await current()).item.stock, 0);
+      ok(await review(all.body.redemption.id, "cancelled"));
+      const { request } = await current();
+      const one = await redeem(request, token); ok(one);
+      assert.equal(one.body.redemption.quantity, 1);
+      assert.equal(one.body.redemption.itemName, name);
+      assert.equal((await redeem({ ...request, quantity: 1 }, token)).body.redemption.id, one.body.redemption.id);
+      ok(await review(one.body.redemption.id, "fulfilled"));
+      assert.equal((await current()).item.stock, 98);
+    });
+
+    await t.test("a pending variant purchase keeps the original cost and returns only the matching stock after edits", async () => {
+      const token = await tokenFor("automatic"), name = "铜版画", category = "文创";
+      const current = () => findProduct(token, name);
+      const large = { name: "大幅", points: 60, stock: 3 }, small = { name: "小幅", points: 10, stock: 5 };
+      ok(await save({ ...product, name, category, ...stockFields([large, small]), mutationId: randomUUID() }));
+      const before = await current();
+      const choice = { ...before.request, variantName: large.name, quantity: 2 };
+      for (const variantName of [null, " ", "鱼".repeat(31)]) status(await redeem({ ...choice, variantName }, token), 400);
+      status(await redeem(before.request, token), 409);
+      status(await redeem({ ...choice, variantName: "不存在" }, token), 409);
+      status(await redeem({ ...choice, quantity: 4 }, token), 409);
+      const attempts = await s.whileLocked([() => redeem(choice, token), () => redeem(choice, token)]);
+      attempts.forEach(ok);
+      const r = attempts[0].body.redemption;
+      assert.equal(attempts[1].body.redemption.id, r.id);
+      assert.equal(r.itemName, "铜版画 · 大幅 × 2");
+      assert.equal(r.variantName, large.name);
+      assert.equal(r.quantity, 2);
+      assert.equal(r.points, 120);
+      status(await redeem({ ...choice, quantity: 1 }, token), 409);
+      status(await redeem({ ...choice, variantName: small.name }, token), 409);
+      const after = await current();
+      assert.equal(after.points, before.points - 120);
+      assert.equal(after.item.stock, 6);
+      assert.deepEqual(after.item.variants, [{ ...large, stock: 1 }, small]);
+      assert.equal(after.redemptions.filter(entry => entry.id === r.id).length, 1);
+      const staffRecord = (await list(staff)).redemptions.find(entry => entry.id === r.id);
+      assert.equal(staffRecord.variantName, large.name);
+      assert.equal(staffRecord.quantity, 2);
+      assert.equal(staffRecord.points, 120);
+      status(await editProduct(after.item, {}), 409);
+      status(await editProduct(after.item, stockFields([small])), 409);
+      status(await editProduct(after.item, stockFields([small, { ...large, name: "特大幅" }])), 409);
+      status(await editProduct(after.item, stockFields([small, { ...large, stock: 999995 }])), 409);
+      const extra = { name: "横幅", points: 30, stock: 2 };
+      const repriced = { ...large, points: 90, stock: 4 };
+      ok(await editProduct(after.item, stockFields([small, extra, repriced])));
+      status(await redeem({ ...choice, mutationId: randomUUID() }, token), 409);
+      assert.equal((await redeem(choice, token)).body.redemption.id, r.id);
+      const decisions = await Promise.all([review(r.id, "cancelled"), review(r.id, "cancelled")]);
+      decisions.forEach(ok);
+      const restored = await current();
+      assert.equal(restored.points, before.points);
+      assert.equal(restored.item.stock, 13);
+      assert.deepEqual(restored.item.variants, [small, extra, { ...repriced, stock: 6 }]);
+      const saved = restored.redemptions.find(entry => entry.id === r.id);
+      assert.equal(saved.status, "cancelled");
+      assert.equal(saved.itemName, r.itemName);
+      assert.equal(saved.quantity, 2);
+      assert.equal(saved.points, 120);
+      assert.equal(saved.variantName, large.name);
+      ok(await editProduct(restored.item, stockFields([small, extra])));
+      assert.deepEqual((await current()).item.variants, [small, extra]);
+    });
   });

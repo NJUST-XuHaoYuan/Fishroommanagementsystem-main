@@ -2,14 +2,16 @@ import type { User } from "../store";
 import { authHeaders, authJsonHeaders } from "./authSession.ts";
 import { isNewCustomerSessionCurrent, type NewCustomerSession } from "./newCustomerEvidence.ts";
 
+export type ShopVariant = { name: string; points: number; stock: number };
 type ProductFields = {
-  name: string; description: string; points: number; stock: number; enabled: boolean; sortOrder: number;
+  name: string; category: string; description: string; points: number; stock: number; enabled: boolean; sortOrder: number;
+  voucherAmounts?: number[]; variants?: ShopVariant[];
 };
 export type ShopItem = ProductFields & { id: string; revision: number; imageUrl: string };
 export type Redemption = {
   id: string; itemId: string; itemName: string; points: number; customerId: string;
   customerName: string; memberNo: string; status: "pending" | "fulfilled" | "cancelled";
-  createdAt: string; completedAt: string | null; note: string; handledBy: string; blockReason?: string;
+  createdAt: string; completedAt: string | null; note: string; handledBy: string; blockReason?: string; voucherAmount?: number; quantity?: number;
 };
 export type ShopData = { items: ShopItem[]; redemptions: Redemption[]; canManage: boolean };
 export type ReviewAction = Exclude<Redemption["status"], "pending">;
@@ -22,31 +24,90 @@ export type ShopSession = { session: NewCustomerSession | null; user: User };
 const base = "/api/customers/points-shop";
 const imagePath = /^\/api\/customers\/points-shop\/images\/[a-f\d-]{36}$/i;
 const imageLimit = 100 * 1024;
+export const voucherOptions = [10, 50, 88, 100, 200, 500, 1000];
+export const pointsPerYuan = 100;
+export const maxVariants = 20;
+
+function validAmounts(amounts: number[]) {
+  return Array.isArray(amounts) && amounts.length > 0 && new Set(amounts).size === amounts.length
+    && amounts.every(amount => voucherOptions.includes(amount));
+}
+
+function variantTotals(variants: ShopVariant[]) {
+  if (!Array.isArray(variants) || !variants.length || variants.length > maxVariants) throw new Error("请填写 1 至 20 个规格。");
+  const names = new Set<string>();
+  let stock = 0, points = Infinity;
+  for (const entry of variants) {
+    if (!entry || typeof entry.name !== "string" || !entry.name.trim() || Array.from(entry.name).length > 30) {
+      throw new Error("请填写 30 字以内的规格名称。");
+    }
+    const key = entry.name.trim();
+    if (names.has(key)) throw new Error("规格名称不能重复。");
+    names.add(key);
+    if (!Number.isSafeInteger(entry.points) || entry.points < 1 || entry.points > 1_000_000) throw new Error("每个规格的积分须为 1 至 1000000 之间的整数。");
+    if (!Number.isSafeInteger(entry.stock) || entry.stock < 0 || entry.stock > 1_000_000) throw new Error("请为每个规格填写有效库存。");
+    stock += entry.stock;
+    points = Math.min(points, entry.points);
+  }
+  if (stock > 1_000_000) throw new Error("各规格总库存不能超过 1000000 件。");
+  return { points, stock };
+}
+
+function integer(field: FormDataEntryValue | null, label: string, min: number, max: number) {
+  const value = String(field || "").trim();
+  if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) {
+    throw new Error(label + "需填写 " + min + " 至 " + max + " 之间的整数。");
+  }
+  return Number(value);
+}
 
 export function productFields(data: FormData, item?: ShopItem, imageData?: string) {
   const name = String(data.get("name") || "").trim();
+  const category = String(data.get("category") || "").trim();
   const description = String(data.get("description") || "").trim();
   if (!name || name.length > 60) throw new Error("请填写 60 字以内的商品名称。");
+  if (Array.from(category).length > 20) throw new Error("商品分类请控制在 20 字以内。");
   if (description.length > 500) throw new Error("商品说明请控制在 500 字以内。");
-  function integer(field: string, label: string, min: number, max: number) {
-    const value = String(data.get(field) || "").trim();
-    if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) {
-      throw new Error(label + "需填写 " + min + " 至 " + max + " 之间的整数。");
-    }
-    return Number(value);
+  // Only the existing voucher product can expose face values. Ordinary items retain their own price.
+  const voucherAmounts = item?.voucherAmounts && data.getAll("voucherAmounts").map(Number).sort((a, b) => a - b);
+  if (voucherAmounts && !validAmounts(voucherAmounts)) throw new Error("请至少选择一种抵扣券面额。");
+  let variants: ShopVariant[] | undefined;
+  if (data.get("variantMode") === "multiple") {
+    if (voucherAmounts) throw new Error("抵扣券请直接选择面额。");
+    const names = data.getAll("variantName"), prices = data.getAll("variantPoints"), stocks = data.getAll("variantStock");
+    if (prices.length !== names.length || stocks.length !== names.length) throw new Error("请为每个规格填写积分和库存。");
+    variants = names.map((value, i) => ({
+      name: String(value).trim(),
+      points: integer(prices[i], "规格积分", 1, 1_000_000),
+      stock: integer(stocks[i], "规格库存", 0, 1_000_000),
+    }));
   }
+  const totals = variants ? variantTotals(variants) : {
+    points: voucherAmounts ? voucherAmounts[0] * pointsPerYuan : integer(data.get("points"), "所需积分", 1, 1_000_000),
+    stock: integer(data.get("stock"), "可兑库存", 0, 1_000_000),
+  };
   return {
-    name, description, points: integer("points", "所需积分", 1, 1_000_000),
-    stock: integer("stock", "可兑库存", 0, 1_000_000), sortOrder: integer("sortOrder", "排序", 0, 9999),
+    name, category, description, ...totals,
+    ...(variants ? { variants } : {}),
+    ...(voucherAmounts ? { voucherAmounts } : {}),
+    sortOrder: integer(data.get("sortOrder"), "排序", 0, 9999),
     enabled: data.has("enabled"),
     ...(item ? { id: item.id, revision: item.revision } : {}),
-    ...(imageData !== undefined ? { imageData } : {}),
+    ...(!voucherAmounts && imageData !== undefined ? { imageData } : {}),
   };
 }
 
 function validItem(item: ShopItem) {
+  if (item?.variants !== undefined) {
+    try {
+      const totals = variantTotals(item.variants);
+      if (item.voucherAmounts !== undefined || item.points !== totals.points || item.stock !== totals.stock) return false;
+    } catch { return false; }
+  }
   return Boolean(item?.id && typeof item.name === "string" && typeof item.description === "string"
+    && (item.category === undefined || (typeof item.category === "string" && Array.from(item.category).length <= 20))
     && Number.isSafeInteger(item.points) && item.points > 0 && Number.isSafeInteger(item.stock) && item.stock >= 0
+    && (item.voucherAmounts === undefined || (validAmounts(item.voucherAmounts) && item.points === Math.min(...item.voucherAmounts) * pointsPerYuan))
     && typeof item.enabled === "boolean" && Number.isSafeInteger(item.revision) && item.revision > 0
     && Number.isSafeInteger(item.sortOrder) && (item.imageUrl === "" || imagePath.test(item.imageUrl)));
 }
@@ -54,6 +115,8 @@ function validItem(item: ShopItem) {
 function validRedemption(entry: Redemption) {
   return Boolean(entry?.id && entry.customerId && typeof entry.itemName === "string"
     && Number.isSafeInteger(entry.points) && entry.points > 0 && typeof entry.customerName === "string"
+    && (entry.quantity === undefined || (Number.isSafeInteger(entry.quantity) && entry.quantity > 0))
+    && (entry.voucherAmount === undefined || (voucherOptions.includes(entry.voucherAmount) && entry.points === entry.voucherAmount * pointsPerYuan && (entry.quantity ?? 1) === 1))
     && typeof entry.memberNo === "string" && Number.isFinite(Date.parse(entry.createdAt))
     && (entry.completedAt === null || Number.isFinite(Date.parse(entry.completedAt)))
     && typeof entry.note === "string" && typeof entry.handledBy === "string"

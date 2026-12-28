@@ -6,6 +6,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const ticket = /^[a-zA-Z0-9-]{24,64}$/;
 const MAX_UNITS = 1_000_000;
 const MAX_IMAGE_BYTES = 100 * 1024;
+const VOUCHER_AMOUNTS = [10, 50, 88, 100, 200, 500, 1000];
+const POINTS_PER_YUAN = 100;
 
 // Customer IDs survive Mini Program account deletion. No cascades into the points ledger.
 export const POINTS_SHOP_SCHEMA = `
@@ -44,6 +46,23 @@ export const POINTS_SHOP_SCHEMA = `
     ON mini_points_redemptions (state_id, customer_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS mini_points_redemptions_queue_idx
     ON mini_points_redemptions (state_id, status, created_at DESC);
+  ALTER TABLE mini_points_shop_items
+    ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS variants JSONB CHECK (jsonb_array_length(variants) BETWEEN 1 AND 20);
+  ALTER TABLE mini_points_redemptions
+    ADD COLUMN IF NOT EXISTS quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity BETWEEN 1 AND 99),
+    ADD COLUMN IF NOT EXISTS variant_name TEXT;
+  ALTER TABLE mini_points_shop_items ADD COLUMN IF NOT EXISTS voucher_amounts INTEGER[]
+    CHECK (voucher_amounts IS NULL OR (
+      variants IS NULL AND array_ndims(voucher_amounts) = 1 AND cardinality(voucher_amounts) BETWEEN 1 AND ${VOUCHER_AMOUNTS.length}
+      AND voucher_amounts <@ ARRAY[${VOUCHER_AMOUNTS.join(",")}]
+      AND points = voucher_amounts[1] * ${POINTS_PER_YUAN}
+    ));
+  CREATE UNIQUE INDEX IF NOT EXISTS mini_points_shop_single_voucher
+    ON mini_points_shop_items (state_id) WHERE voucher_amounts IS NOT NULL;
+  ALTER TABLE mini_points_redemptions ADD COLUMN IF NOT EXISTS voucher_amount INTEGER
+    CHECK (voucher_amount IS NULL OR (quantity=1 AND variant_name IS NULL AND voucher_amount IN (${VOUCHER_AMOUNTS.join(",")})
+      AND points = voucher_amount * ${POINTS_PER_YUAN}));
 `;
 
 function fail(statusCode, message) {
@@ -96,8 +115,28 @@ function photo(data) {
   reject();
 }
 
+function normalizeVariants({ variants, points, stock, voucherAmounts }) {
+  if (variants === undefined) return undefined;
+  if (voucherAmounts !== undefined || !Array.isArray(variants) || !inRange(variants.length, 1, 20)) {
+    fail(400, "普通商品可设置 1 至 20 种规格");
+  }
+  const names = new Set();
+  const rows = variants.map(v => {
+    fields(v, ["name", "points", "stock"]);
+    const name = string(v.name, 30, "规格名称", true);
+    if (names.has(name)) fail(400, "商品规格名称不能重复");
+    names.add(name);
+    if (!inRange(v.points, 1, MAX_UNITS) || !inRange(v.stock, 0, MAX_UNITS)) fail(400, "请核对各规格的积分与库存");
+    return { name, points: v.points, stock: v.stock };
+  });
+  if (Math.min(...rows.map(v => v.points)) !== points || rows.reduce((sum, v) => sum + v.stock, 0) !== stock) {
+    fail(400, "起兑积分或总库存与商品规格不符");
+  }
+  return rows;
+}
+
 export function normalizeShopItem(body) {
-  fields(body, ["id", "revision", "name", "description", "points", "stock", "sortOrder", "enabled", "imageData", "mutationId"]);
+  fields(body, ["id", "revision", "name", "category", "description", "points", "stock", "sortOrder", "enabled", "imageData", "mutationId", "voucherAmounts", "variants"]);
   if (!valid(ticket, body.mutationId) || typeof body.enabled !== "boolean" ||
       (body.id === undefined ? body.revision !== undefined : !valid(uuid, body.id) || !inRange(body.revision, 1, 2147483647))) {
     fail(400, "商品标识或版本不正确");
@@ -105,20 +144,40 @@ export function normalizeShopItem(body) {
   if (!inRange(body.points, 1, MAX_UNITS)) fail(400, "兑换积分应为 1 至 1000000 的整数");
   if (!inRange(body.stock, 0, MAX_UNITS)) fail(400, "库存应为 0 至 1000000 的整数");
   if (!inRange(body.sortOrder, 0, 9999)) fail(400, "排序应为 0 至 9999 的整数");
+  const amounts = body.voucherAmounts;
+  let voucherAmounts;
+  if (amounts !== undefined) {
+    if (!body.id || !Array.isArray(amounts) || !amounts.length || amounts.length > VOUCHER_AMOUNTS.length
+      || body.imageData !== undefined) fail(400, "请在抵扣券商品内选择固定面额");
+    voucherAmounts = VOUCHER_AMOUNTS.filter(value => amounts.includes(value));
+    if (amounts.length !== voucherAmounts.length || body.points !== voucherAmounts[0] * POINTS_PER_YUAN) {
+      fail(400, "抵扣券仅支持固定面额，每元需 100 积分");
+    }
+  }
   return { id: body.id, revision: body.revision, name: string(body.name, 60, "商品名称", true),
+    category: body.category === undefined ? "" : string(body.category, 20, "商品分类"), variants: normalizeVariants(body),
     description: string(body.description, 500, "商品说明"), points: body.points, stock: body.stock,
+    ...(voucherAmounts ? { voucherAmounts } : {}),
     enabled: body.enabled, sortOrder: body.sortOrder, image: photo(body.imageData), mutationId: body.mutationId };
 }
 
 function normalizeRedemption(body) {
-  fields(body, ["itemId", "revision", "mutationId", "memberNo", "bindingKey"]);
+  fields(body, ["itemId", "revision", "mutationId", "memberNo", "bindingKey", "voucherAmount", "variantName", "quantity"]);
+  const quantity = body.quantity === undefined ? 1 : body.quantity;
+  if (!inRange(quantity, 1, 99)) fail(400, "每次可兑换 1 至 99 件");
+  if (body.variantName !== undefined) string(body.variantName, 30, "规格名称", true);
+  if (body.voucherAmount !== undefined && (!VOUCHER_AMOUNTS.includes(body.voucherAmount) || quantity !== 1 || body.variantName !== undefined)) {
+    fail(400, "请选择一种面额，每次兑换一张抵扣券");
+  }
   if (!valid(uuid, body.itemId) || !inRange(body.revision, 1, 2147483647) || !valid(ticket, body.mutationId) ||
     !valid(/^MF\d{8}$/, body.memberNo) || !valid(/^[a-f0-9]{64}$/, body.bindingKey)) fail(400, "兑换信息不完整，请刷新后重试");
-  return body;
+  return { ...body, quantity };
 }
 
 function redemption(row) {
   return { id: row.id, itemId: row.item_id, itemName: row.item_name, points: row.points,
+    quantity: row.quantity, ...(row.variant_name ? { variantName: row.variant_name } : {}),
+    ...(row.voucher_amount != null ? { voucherAmount: row.voucher_amount } : {}),
     status: row.status, createdAt: row.created_at, completedAt: row.completed_at, note: row.note };
 }
 
@@ -143,11 +202,13 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
   }
 
   async function items(client, staff) {
-    const { rows } = await client.query(`SELECT id, name, description, points, stock, enabled, sort_order, revision, image_id
+    const { rows } = await client.query(`SELECT id, name, category, description, points, stock, enabled, sort_order, revision, image_id, voucher_amounts, variants
       FROM mini_points_shop_items WHERE state_id=$1 AND ($2 OR enabled)
       ORDER BY sort_order, updated_at DESC, id`, [stateId, staff]);
-    return rows.map(({ image_id, enabled, sort_order, ...item }) => ({
+    return rows.map(({ image_id, enabled, sort_order, voucher_amounts, variants, ...item }) => ({
       ...item, imageUrl: image_id ? (staff ? staffPath : miniPath) + "/images/" + image_id : "",
+      ...(variants ? { variants } : {}),
+      ...(voucher_amounts ? { voucherAmounts: voucher_amounts } : {}),
       ...(staff ? { enabled, sortOrder: sort_order } : {}),
     }));
   }
@@ -162,18 +223,27 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     }
     const id = item.id ?? randomUUID();
     const args = [stateId, id, item.name, item.description, item.points, item.stock, item.sortOrder, item.enabled,
-      item.image ? randomUUID() : null, item.image ?? null];
+      item.image ? randomUUID() : null, item.image ?? null, item.category, item.variants ? JSON.stringify(item.variants) : null];
     if (item.id) {
+      // A pending return must have the exact same stock bucket to go back into,
+      // even after a price change, reorder or delisting.
+      const { rows: pending } = await client.query(`SELECT variant_name, sum(quantity)::integer AS units
+        FROM mini_points_redemptions WHERE state_id=$1 AND item_id=$2 AND status='pending' GROUP BY variant_name`, [stateId, id]);
+      if (pending.some(r => item.variants ? !item.variants.some(v => v.name === r.variant_name) : r.variant_name !== null)) {
+        fail(409, "有待发放的兑换，暂不能删除或改名对应规格，也不能切换规格模式");
+      }
+      if (pending.reduce((n, r) => n + r.units, item.stock) > MAX_UNITS) fail(409, "请为待发放的兑换预留可退库存");
       const updated = await client.query(`UPDATE mini_points_shop_items
-        SET name=$3, description=$4, points=$5, stock=$6, sort_order=$7, enabled=$8,
-            image_id=CASE WHEN $11 THEN image_id ELSE $9 END, image_data=CASE WHEN $11 THEN image_data ELSE $10 END,
-            revision=revision+1, updated_at=clock_timestamp()
-        WHERE state_id=$1 AND id=$2 AND revision=$12`, [...args, item.image === undefined, item.revision]);
+        SET name=$3, description=$4, points=$5, stock=$6, sort_order=$7, enabled=$8, category=$11, variants=$12,
+            image_id=CASE WHEN $13 THEN image_id ELSE $9 END, image_data=CASE WHEN $13 THEN image_data ELSE $10 END,
+            voucher_amounts=$15, revision=revision+1, updated_at=clock_timestamp()
+        WHERE state_id=$1 AND id=$2 AND revision=$14 AND (voucher_amounts IS NULL) = ($15::integer[] IS NULL)`,
+      [...args, item.image === undefined, item.revision, item.voucherAmounts ?? null]);
       if (!updated.rowCount) fail(409, "商品或库存已变化，请刷新后再编辑");
     } else {
       await client.query(`INSERT INTO mini_points_shop_items
-        (state_id,id,name,description,points,stock,sort_order,enabled,image_id,image_data)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, args);
+        (state_id,id,name,description,points,stock,sort_order,enabled,image_id,image_data,category,variants)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, args);
     }
     await client.query(`INSERT INTO mini_points_shop_changes (state_id,mutation_id,item_id,actor_id,digest)
       VALUES ($1,$2,$3,$4,$5)`, [stateId, item.mutationId, id, String(actor.id), digest]);
@@ -196,6 +266,16 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     return { customerId: record.customer_id, memberNo, bindingKey, bindingRevision: record.binding_revision };
   }
 
+  // Called with the item locked, for both reservations and cancellations.
+  async function changeStock(client, item, variantName, delta) {
+    const variant = item.variants?.find(v => v.name === variantName);
+    if (item.variants ? !variant : variantName != null) fail(409, "商品规格有变化，请刷新后重新选择");
+    if (item.stock + delta < 0 || (variant && variant.stock + delta < 0)) fail(409, "所选商品或规格库存不足");
+    if (variant) variant.stock += delta;
+    await client.query(`UPDATE mini_points_shop_items SET stock=stock+$3, variants=$4, revision=revision+1
+      WHERE state_id=$1 AND id=$2`, [stateId, item.id, delta, item.variants ? JSON.stringify(item.variants) : null]);
+  }
+
   async function customer(current, body) {
     const request = body === null ? null : normalizeRedemption(body);
     return transaction({ write: Boolean(request), staff: false }, async (client, state) => {
@@ -215,23 +295,36 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
         WHERE state_id=$1 AND mutation_id=$2`, [stateId, request.mutationId]);
       if (previous) {
         if (previous.customer_id !== customerId || previous.member_no !== memberNo ||
-            previous.item_id !== request.itemId || previous.item_revision !== request.revision) {
+            previous.item_id !== request.itemId || previous.item_revision !== request.revision ||
+            previous.quantity !== request.quantity || previous.variant_name !== (request.variantName ?? null) ||
+            previous.voucher_amount !== (request.voucherAmount ?? null)) {
           fail(409, "兑换请求已变更，请刷新记录");
         }
         return { redemption: redemption(previous), points };
       }
-      const { rows: [item] } = await client.query(`SELECT name, points, revision, stock FROM mini_points_shop_items
+      const { rows: [item] } = await client.query(`SELECT id, name, points, revision, stock, voucher_amounts, variants FROM mini_points_shop_items
         WHERE state_id=$1 AND id=$2 AND enabled FOR UPDATE`, [stateId, request.itemId]);
       if (!item) fail(409, "商品已下架，请刷新商城");
       if (!item.stock) fail(409, "商品已兑完");
       if (item.revision !== request.revision) fail(409, "商品信息或库存已更新，请重新确认");
-      if (points < item.points) fail(409, "可用积分不足，请刷新后查看");
-      await client.query(`UPDATE mini_points_shop_items SET stock=stock-1,revision=revision+1
-        WHERE state_id=$1 AND id=$2`, [stateId, request.itemId]);
+      const { voucherAmount: amount, variantName, quantity } = request;
+      if (item.voucher_amounts ? !item.voucher_amounts.includes(amount) : amount !== undefined) {
+        fail(409, "请刷新商城并重新选择商品面额");
+      }
+      const variant = item.variants?.find(v => v.name === variantName);
+      if (item.variants ? !variant : variantName !== undefined) fail(409, "请选择有效的商品规格");
+      const cost = quantity * (amount ? amount * POINTS_PER_YUAN : variant?.points ?? item.points);
+      if (cost > MAX_UNITS) fail(400, "单次兑换不能超过 100 万积分，请减少数量");
+      if (points < cost) fail(409, "可用积分不足，请刷新后查看");
+      // Persist the price and label as sold. Don't reconstruct them from today's listing.
+      const option = amount ? amount + " 元" : variantName;
+      const name = item.name + (option ? " · " + option : "") + (quantity > 1 ? " × " + quantity : "");
+      await changeStock(client, item, variantName, -quantity);
       const { rows: [row] } = await client.query(`INSERT INTO mini_points_redemptions
-        (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-      [stateId, randomUUID(), request.mutationId, customerId, memberNo, request.itemId, item.name, item.revision, item.points, bindingRevision]);
+        (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision,voucher_amount,variant_name,quantity)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [stateId, randomUUID(), request.mutationId, customerId, memberNo, request.itemId, name, item.revision, cost, bindingRevision,
+        amount ?? null, variantName ?? null, quantity]);
       return { redemption: redemption(row), points: points - row.points };
     });
   }
@@ -282,8 +375,9 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
       const reason = (await fulfillmentBlocks(client, state, [row])).get(id);
       if (reason) fail(409, reason);
     } else {
-      await client.query(`UPDATE mini_points_shop_items SET stock=stock+1,revision=revision+1
-        WHERE state_id=$1 AND id=$2`, [stateId, row.item_id]);
+      const { rows: [item] } = await client.query(`SELECT id,stock,variants FROM mini_points_shop_items
+        WHERE state_id=$1 AND id=$2 FOR UPDATE`, [stateId, row.item_id]);
+      await changeStock(client, item, row.variant_name, row.quantity);
     }
     await client.query(`UPDATE mini_points_redemptions
       SET status=$3,completed_at=clock_timestamp(),handled_by=$4,handled_by_id=$5,note=$6

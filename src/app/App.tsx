@@ -25,6 +25,7 @@ import { retainNewerWholesaleOrderTags } from "./components/OrderWholesaleTag";
 import { retainNewerOwnerAssignments } from "./utils/orderOwnerAssignment";
 import { CatalogManagementView } from "./components/CatalogManagementView";
 import { CustomersView } from "./components/CustomersView";
+import { PointsShop } from "./components/PointsShop";
 import { FinanceView } from "./components/FinanceView";
 import { PersonnelAdminView } from "./components/PersonnelAdminView";
 import { OperationLogsView } from "./components/OperationLogsView";
@@ -120,6 +121,7 @@ const VIEW_STATE_KEYS: Record<ViewKey, PersistedKey[]> = {
   maintenancePlans: ["systemSettings", "products", "tankGroups", "batches", "stock", "orders", "shipments"],
   lossRecords: ["lossRecords", "stock", "products", "species", "batches", "tankGroups"],
   customers: ["customers", "customerSources", "orders", "shipments"],
+  pointsShop: ["customers"],
   orders: ["systemSettings", "orders", "customers", "customerSources", "stock", "products", "species", "tankGroups", "shipments", "personnel"],
   catalogManagement: ["publicCatalogPolicy", "species", "speciesCategories", "speciesCategoryMajorMap", "products"],
   finance: ["sites", "systemSettings"],
@@ -2351,6 +2353,7 @@ function AdminApp() {
       case "lossRecords": return <LossRecordsView />;
       case "maintenancePlans": return <MaintenancePlansView key={`${currentUserKey}:${scopedSiteId}`} />;
       case "customers":  return <CustomersView />;
+      case "pointsShop": return <PointsShop key={`${currentUserKey}:${scopedSiteId}`} customers={visibleState.customers} />;
       case "orders":     return (
         <OrdersView
           allStock={state.stock}

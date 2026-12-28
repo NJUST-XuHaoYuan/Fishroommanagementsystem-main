@@ -27,6 +27,7 @@ import {
   LayoutDashboard,
   ClipboardList,
   ShoppingBag,
+  Store,
   Cloud,
   CloudOff,
   Loader2,
@@ -64,6 +65,7 @@ export type ViewKey =
   | "maintenancePlans"
   | "lossRecords"
   | "customers"
+  | "pointsShop"
   | "orders"
   | "catalogManagement"
   | "finance"
@@ -106,6 +108,7 @@ const NAV: NavSection[] = [
     title: "销售管理",
     items: [
       { key: "customers", icon: ContactRound, label: "客户管理" },
+      { key: "pointsShop", icon: Store, label: "积分商城" },
       { key: "orders", icon: ShoppingBag, label: "订单管理" },
       { key: "catalogManagement", icon: BookOpen, label: "鱼单管理", adminOnly: true },
     ],
@@ -317,7 +320,9 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
           return (
             <div key={section.title} className="fishroom-nav-section">
               <div className="fishroom-nav-title">{section.title}</div>
-              {section.items.filter((item) => !item.adminOnly || user.role === "admin").map((item) => (
+              {section.items.filter((item) =>
+                (!item.adminOnly || user.role === "admin") && resolveDashboardView(item.key, user) === item.key
+              ).map((item) => (
                 <button
                   key={item.key}
                   onClick={() => navigate(item.key)}

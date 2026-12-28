@@ -119,11 +119,16 @@ async function currentPointsShop() {
   return result;
 }
 
-function redeemPoints({ itemId, revision, memberNo, bindingKey, mutationId }) {
+function redeemPoints({ itemId, revision, memberNo, bindingKey, mutationId, voucherAmount, variantName, quantity }) {
   if (!bindingKey || shopSession?.bindingKey !== bindingKey || shopSession.token !== savedSession()?.token) {
     return Promise.reject(Object.assign(new Error("账号已变更，请重新确认兑换"), { status: 409 }));
   }
-  return request("points-shop/redeem", "POST", { itemId, revision, memberNo, bindingKey, mutationId }, true);
+  return request("points-shop/redeem", "POST", {
+    itemId, revision, memberNo, bindingKey, mutationId,
+    ...(voucherAmount !== undefined ? { voucherAmount } : {}),
+    ...(variantName !== undefined ? { variantName } : {}),
+    ...(quantity !== undefined ? { quantity } : {})
+  }, true);
 }
 
 function readProfile({ profile }) {
