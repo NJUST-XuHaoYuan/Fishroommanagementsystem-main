@@ -121,6 +121,13 @@ async function bootstrap() {
   await writePackingMedia(join(work, "uploads"), photos);
   // Ephemeral credentials for the local example server only. No persistent key files.
   const exampleKeyring = JSON.stringify({ activeKid: "bench", keys: { bench: randomBytes(32).toString("base64") } });
+  const start = () => startServer(connectionString, exampleKeyring);
+  await start();
+  return start;
+}
+
+async function startServer(connectionString, exampleKeyring) {
+  token = undefined;
   child = spawn(process.execPath, [fileURLToPath(new URL("../server/local-server.mjs", import.meta.url))], {
     cwd: work, stdio: ["ignore", "pipe", "pipe"],
     env: { FISHROOM_BIO_STORAGE: "records", PATH: process.env.PATH, HOME: work, TMPDIR: work, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
@@ -132,6 +139,11 @@ async function bootstrap() {
   child.stderr.on("data", () => {});
   for (let i = 0; i < 400 && !ready && child.exitCode == null; i++) await delay(50);
   assert(ready, "Isolated backend did not start");
+  if (process.argv[3] === "--restart") {
+    const health = await call(samples.has("initial-migration") ? "restart" : "initial-migration", "health");
+    assert.equal(health.status, "ok");
+    return;
+  }
   assert.equal((await call(null, "auth/login", { username: "pricing-admin", password: "invalid-login" }, {}, 401)).token, undefined);
   if (!process.env.FISHROOM_BENCH_LEGACY) {
     await call(null, "auth/login", Buffer.from("invalid-json"), {}, 400);
@@ -351,15 +363,7 @@ async function checkSessionAndRollback() {
   console.log("Verified rollback, sanitized DB error, session replacement and revocation while waiting for a write lock");
 }
 
-try {
-  await bootstrap();
-  await fetchList("order-list-first");
-  let draft;
-  for (let i = 0; i < rounds; i++) draft = await run(i);
-  await checkConcurrentCreate(draft);
-  if (!process.env.FISHROOM_BENCH_LEGACY) await checkSessionAndRollback();
-  summarize();
-} finally {
+async function stopServer() {
   if (child && child.exitCode == null && child.signalCode == null) {
     const done = once(child, "exit");
     const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
@@ -367,6 +371,38 @@ try {
     await done;
     clearTimeout(timer);
   }
+}
+
+async function restartChecks(start) {
+  const fingerprint = async () => (await db.query(`
+    SELECT md5(data::text) AS core,
+      (SELECT md5(string_agg(md5(record::text),'' ORDER BY position))
+       FROM app_bio_records WHERE state_id='main') AS history
+    FROM app_state WHERE id='main'`)).rows[0];
+  const beforeRestart = await fingerprint();
+  assert.ok(beforeRestart?.core && beforeRestart.history);
+  for (let i = 0; i < rounds; i++) {
+    await stopServer();
+    await start();
+    assert.deepEqual(await fingerprint(), beforeRestart);
+    console.log("Restart", i + 1, "verified");
+  }
+}
+
+try {
+  const start = await bootstrap();
+  if (process.argv[3] === "--restart") {
+    await restartChecks(start);
+  } else {
+    await fetchList("order-list-first");
+    let draft;
+    for (let i = 0; i < rounds; i++) draft = await run(i);
+    await checkConcurrentCreate(draft);
+    if (!process.env.FISHROOM_BENCH_LEGACY) await checkSessionAndRollback();
+  }
+  summarize();
+} finally {
+  await stopServer();
   await db?.end();
   if (created) await docker("rm", "-f", tag);
   await rm(work, { recursive: true, force: true });

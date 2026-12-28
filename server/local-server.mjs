@@ -43,6 +43,7 @@ import { assertOrderBusinessMutationOwner, isOrderBusinessMutationOwner } from "
 import { createPurchaseBatchHandler, assertPurchaseBatchCostingPatch } from "./purchase-batch-api.mjs";
 import { BATCH_RECEIVED_IDS_SQL, batchEditLocksForResponse } from "./purchase-batch-access-projection.mjs";
 import { configureStateConnection, lockOrderEdit, lockPersonnelEdit, readInboxCounts, readOrderPanel, readShippingPanel, saveFulfillmentEdit, saveOrderEdit, stateProjection } from "./state-projection.mjs";
+import { initializeOnce, migrateCoreUploads, readStartupSection, updateStartupSection } from "./startup-state.mjs";
 import { planLockedPatch } from "./locked-state-patch.mjs";
 import { createSliceManifests } from "./state-slice-blocks.mjs";
 import { joinInFlight, readDetachedCatalog } from "./public-catalog-read.mjs";
@@ -741,7 +742,7 @@ const pool = new Pool({
 // Idle clients are removed by pg. A transient disconnect must not kill the
 // process or put database details into the response or the container log.
 pool.on("error", error => console.error("[db-pool]", diagnosticCode(error)));
-let schemaReady;
+const ensureSchema = initializeOnce(initializeSchema);
 const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
 const miniIdentitySecret = process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret;
 const miniMemberships = createMiniMemberships({ pool, stateId, appId: miniProgramAppId, calculateOrderPoints });
@@ -8510,15 +8511,7 @@ async function externalizePersistedUploads() {
       } finally { client.release(); }
     }
   }
-  const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
-  const current = rows[0]?.data;
-  if (!current) return;
-  const next = await externalizeDataUrls(current);
-  if (JSON.stringify(next) === JSON.stringify(current)) return;
-  await pool.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [
-    stateId,
-    JSON.stringify(next),
-  ]);
+  if (!await migrateCoreUploads(pool, stateId, cosReady(), externalizeDataUrls)) return;
   console.log(cosReady()
     ? "Migrated embedded/local uploads from PostgreSQL state to COS"
     : "Externalized embedded base64 uploads from PostgreSQL state"
@@ -8529,14 +8522,20 @@ async function backfillDailyLogBioRecords() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (detachedHistory) {
+      const preview = await readStartupSection(client, stateId, "daily");
+      const pending = Array.isArray(preview?.logs) && preview.logs.some(log =>
+        !Array.isArray(log?.syncedStockItemIds) && !isLegacyRoomId(preview.tankGroups, log?.tankGroupId) &&
+        !log?.inheritedTankGroupIds?.length && dailyLogGroupId(preview, log) && log.date && log.action && log.operator);
+      if (!pending) {
+        await client.query("ROLLBACK");
+        return;
+      }
+    }
     const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
     const state = rows[0]?.data ?? {};
     const logs = Array.isArray(state.logs) ? state.logs : [];
-    if (detachedHistory && logs.some(log => !Array.isArray(log?.syncedStockItemIds) &&
-        !isLegacyRoomId(state.tankGroups, log?.tankGroupId) && !log?.inheritedTankGroupIds?.length &&
-        dailyLogGroupId(state, log) && log.date && log.action && log.operator)) {
-      await loadHistory(client, stateId, state);
-    }
+    if (detachedHistory) await loadHistory(client, stateId, state);
     const bioRecords = Array.isArray(state.bioRecords) ? state.bioRecords : [];
     let nextBioRecords = bioRecords;
     let changed = false;
@@ -8678,6 +8677,12 @@ async function migrateLegacyPublicCatalogVisibility() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (detachedHistory && !migrateLegacyPublicCatalogVisibilityState(
+      await readStartupSection(client, stateId, "catalog") ?? {}
+    ).changed) {
+      await client.query("ROLLBACK");
+      return;
+    }
     const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
     const currentState = rows[0]?.data;
     const migration = migrateLegacyPublicCatalogVisibilityState(currentState);
@@ -8704,6 +8709,14 @@ async function backfillDefaultSites() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (detachedHistory) {
+      const preview = await readStartupSection(client, stateId, "sites");
+      if (Number(preview?._siteSchemaVersion) >= 4 &&
+          JSON.stringify(preview.sites) === JSON.stringify(getSitesFromState(preview))) {
+        await client.query("ROLLBACK");
+        return;
+      }
+    }
     const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
     const state = rows[0]?.data;
     if (!state || typeof state !== "object") {
@@ -8827,6 +8840,10 @@ async function backfillPersonnelProfiles() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (detachedHistory && Number((await readStartupSection(client, stateId, "profiles"))?._personnelSchemaVersion) >= 3) {
+      await client.query("ROLLBACK");
+      return;
+    }
     const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
     const state = rows[0]?.data;
     if (!state || typeof state !== "object" || !Array.isArray(state.personnel)) {
@@ -8927,8 +8944,8 @@ async function ensurePersonnelSensitiveDataEncryption() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-    const state = rows[0]?.data;
+    const state = detachedHistory ? await readStartupSection(client, stateId, "sensitive")
+      : (await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId])).rows[0]?.data;
     if (!state || typeof state !== "object" || !Array.isArray(state.personnel)) {
       await client.query("ROLLBACK");
       return;
@@ -8971,15 +8988,15 @@ async function ensurePersonnelSensitiveDataEncryption() {
       await client.query("ROLLBACK");
       return;
     }
-    await client.query(
-      "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
-      [stateId, JSON.stringify({
-        ...state,
-        personnel: nextPersonnel,
-        personnelProfileRequests: nextPersonnelProfileRequests,
-        _personnelSensitiveEncryptionKid: personnelDataKeyring.activeKid,
-      })]
-    );
+    const patch = {
+      personnel: nextPersonnel,
+      personnelProfileRequests: nextPersonnelProfileRequests,
+      _personnelSensitiveEncryptionKid: personnelDataKeyring.activeKid,
+    };
+    if (detachedHistory) await updateStartupSection(client, stateId, "sensitive", patch);
+    else await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [
+      stateId, JSON.stringify({ ...state, ...patch }),
+    ]);
     await client.query("COMMIT");
     console.log(`Protected personnel identity and payroll fields with key ${personnelDataKeyring.activeKid}`);
   } catch (error) {
@@ -9044,8 +9061,8 @@ async function ensurePersonnelPrivateAttachmentLifecycleAndEncryption() {
   try {
     await mkdir(join(uploadDir, PERSONNEL_PRIVATE_ATTACHMENT_DIRECTORY), { recursive: true });
     await client.query("BEGIN");
-    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-    const state = rows[0]?.data;
+    const state = detachedHistory ? await readStartupSection(client, stateId, "attachments")
+      : (await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId])).rows[0]?.data;
     if (!state || typeof state !== "object") {
       await client.query("ROLLBACK");
       return;
@@ -9107,15 +9124,22 @@ async function ensurePersonnelPrivateAttachmentLifecycleAndEncryption() {
       });
       await atomicallyReplacePersonnelAttachment(filePath, rewrapped);
     }
-    const nextState = {
-      ...state,
+    const patch = {
       personnelPrivateAttachments: retained,
       _personnelPrivateAttachmentEncryptionKid: personnelDataKeyring?.activeKid ?? "",
     };
-    await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [
-      stateId,
-      JSON.stringify(nextState),
-    ]);
+    // Still validate encrypted files on each boot. Avoid rewriting the whole
+    // state (and bumping the revision) for a registry that is already current.
+    if (detachedHistory) {
+      if (patch._personnelPrivateAttachmentEncryptionKid !== state._personnelPrivateAttachmentEncryptionKid ||
+          !isDeepStrictEqual(retained, state.personnelPrivateAttachments)) {
+        await updateStartupSection(client, stateId, "attachments", patch);
+      }
+    } else {
+      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [
+        stateId, JSON.stringify({ ...state, ...patch }),
+      ]);
+    }
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -9129,8 +9153,7 @@ async function ensurePersonnelPrivateAttachmentLifecycleAndEncryption() {
   await removePersonnelAttachmentFiles(removedIds);
 }
 
-async function ensureSchema() {
-  schemaReady ??= (async () => {
+async function initializeSchema() {
     const revisionMigrationClient = await pool.connect();
     try {
       await revisionMigrationClient.query("BEGIN");
@@ -9354,8 +9377,6 @@ async function ensureSchema() {
     if (miniProgramAppId) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
     else await pool.query(STORED_VALUE_SCHEMA + POINTS_SHOP_SCHEMA);
     await backfillCustomerApprovals(pool, stateId, Boolean(miniProgramAppId));
-  })();
-  return schemaReady;
 }
 
 const handleStoredValue = createStoredValueHandler({
@@ -18953,6 +18974,9 @@ const server = createServer(async (req, res) => {
 server.listen(port, host, () => {
   console.log(`Local Fishroom API/static server: http://${host}:${port}`);
   console.log(`PostgreSQL state table: ${pgConfig.database}.app_state`);
+  if (process.env.NODE_ENV === "production") {
+    void ensureSchema().catch(error => console.error("[startup]", diagnosticCode(error)));
+  }
   if (process.env.FISHROOM_DISABLE_BACKGROUND_TASKS === "true") {
     console.log("本地测试环境：已关闭订单自动流转和凭证草稿定时清理");
     return;

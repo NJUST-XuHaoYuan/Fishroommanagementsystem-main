@@ -8,6 +8,26 @@ import { joinInFlight, readDetachedCatalog } from "./public-catalog-read.mjs";
 import { PUBLIC_SPECIMEN_HISTORY_SQL } from "./public-specimen-groups.mjs";
 import { workbenchOrderLookup } from "./order-shipment-mutation-targets.mjs";
 import { readDailyTarget, saveDailyCore } from "./daily-log-storage.mjs";
+import { initializeOnce, migrateCoreUploads, readStartupSection, updateStartupSection } from "./startup-state.mjs";
+
+test("database initialization coalesces concurrent callers, limits retries and recovers from transient failure", async () => {
+  let clock = 0, calls = 0;
+  const initialize = initializeOnce(async () => {
+    if (++calls === 1) throw new Error("temporary");
+    return "ready";
+  }, { now: () => clock, cooldown: 500 });
+  const first = initialize();
+  assert.equal(first, initialize());
+  await assert.rejects(first, /temporary/);
+  clock = 499;
+  await assert.rejects(initialize(), /temporary/);
+  assert.equal(calls, 1);
+  clock = 500;
+  assert.deepEqual(await Promise.all([initialize(), initialize()]), ["ready", "ready"]);
+  clock = 9000;
+  assert.equal(await initialize(), "ready");
+  assert.equal(calls, 2);
+});
 
 test("public concurrent reads coalesce only within one scope and clean up after rejection", async () => {
   const join = joinInFlight();
@@ -48,6 +68,69 @@ async function isolated(t) {
     CREATE TRIGGER rev BEFORE UPDATE ON app_state FOR EACH ROW EXECUTE FUNCTION inc()`);
   return pool;
 }
+
+test("startup projects only declared fields and updates the registry without replacing unrelated data", { skip }, async t => {
+  const pool = await isolated(t);
+  const db = await pool.connect();
+  const original = {
+    stock: [{ id: "stock" }], orders: [{ id: "sale" }], products: [{ id: "p", publicVisible: false }],
+    personnel: [{ id: "user" }], personnelPrivateAttachments: [], _personnelSchemaVersion: 3,
+    _publicCatalogPolicySchemaVersion: 1, _siteSchemaVersion: 4, sites: [{ id: "nanjing" }],
+    tankGroups: [{ id: "g" }], logs: [{ id: "l", tankGroupId: "g" }],
+  };
+  try {
+    await db.query("INSERT INTO app_state (id,data) VALUES ('main',$1)", [original]);
+    await db.query("BEGIN");
+    assert.equal(await readStartupSection(db, "missing", "sites"), null);
+    for (const [section, keys] of Object.entries({
+      sites: ["sites", "_siteSchemaVersion"], catalog: ["_publicCatalogPolicySchemaVersion", "products", "publicCatalogPolicy"],
+      profiles: ["_personnelSchemaVersion"], daily: ["logs", "tankGroups"],
+      sensitive: ["personnel", "personnelProfileRequests", "_personnelSensitiveEncryptionKid"],
+      attachments: ["personnel", "personnelProfileRequests", "personnelPrivateAttachments", "_personnelPrivateAttachmentEncryptionKid"],
+    })) {
+      const part = await readStartupSection(db, "main", section);
+      assert.deepEqual(part, Object.fromEntries(keys.map(key => [key, original[key] ?? null])));
+    }
+    await assert.rejects(readStartupSection(db, "main", "orders"), /Unknown/);
+    await assert.rejects(updateStartupSection(db, "main", "attachments", { orders: [] }), /Invalid/);
+    const patch = { personnelPrivateAttachments: [{ id: "a" }], _personnelPrivateAttachmentEncryptionKid: "example" };
+    await updateStartupSection(db, "main", "attachments", patch);
+    await updateStartupSection(db, "main", "sensitive", { personnel: [] });
+    await db.query("COMMIT");
+    const { rows: [row] } = await db.query("SELECT data FROM app_state");
+    assert.deepEqual(row.data, { ...original, ...patch, personnel: [] });
+  } finally {
+    await db.query("ROLLBACK").catch(() => {});
+    db.release();
+  }
+});
+
+test("media conversion cannot overwrite a concurrent sale and skips rows with no convertible media", { skip }, async t => {
+  const pool = await isolated(t);
+  const initial = { stock: [{ id: "a" }], orders: [], local: "/uploads/legacy.jpg", note: "data without media" };
+  await pool.query("INSERT INTO app_state (id,data) VALUES ('main',$1)", [initial]);
+  let calls = 0;
+  assert.equal(await migrateCoreUploads(pool, "main", false, () => assert.fail("unexpected conversion")), false);
+  assert.equal(await migrateCoreUploads(pool, "main", true, async value => {
+    if (++calls === 1) {
+      await pool.query(`UPDATE app_state SET data=data||'{"orders":[{"id":"new"}]}'::jsonb WHERE id='main'`);
+    }
+    return { ...value, local: "converted" };
+  }), true);
+  assert.equal(calls, 2);
+  const read = async () => (await pool.query("SELECT data FROM app_state WHERE id='main'")).rows[0].data;
+  assert.deepEqual(await read(), { ...initial, orders: [{ id: "new" }], local: "converted" });
+  await pool.query("UPDATE app_state SET data=data||$1::jsonb", [{ nested: ["data:image/png;base64,AA=="] }]);
+  assert.equal(await migrateCoreUploads(pool, "main", false, async value => ({ ...value, nested: ["ready"] })), true);
+  assert.deepEqual((await read()).nested, ["ready"]);
+  await pool.query("UPDATE app_state SET data=data||$1::jsonb", [{ local: "/uploads/other.jpg" }]);
+  const before = await read();
+  await assert.rejects(migrateCoreUploads(pool, "main", true, async () => {
+    await pool.query("UPDATE app_state SET updated_at=now() WHERE id='main'");
+    return { orders: [] };
+  }), /数据已变化/);
+  assert.deepEqual(await read(), before);
+});
 
 test("the badge reads only this recipient, preserving ties and every site but no order details", { skip }, async t => {
   const pool = await isolated(t);
