@@ -133,6 +133,7 @@ type FinanceOrderRow = {
   receivable: number;
   itemSubtotal: number;
   discount: number;
+  recordedDiscount?: number;
   goodsNetTotal: number;
   orderShippingFee: number;
   billableShippingFee: number;
@@ -143,6 +144,7 @@ type FinanceOrderRow = {
   totalDiscount: number;
   packagingFee: number;
   damageRefundAdjustment: number;
+  recordedDamageRefundAdjustment?: number;
   afterSalesRefundAdjustment?: number;
   calculatedReceivable: number;
   cancellationAdjustment: number;
@@ -942,8 +944,10 @@ function OrderFinanceDialog({
                       <span className="font-medium tabular-nums">{money(order.itemSubtotal)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4 border-t px-3 py-2.5 text-sm">
-                      <span>订单优惠</span>
-                      <span className="tabular-nums text-rose-700">−{money(order.discount)}</span>
+                      <span>{order.recordedDiscount != null ? `实际抵扣（原优惠 ${money(order.recordedDiscount)}）` : "订单优惠"}
+                        {order.discount > order.itemSubtotal && <span className="block text-xs text-muted-foreground">其中 {money(order.discount - order.itemSubtotal)} 抵扣运费或包装费</span>}
+                      </span>
+                      <span className="shrink-0 tabular-nums text-rose-700">{order.discount > 0 && "−"}{money(order.discount)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4 border-y bg-muted/30 px-3 py-2.5 text-sm">
                       <span className="font-medium">商品折后金额</span>
@@ -978,10 +982,10 @@ function OrderFinanceDialog({
                       <span>包装费</span>
                       <span className="tabular-nums">+{money(order.packagingFee)}</span>
                     </div>
-                    {order.damageRefundAdjustment > 0.005 && (
+                    {(order.damageRefundAdjustment > 0.005 || order.recordedDamageRefundAdjustment != null) && (
                       <div className="flex items-center justify-between gap-4 border-t px-3 py-2.5 text-sm">
-                        <span>报损应收调减</span>
-                        <span className="tabular-nums text-rose-700">−{money(order.damageRefundAdjustment)}</span>
+                        <span>报损应收调减{order.recordedDamageRefundAdjustment != null && `（原登记 ${money(order.recordedDamageRefundAdjustment)}）`}</span>
+                        <span className="shrink-0 tabular-nums text-rose-700">{order.damageRefundAdjustment > 0 && "−"}{money(order.damageRefundAdjustment)}</span>
                       </div>
                     )}
                     {!!order.afterSalesRefundAdjustment && (

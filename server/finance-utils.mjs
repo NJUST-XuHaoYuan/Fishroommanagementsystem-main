@@ -4,12 +4,7 @@ import Papa from "papaparse";
 export const DEFAULT_COMMISSION_RATE = 1;
 export const DOUYIN_PLATFORM = "douyin";
 export const DEFAULT_ORDER_PACKAGING_FEE = 15;
-export const SHIPPING_FEE_MODES = new Set(["collect", "prepaid", "free"]);
-
-export function normalizeShippingFeeMode(value, source = "") {
-  if (["线下", "线下自提"].includes(String(source ?? "").trim())) return "collect";
-  return SHIPPING_FEE_MODES.has(String(value ?? "")) ? String(value) : "prepaid";
-}
+export { SHIPPING_FEE_MODES, normalizeShippingFeeMode, calculateOrderFeeBreakdown } from "./order-receivable.mjs";
 
 export function configuredOrderPackagingFee(settings = {}) {
   const candidate = Number(settings?.orderPackagingFee ?? DEFAULT_ORDER_PACKAGING_FEE);
@@ -93,50 +88,6 @@ export function normalizeCommissionRate(value, fallback = DEFAULT_COMMISSION_RAT
   const candidate = value === "" || value == null ? Number(fallback) : Number(value);
   if (!Number.isFinite(candidate)) return Number(fallback);
   return Number(Math.min(100, Math.max(0, candidate)).toFixed(4));
-}
-
-export function calculateOrderFeeBreakdown(order = {}, adjustments = {}) {
-  const items = Array.isArray(order?.items) ? order.items : [];
-  const itemSubtotal = roundMoney(items.reduce(
-    (sum, item) => sum + Number(item?.price ?? 0),
-    0
-  ));
-  const discount = roundMoney(Math.max(0, Number(order?.discount ?? 0)));
-  const goodsNetTotal = roundMoney(itemSubtotal - discount);
-  const orderShippingFee = roundMoney(Math.max(0, Number(order?.shippingFee ?? 0)));
-  const billableShippingFee = roundMoney(Math.max(
-    0,
-    Number(adjustments?.billableShippingFee ?? orderShippingFee)
-  ));
-  const shippingFeeAdjustment = roundMoney(billableShippingFee - orderShippingFee);
-  const shippingFeeMode = normalizeShippingFeeMode(order?.shippingFeeMode, order?.source);
-  const shippingDiscount = shippingFeeMode === "free" ? billableShippingFee : 0;
-  const customerShippingFee = shippingFeeMode === "prepaid" ? billableShippingFee : 0;
-  const totalDiscount = roundMoney(discount + shippingDiscount);
-  const packagingFee = roundMoney(Math.max(0, Number(order?.packagingFee ?? 0)));
-  const damageRefundAdjustment = roundMoney(Math.max(
-    0,
-    Number(adjustments?.damageRefundAdjustment ?? 0)
-  ));
-  const calculatedReceivable = roundMoney(
-    goodsNetTotal + customerShippingFee + packagingFee - damageRefundAdjustment
-  );
-
-  return {
-    itemSubtotal,
-    discount,
-    goodsNetTotal,
-    orderShippingFee,
-    billableShippingFee,
-    shippingFeeAdjustment,
-    shippingFeeMode,
-    shippingDiscount,
-    customerShippingFee,
-    totalDiscount,
-    packagingFee,
-    damageRefundAdjustment,
-    calculatedReceivable,
-  };
 }
 
 export function calculateOrderCommission(order = {}, defaultRate = DEFAULT_COMMISSION_RATE) {

@@ -46,11 +46,60 @@ test("returning a fish atomically clears sold and records server-owned cancellat
   assert.equal(record.operator, "pricing-editor"); assert.equal(record.operatorId, "pricing-editor");
   assert.equal(record.operatorName, "价格测试editor"); assert.equal(record.source, "order_return_item");
   assert.ok(Number.isFinite(Date.parse(record.changedAt))); assert.notEqual(record.changedAt, "1900");
+  const [event] = after.orders[0].orderItemHistory;
+  assert.deepEqual(event, {
+    id: after.operationLogs[0].id, time: record.changedAt, kind: "return", source: "order",
+    items: [{ stockItemId: "release-follower", productId: "price-product", name: "联动价格测试",
+      size: "5-7cm", fishCode: "release-follower", price: 123.45 }],
+  });
   assert.equal(record.status, before.stock.find((item) => item.id === record.stockItemId).status);
   const response = await s.history(); ok(response); assert.equal(response.body.total, 1);
   assert.equal(response.body.records[0].orderNo, "ORDER-RELEASE");
   assert.equal((await s.write("/api/orders/return-item", { orderId: "ORDER-RELEASE", stockItemId: "release-follower" })).response.status, 400);
   assert.deepEqual(await s.readPersistedState(), after);
+});
+
+test("item history survives edits and final return, cannot be injected or erased by client writes", async t => {
+  const archive = { id: "original", time: "2026-09-01T09:00:00+08:00", kind: "return",
+    source: "archive", items: [{ name: "原商品" }] };
+  const s = await setup(t, data => {
+    data.state.orders[0].orderItemHistory = [archive];
+    seedConfirmedReceipts(data, ["ORDER-RELEASE"]);
+  });
+  const current = (await s.readPersistedState()).orders[0];
+  const { orderItemHistory, ...olderClient } = current;
+  const edited = await s.write("/api/orders/update", { ...olderClient, orderId: current.id, items: current.items.slice(2) });
+  ok(edited);
+  const order = edited.body.order;
+  assert.equal(order.orderItemHistory.length, 2);
+  assert.deepEqual(order.orderItemHistory[0], archive);
+  assert.equal(order.orderItemHistory[1].kind, "remove");
+  assert.deepEqual(order.orderItemHistory[1].items.map(row => row.stockItemId), ["release-follower", "release-manual"]);
+  const state = await s.readPersistedState();
+  for (const altered of [[], [{ ...archive, time: "1900" }], [...order.orderItemHistory, archive]]) {
+    const forged = { ...order, orderItemHistory: altered };
+    const edit = await s.write("/api/orders/update", { ...forged, orderId: order.id });
+    assert.equal(edit.body.code, "ORDER_ITEM_HISTORY_IMMUTABLE");
+    const patch = await s.write("/api/state/patch", {
+      patch: { orders: [forged, state.orders[1]] }, basePatch: { orders: state.orders },
+    });
+    assert.equal(patch.response.status, 409);
+  }
+  assert.deepEqual(await s.readPersistedState(), state);
+  const returned = await s.write("/api/orders/return-item", {
+    orderId: order.id, stockItemId: order.items[0].stockItemId, orderItemHistory: [],
+    refund: { id: "amount-return", type: "refund", amount: 90, time: "2026-11-01T11:00:00+08:00" },
+  });
+  ok(returned);
+  const empty = returned.body.order;
+  assert.deepEqual(empty.items, []);
+  assert.deepEqual(empty.orderItemHistory.slice(0, 2), order.orderItemHistory);
+  assert.equal(empty.orderItemHistory[2].kind, "return");
+  assert.equal(empty.orderItemHistory[2].refundAmount, 90);
+  assert.equal(empty.orderItemHistory[2].items[0].stockItemId, order.items[0].stockItemId);
+  const visible = await s.request("/api/state/slice?keys=orders", { token: s.tokens.editor });
+  ok(visible);
+  assert.deepEqual(visible.body.data.orders[0].orderItemHistory, empty.orderItemHistory);
 });
 
 test("edits and order deletion append release events, preserve old history and order-number snapshots", async (t) => {

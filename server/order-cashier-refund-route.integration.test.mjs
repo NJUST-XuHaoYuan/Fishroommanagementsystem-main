@@ -43,6 +43,39 @@ for (const [shipMethod, status] of [["pickup", "delivered"], ["express", "shippe
   });
 }
 
+test("returning the last discounted fish never creates an additional payable refund in finance", async t => {
+  const s = await setup(t, state => {
+    Object.assign(state.orders[0], { discount: 400, packagingFee: 15, payments: [receipt("paid", 615)] });
+  });
+  const editor = await s.login("pricing-editor", PRICING_TEST_PASSWORD);
+  const token = await s.login("finance-reviewer", PRICING_TEST_PASSWORD);
+  ok(await s.request("/api/orders/return-item", { token: editor, body: {
+    orderId: "proof-order", stockItemId: "proof-fish", refund: refund("returned", 615),
+  } }));
+  const overview = async () => {
+    const result = await s.request("/api/finance/overview?siteId=nanjing", { token });
+    ok(result);
+    return result.body.orders.find(item => item.id === "proof-order");
+  };
+  const pending = await overview();
+  assert.equal(pending.receivable, 0);
+  assert.equal(pending.discount, 15);
+  assert.equal(pending.recordedDiscount, 400);
+  assert.equal(pending.pendingRefunded, 615);
+  assert.equal(pending.balance, -615);
+  ok(await s.request("/api/orders/payment", { token, body: {
+    orderId: "proof-order", action: "verify", paymentId: "returned",
+  } }));
+  const verified = await overview();
+  assert.equal(verified.balance, 0);
+  assert.equal(verified.received, 615);
+  assert.equal(verified.refunded, 615);
+  const { orders: [order] } = await s.readPersistedState();
+  assert.equal(order.discount, 400);
+  assert.equal(effectiveOrderSalesAmount(order).amount, 615);
+  assert.equal(registeredOrderCashSummary(order).availableRefund, 0);
+});
+
 test("completed order with a linked receipt proof and full after-sales refund has no outstanding balance", async t => {
   const s = await setup(t, state => {
     const order = state.orders[0];

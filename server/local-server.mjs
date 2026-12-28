@@ -122,7 +122,7 @@ import { paymentCorrectionCapabilities, assertPaymentCorrectionsUnchanged, planP
 import { creditSaleOrderOwner } from "./credit-sale-approval-rules.mjs";
 import { PAYMENT_EVIDENCE_DIRECTORY, PAYMENT_EVIDENCE_MAX_BYTES, isPaymentEvidencePath, resolveEvidenceForSubmission as resolveShippingRefundEvidence, paymentEvidenceMetadata, paymentEvidencePath, decryptPaymentEvidence } from "./payment-evidence.mjs";
 import { usesOrderCashier, cashierMethodAllowedForOrder, orderCashierPaymentMethods, resolveOrderCashierMethod } from "./order-cashier-rules.mjs";
-import { afterSalesRefundAdjustment, hasShippingSettlement, shippingSettlementSummary, registeredOrderCashSummary, planShippingRefund, validateShippingReceipt, validateOrderRefundAllocation, isShippingRefund } from "./shipping-settlement.mjs";
+import { orderReceivable, hasShippingSettlement, shippingSettlementSummary, registeredOrderCashSummary, planShippingRefund, validateShippingReceipt, validateOrderRefundAllocation, isShippingRefund } from "./shipping-settlement.mjs";
 import {
   ensureApprovalNotifications,
   ensureCreditSaleNotifications,
@@ -168,6 +168,7 @@ import {
   applyOrderSalesAmountRevision, ORDER_SALES_METADATA_FIELDS,
   assertRefundMetadataUnchanged, refundMetadataSnapshot, refundMetadataForOrder,
 } from "./order-sales-snapshots.mjs";
+import { appendOrderItemHistory, assertOrderItemHistoryUnchanged } from "./order-item-history.mjs";
 import { ordersForSalesSite, salesForSite } from "./order-site-sales.mjs";
 import {
   shipmentFulfillmentCorrectionDetail, applyShipmentFulfillmentCorrection,
@@ -5312,34 +5313,12 @@ function getBillableShippingFeeForOrder(order = {}, shipments = []) {
   return activeShipments.reduce((sum, shipment) => sum + Number(shipment.actualShippingFee ?? 0), 0);
 }
 
-function calcAmountRefundedForOrder(order = {}) {
-  return (Array.isArray(order.payments) ? order.payments : [])
-    .filter((payment) => payment?.type === "refund" && !isShippingRefund(payment) && isPaymentVerified(payment))
-    .reduce((sum, payment) => sum + Number(payment?.amount ?? 0), 0);
-}
-
-function calcDamageRefundAdjustmentForOrder(order = {}, shipments = []) {
-  const orderShipments = shipments.filter((shipment) => shipment?.orderId === order.id);
-  const explicitAdjustment = orderShipments.reduce((sum, shipment) => {
-    if (shipment?.status !== "damaged" || shipment?.damageResolution !== "refund") return sum;
-    return sum + Number(shipment.damageRefundAmount ?? 0);
-  }, 0);
-  if (explicitAdjustment > 0.005) return explicitAdjustment;
-  const hasLegacyDamageRefund = orderShipments.some((shipment) =>
-    shipment?.status === "damaged" &&
-    shipment?.damageResolution === "refund" &&
-    shipment?.damageRefundAmount == null
-  );
-  return hasLegacyDamageRefund ? calcAmountRefundedForOrder(order) : 0;
-}
-
 function orderSettlementFees(order, shipments, { hasPlatformSettlement = false, includePending = false } = {}) {
-  const fees = calculateOrderFeeBreakdown(order, {
+  return orderReceivable(order, shipments, {
     billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
-    damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
+    hasPlatformSettlement,
+    includePending,
   });
-  const adjustment = hasPlatformSettlement ? 0 : afterSalesRefundAdjustment(order, fees.calculatedReceivable, includePending);
-  return { ...fees, afterSalesRefundAdjustment: adjustment, calculatedReceivable: roundFinance(fees.calculatedReceivable - adjustment) };
 }
 
 function calcAmountDueForOrder(order = {}, shipments = []) {
@@ -6272,6 +6251,7 @@ function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null,
   }
   if (currentOrder) assertNewCustomerCustomerUnchanged(currentOrder, { customerId });
   assertOrderSalesMetadataUnchanged(currentOrder, body);
+  assertOrderItemHistoryUnchanged(currentOrder, body, { partial: true });
   if (Object.prototype.hasOwnProperty.call(body, "paymentClaims")) assertPaymentClaimsUnchanged(currentOrder, body);
   if (Object.prototype.hasOwnProperty.call(body, "paymentCorrections")) assertPaymentCorrectionsUnchanged(currentOrder, body);
   const platformOrderNo = isPlatformOrder
@@ -6927,6 +6907,7 @@ function validateOrderStatePatch(req, current = {}, next = {}, changedKeys = [])
   const nextShipmentsById = mapRecordsById(nextShipments);
 
   for (const order of nextOrders) {
+    if (changed.has("orders")) assertOrderItemHistoryUnchanged(currentOrdersById.get(String(order?.id ?? "")), order);
     for (const payment of Array.isArray(order?.payments) ? order.payments : []) {
       // The equality check below already forbids changing ANY payment via a state patch.
       if (!isStoredValuePayment(payment)) normalizePaymentRecord(payment);
@@ -9320,10 +9301,7 @@ async function handleMembershipCustomerDetail(req, res, url) {
     const detail = buildMembershipCustomerDetail(state, {
       customerId: url.searchParams.get("customerId"), targetOrderId: url.searchParams.get("targetOrderId"),
       visibleSiteIds: visibleSiteIdsForAccount(req.auth.account, state),
-    }, (order, shipments) => calculateOrderFeeBreakdown(order, {
-      billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
-      damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
-    }));
+    }, orderSettlementFees);
     if (detail.kind === "customer" && miniProgramAppId) {
       const [member] = await miniMemberships.activeMembers(client, detail.customer.id);
       if (member) detail.customer.memberNo = member.memberNo;
@@ -12656,10 +12634,7 @@ async function handleApi(req, res, url) {
         bioRecords: row.bio_records, lossRecords: row.loss_records, approvalRequests: row.approval_requests, customers: row.customers,
       };
       const options = { ...query, visibleSiteIds: visibleSiteIdsForAccount(req.auth?.account, state), isAdmin: req.auth?.account?.accessRole === "admin" };
-      const detail = orderDetail ? buildPurchaseBatchOrderDetail(state, options, (order, shipments) => calculateOrderFeeBreakdown(order, {
-        billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
-        damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
-      })) : history ? buildPurchaseBatchFishHistory(state, options) : buildPurchaseBatchDetail(state, options);
+      const detail = orderDetail ? buildPurchaseBatchOrderDetail(state, options, orderSettlementFees) : history ? buildPurchaseBatchFishHistory(state, options) : buildPurchaseBatchDetail(state, options);
       sendJson(req, res, 200, { ...detail, version: row.version ?? null }, { "Cache-Control": "no-store, private" });
     } catch (error) {
       const statusCode = Number(error?.statusCode ?? 500);
@@ -13855,10 +13830,7 @@ async function handleApi(req, res, url) {
       const detail = buildNewCustomerLinkedDetail(state, {
         orderId: url.searchParams.get("orderId"), targetOrderId: url.searchParams.get("targetOrderId"),
         kind: url.searchParams.get("kind"), visibleSiteIds: visibleSiteIdsForAccount(req.auth.account, state),
-      }, (order, shipments) => calculateOrderFeeBreakdown(order, {
-        billableShippingFee: getBillableShippingFeeForOrder(order, shipments),
-        damageRefundAdjustment: calcDamageRefundAdjustmentForOrder(order, shipments),
-      }));
+      }, orderSettlementFees);
       sendJson(req, res, 200, detail, { "Cache-Control": "no-store, private" });
     } catch (error) {
       const statusCode = Number(error?.statusCode ?? 500);
@@ -14279,6 +14251,13 @@ async function handleApi(req, res, url) {
         await requireOrderMembership(client, state, classifiedOrder);
       }
       let nextOrder = applyOrderSalesAmountRevision(currentOrder, classifiedOrder, { time: nowDatetimeInChina(), operator });
+      const logId = uid("log");
+      const changedAt = new Date().toISOString();
+      if (removedItemIds.length) {
+        nextOrder = { ...nextOrder, orderItemHistory: appendOrderItemHistory(state, currentOrder, {
+          id: logId, time: changedAt, kind: "remove", stockItemIds: removedItemIds,
+        }) };
+      }
       let nextNotifications = ownerAssignmentNotifications(currentStationNotifications(state), nextOrder, { now: new Date().toISOString(), actor: req.auth.account, createId: () => uid("notice") });
       let creditApprovalCleared = false;
       const creditTermsChanged = creditApprovalSensitiveSnapshot(currentOrder) !== creditApprovalSensitiveSnapshot(nextOrder);
@@ -14299,8 +14278,8 @@ async function handleApi(req, res, url) {
       const nextOrders = orders.map((order) => String(order?.id ?? "") === orderId ? nextOrder : order);
       const nextStock = setStockSoldForOrders(state, nextOrders);
       const operationLog = {
-        id: uid("log"),
-        time: new Date().toISOString(),
+        id: logId,
+        time: changedAt,
         operator,
         module: "订单管理",
         action: "修改记录",
@@ -14975,9 +14954,14 @@ async function handleApi(req, res, url) {
         }
       }
 
+      const logId = uid("log");
+      const changedAt = new Date().toISOString();
       const nextOrder = {
         ...captureOrderSalesAmount(currentOrder, nowDatetimeInChina()),
         items: currentItems.filter((item) => String(item?.stockItemId ?? "") !== stockItemId),
+        orderItemHistory: appendOrderItemHistory(state, currentOrder, {
+          id: logId, time: changedAt, kind: "return", stockItemIds: [stockItemId], refundAmount: refundRecord?.amount,
+        }),
         payments: refundRecord
           ? [...(Array.isArray(currentOrder.payments) ? currentOrder.payments : []), refundRecord]
           : (Array.isArray(currentOrder.payments) ? currentOrder.payments : []),
@@ -14987,8 +14971,8 @@ async function handleApi(req, res, url) {
       const product = (Array.isArray(state.products) ? state.products : [])
         .find((item) => String(item?.id ?? "") === String(returningItem?.productId ?? ""));
       const operationLog = {
-        id: uid("log"),
-        time: new Date().toISOString(),
+        id: logId,
+        time: changedAt,
         operator,
         module: "订单管理",
         action: "修改记录",
@@ -16001,6 +15985,7 @@ async function handleApi(req, res, url) {
       if (order.status === "completed") throw new Error("已完成订单不能取消发货");
 
       const cancelledAt = new Date().toISOString();
+      const auditId = uid("shipment-cancel-audit");
       const cancellationOptions = {
         visibleSiteIds: visibleSiteIdsForAccount(req.auth?.account, state), reviewer: operator, operator,
         now: cancelledAt, date: nowDatetimeInChina(), createId: () => uid("bio"),
@@ -16017,8 +16002,11 @@ async function handleApi(req, res, url) {
       );
       const nextOrders = orders.map((item) => {
         if (String(item?.id ?? "") !== String(order.id ?? "")) return item;
-        if (item.status === "completed" || item.status === "cancelled" || item.status === "damaged") return item;
-        return { ...item, status: remainingActiveShipments.length > 0 ? "shipped" : "pending" };
+        const status = ["completed", "cancelled", "damaged"].includes(item.status)
+          ? item.status : remainingActiveShipments.length > 0 ? "shipped" : "pending";
+        return { ...item, status, orderItemHistory: appendOrderItemHistory(state, order, {
+          id: auditId, time: cancelledAt, kind: "cancel_outbound", stockItemIds: shipment.itemStockIds ?? [],
+        }) };
       });
       const nextStock = setStockSoldForOrders({ ...state, stock: transferRestoration.stock, shipments: nextShipments }, nextOrders, state);
       const mergedBatchIds = new Set(cancellation.auditItems.filter((item) => item.duplicateBefore)
@@ -16037,7 +16025,7 @@ async function handleApi(req, res, url) {
         detail: `订单「${order.orderNo}」取消出库/发货 ${Array.isArray(shipment.itemStockIds) ? shipment.itemStockIds.length : 0} 条商品，已逐条核对实物去向${cancellation.mergedCount ? `，合并重复补录 ${cancellation.mergedCount} 条` : ""}${shipment.transferDispatch ? "，直接出库的鱼已恢复移缸在途（未入缸）" : ""}`,
       };
       const cancellationAudit = {
-        id: uid("shipment-cancel-audit"), shipmentId, orderId: String(order.id), orderNo: order.orderNo,
+        id: auditId, shipmentId, orderId: String(order.id), orderNo: order.orderNo,
         siteId: shipment.siteId || order.siteId, cancelledAt, cancelledBy: operator,
         cancelledByName: authenticatedOperatorName(req), confirmedPhysicalReturn: true,
         shipmentBefore: shipment, orderBefore: order,

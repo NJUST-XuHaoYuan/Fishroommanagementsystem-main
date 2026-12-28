@@ -1,3 +1,4 @@
+import { calculateOrderFeeBreakdown } from "./order-receivable.mjs";
 import { businessTime } from "./order-refund-rules.mjs";
 import { refundMetadataForOrder } from "./order-sales-snapshots.mjs";
 
@@ -112,6 +113,17 @@ function damageReceivableAdjustment(order, shipments) {
     ? money(list(order.payments).filter(payment => payment.type === "refund" && !isShippingRefund(payment) && verified(payment)).reduce((sum, payment) => sum + Number(payment.amount ?? 0), 0)) : 0;
 }
 
+// The order screen reserves pending refunds. Financial settlement only
+// recognizes verified refunds and keeps separate platform settlement rules.
+export function orderReceivable(order = {}, shipments = [], { billableShippingFee, includePending = true, hasPlatformSettlement = false } = {}) {
+  const fees = calculateOrderFeeBreakdown(order, {
+    billableShippingFee,
+    damageRefundAdjustment: damageReceivableAdjustment(order, shipments),
+  });
+  const adjustment = hasPlatformSettlement ? 0 : afterSalesRefundAdjustment(order, fees.calculatedReceivable, includePending);
+  return { ...fees, afterSalesRefundAdjustment: adjustment, calculatedReceivable: positive(fees.calculatedReceivable - adjustment) };
+}
+
 export function shippingSettlementSummary(order = {}, shipments = [], finalAmountDue) {
   const enabled = hasShippingSettlement(order);
   const customerPaysShipping = !["collect", "free"].includes(order.shippingFeeMode) && !["线下", "线下自提"].includes(text(order.source));
@@ -139,11 +151,14 @@ export function shippingSettlementSummary(order = {}, shipments = [], finalAmoun
   const verifiedShippingRefunded = money(refunds.filter(verified).reduce((sum, payment) => sum + paymentShippingAmount(payment), 0));
   const pendingRefundAmount = positive(shippingRefunded - verifiedShippingRefunded);
   const pendingShipping = money(pendingProofShipping + paymentShippingReceived - verifiedShippingReceived);
-  const toCollect = order.status === "cancelled" ? 0 : positive(shippingDue - recordedShippingReceived + shippingRefunded);
-  const calculatedFinalAmountDue = money(list(order.items).reduce((sum, item) => sum + Number(item.price || 0), 0) - positive(order.discount) + positive(order.packagingFee) + shippingDue - damageReceivableAdjustment(order, shipments));
   const finalReceivable = finalAmountDue === undefined
-    ? money(calculatedFinalAmountDue - afterSalesRefundAdjustment(order, calculatedFinalAmountDue, true))
+    ? orderReceivable(order, active, { billableShippingFee: shippingDue }).calculatedReceivable
     : Number(finalAmountDue);
+  // A residual discount can cover some or all freight after the last fish
+  // is removed. Keep shippingDue as the carrier charge, without asking for
+  // more freight from the customer than the adjusted order is worth.
+  const collectibleFreight = Number.isFinite(finalReceivable) ? Math.min(shippingDue, positive(finalReceivable)) : shippingDue;
+  const toCollect = order.status === "cancelled" ? 0 : positive(collectibleFreight - recordedShippingReceived + shippingRefunded);
   const cash = registeredOrderCashSummary(order);
   const verifiedOrderReceived = cash.verifiedReceived;
   const registeredOrderReceived = cash.recordedReceived;

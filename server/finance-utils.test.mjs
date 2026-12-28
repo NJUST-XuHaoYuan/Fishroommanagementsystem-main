@@ -8,6 +8,30 @@ import {
   parseDouyinSettlementCsv,
 } from "./finance-utils.mjs";
 
+test("returns keep the original discount while applying only the remaining order value", () => {
+  const original = Object.freeze({ items: [], discount: 400, shippingFee: 25, packagingFee: 15 });
+  const empty = calculateOrderFeeBreakdown(original);
+  assert.equal(empty.calculatedReceivable, 0);
+  assert.equal(empty.discount, 40);
+  assert.equal(empty.recordedDiscount, 400);
+  assert.equal(empty.goodsNetTotal, 0);
+  assert.equal(original.discount, 400);
+  const partial = calculateOrderFeeBreakdown({ items: [{ price: 2400 }], discount: 2645 });
+  assert.equal(partial.calculatedReceivable, 0);
+  assert.equal(partial.discount, 2400);
+  assert.equal(partial.recordedDiscount, 2645);
+  assert.equal(partial.goodsNetTotal, 0);
+  // A small positive payable after returns must not be lost.
+  const withFees = calculateOrderFeeBreakdown({ ...original, discount: 39.99 });
+  assert.equal(withFees.calculatedReceivable, 0.01);
+  assert.equal(withFees.recordedDiscount, undefined);
+  for (const shippingFeeMode of ["free", "collect"]) {
+    const fees = calculateOrderFeeBreakdown({ ...original, shippingFeeMode });
+    assert.equal(fees.discount, 15);
+    assert.equal(fees.calculatedReceivable, 0);
+  }
+});
+
 test("uses a 15 yuan default order packaging fee and accepts configured values", () => {
   assert.equal(configuredOrderPackagingFee({}), 15);
   assert.equal(configuredOrderPackagingFee({ orderPackagingFee: 18.567 }), 18.57);

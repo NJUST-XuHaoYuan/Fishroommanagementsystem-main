@@ -7,6 +7,10 @@ import { stockTransferFixture, TRANSFER_TEST_PASSWORD } from "./test-support/sto
 const ok = (r) => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const bad = (r, status = 409) => assert.equal(r.response.status, status, JSON.stringify(r.body));
 const fish = (state, id = "moved-fish") => state.stock.find((item) => item.id === id);
+function withDualEditorOwner(state) {
+  const owner = state.personnel.find(person => person.id === "dual-editor");
+  Object.assign(state.orders[0], { contactPersonnelId: owner.id, contactPerson: owner.name });
+}
 let seq = 0;
 async function setup(t, customize = () => {}) {
   const fixture = stockTransferFixture(); customize(fixture.state);
@@ -31,7 +35,7 @@ async function setup(t, customize = () => {}) {
 }
 
 test("direct in-transit outbound preserves financial ownership, clears physical tank, confirms and delivers normally", async (t) => {
-  const s = await setup(t); const before = await s.readPersistedState(); ok(await s.issue());
+  const s = await setup(t, withDualEditorOwner); const before = await s.readPersistedState(); ok(await s.issue());
   const out = await s.write("/api/shipments/outbound", await s.outboundBody(), "dual-editor"); ok(out);
   const state = await s.readPersistedState(); const item = fish(state);
   assert.equal(item.siteId, "jiangyin"); assert.equal(item.subTankId, "");
@@ -88,7 +92,7 @@ test("outbound races receipt or duplicate outbound: exactly one transition commi
 });
 
 test("cancel restores original transit rather than source tank inventory; stale history is suppressed and later receipt remains", async (t) => {
-  const s = await setup(t); ok(await s.issue()); const original = fish(await s.readPersistedState());
+  const s = await setup(t, withDualEditorOwner); ok(await s.issue()); const original = fish(await s.readPersistedState());
   const out = await s.write("/api/shipments/outbound", await s.outboundBody()); ok(out);
   bad(await s.write("/api/shipments/cancel", { shipmentId: out.body.shipment.id }, "pricing-editor"), 403);
   const cancellationPreview = await s.request(`/api/shipments/cancel-preview?shipmentId=${out.body.shipment.id}`, { token: s.tokens["dual-editor"] }); ok(cancellationPreview);

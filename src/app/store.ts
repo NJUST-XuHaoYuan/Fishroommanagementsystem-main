@@ -853,10 +853,30 @@ export type OrderOwnerAssignment = {
   note?: string;
 };
 
+/** Immutable snapshots. Items here are historical and never count toward inventory or totals. */
+export type OrderItemHistory = {
+  id: string;
+  kind: "return" | "remove" | "cancel_outbound";
+  time: string;
+  items: Array<{
+    stockItemId?: string;
+    productId?: string;
+    name: string;
+    fishCode?: string;
+    price?: number;
+    size?: string;
+  }>;
+  itemCount?: number;
+  source?: "archive" | "log" | "stock" | "audit" | "order";
+  /** Amount registered at the time of return, not confirmation of a disbursement. */
+  refundAmount?: number;
+};
+
 export type Order = {
   id: string;
   siteId?: string;
   orderNo: string;
+  orderItemHistory?: OrderItemHistory[];
   createdAt?: string;
   /** 订单完成时由服务器写入，用于新版自动积分。 */
   loyaltyCompletedAt?: string;

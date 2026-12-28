@@ -20,6 +20,12 @@ test('initial receivable includes goods, packaging and advance freight in a sing
   const html=render([],126,0);
   for(const text of ['订单应收合计','¥126.00','商品及包装（优惠调整后）','¥76.00','预收运费','¥50.00','统一登记收款','应收金额']) assert.ok(html.includes(text),text);
 });
+test('retained freight after all returns explains the offset without showing a negative goods subtotal',()=>{
+  const html=render([],0,0,{items:[],discount:80});
+  assert.ok(html.includes('无应收应付'));
+  assert.ok(html.includes('已由优惠或报损抵扣'));
+  assert.doesNotMatch(html,/¥-50|¥−50|登记退款/);
+});
 test('actual freight below the estimate shows the full-order refundable difference',()=>{
   const html=render([shipment(40)],116,126);
   for(const text of ['¥116.00','实际运费','¥40.00','应付金额（退款）','¥10.00']) assert.ok(html.includes(text),text);

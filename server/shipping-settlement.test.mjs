@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { afterSalesRefundAdjustment, shippingSettlementSummary, registeredOrderCashSummary, allocateShippingProof, validateShippingReceipt, planShippingRefund } from './shipping-settlement.mjs';
+import { afterSalesRefundAdjustment, orderReceivable, shippingSettlementSummary, registeredOrderCashSummary, allocateShippingProof, validateShippingReceipt, planShippingRefund } from './shipping-settlement.mjs';
 import { paymentProofDetail, planPaymentProofSubmission, planPaymentProofReview, paymentProofReviewToken } from './payment-proof-rules.mjs';
 
 const now = '2026-11-25T12:00:00+08:00';
@@ -153,6 +153,24 @@ test('final refund cap includes discount packaging and explicit or legacy damage
  assert.equal(unchangedFreight.toRefund,0,'merchandise damage refunds must not create extra freight refunds');
 });
 
+test('a zero receivable does not cancel cash entries or authorize an extra refund', () => {
+  const refund = { id: 'refund', type: 'refund', amount: 240, verificationStatus: 'verified' };
+  const damaged = order({ status: 'completed', items: [{ price: 240 }], discount: 1, shippingFeeMode: 'free',
+    payments: [receipt('paid', 239, 0), refund] });
+  const shipments = [shipment({ status: 'damaged', damageResolution: 'refund', damageRefundAmount: 240 })];
+  const summary = shippingSettlementSummary(damaged, shipments);
+  assert.equal(summary.finalAmountDue, 0);
+  assert.equal(summary.orderRefundableAmount, 0);
+  assert.equal(registeredOrderCashSummary(damaged).netRecorded, -1);
+  assert.equal(registeredOrderCashSummary(damaged).verifiedRefunded, 240);
+  const noItems = order({ items: [], discount: 80, packagingFee: 15 });
+  const empty = shippingSettlementSummary(noItems);
+  assert.equal(empty.finalAmountDue, 0);
+  assert.equal(empty.shippingDue, 50);
+  assert.equal(empty.toCollect, 0);
+  assert.equal(shippingSettlementSummary({ ...noItems, discount: 45 }).toCollect, 20);
+});
+
 test('completed order refunds lower outstanding receivables without changing original sale or freight', () => {
   const paid = receipt('paid', 405, 0);
   const refund = { id: 'refund', type: 'refund', amount: 405, recordSource: 'order', refundStage: 'after_shipment',
@@ -160,6 +178,14 @@ test('completed order refunds lower outstanding receivables without changing ori
   const completed = order({ status: 'completed', loyaltyCompletedAt: '2026-12-15T03:29:33.433Z', shippingFeeMode: 'free',
     items: [{ price: 450 }], discount: 45, payments: [paid, refund] });
   const withRefund = extra => ({ ...completed, payments: [paid, { ...refund, ...extra }] });
+  const pending = withRefund({ verificationStatus: 'pending' });
+  assert.equal(orderReceivable(pending, [], { includePending: false }).calculatedReceivable, 405);
+  assert.equal(orderReceivable(pending).calculatedReceivable, 0);
+  assert.equal(orderReceivable(completed, [], { hasPlatformSettlement: true }).calculatedReceivable, 405);
+  const adjusted = orderReceivable(completed, [shipment({ status: 'damaged', damageResolution: 'refund', damageRefundAmount: 45 })]);
+  assert.equal(adjusted.damageRefundAdjustment, 45);
+  assert.equal(adjusted.afterSalesRefundAdjustment, 360);
+  assert.equal(adjusted.calculatedReceivable, 0);
   assert.equal(afterSalesRefundAdjustment(completed, 405), 405);
   assert.equal(shippingSettlementSummary(completed).finalAmountDue, 0);
   assert.equal(afterSalesRefundAdjustment(withRefund({ amount: 10.21 }), 405), 10.21);

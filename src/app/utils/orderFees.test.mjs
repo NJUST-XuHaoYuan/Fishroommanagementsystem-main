@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   getBillableShippingFee,
+  getOrderReceivable,
   hasActualShippingFee,
   orderHasPendingActualShippingFee,
   shipmentHasPendingActualShippingFee,
@@ -17,6 +18,26 @@ const prepaidOrder = {
   shippingFeeMode: "prepaid",
   shippingFee: 25,
 };
+
+test("the order screen caps discounts and damage deductions, excluding freight refunds on legacy shipments", () => {
+  const order = { ...prepaidOrder, items: [{ price: 240 }], discount: 1, shippingFeeMode: "free" };
+  const damage = { orderId: order.id, status: "damaged", damageResolution: "refund" };
+  const empty = getOrderReceivable({ ...order, items: [] }, []);
+  assert.equal(empty.calculatedReceivable, 0);
+  assert.equal(empty.discount, 0);
+  assert.equal(empty.recordedDiscount, 1);
+  const explicit = getOrderReceivable(order, [{ ...damage, damageRefundAmount: 240 }]);
+  assert.equal(explicit.calculatedReceivable, 0);
+  assert.equal(explicit.damageRefundAdjustment, 239);
+  assert.equal(explicit.recordedDamageRefundAdjustment, 240);
+  const legacy = getOrderReceivable({ ...order, payments: [
+    { type: "refund", amount: 30, verificationStatus: "verified" },
+    { type: "refund", amount: 15, refundCategory: "shipping_fee", verificationStatus: "verified" },
+    { type: "refund", amount: 8, verificationStatus: "pending" },
+  ] }, [damage]);
+  assert.equal(legacy.damageRefundAdjustment, 30);
+  assert.equal(legacy.calculatedReceivable, 209);
+});
 
 test("prepaid shipping keeps the estimated charge until every actual fee is recorded", () => {
   const shipments = [

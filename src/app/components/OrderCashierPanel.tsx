@@ -232,7 +232,9 @@ export function OrderCashierBalanceSummary({ order, shipments, amountDue, afterS
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 tabular-nums">
         {afterSalesAdjustment > 0 && <p className="text-sm text-muted-foreground">原应收 {currency(amountDue + afterSalesAdjustment)} − 售后退款调减 {currency(afterSalesAdjustment)}</p>}
         <p className="text-sm">{afterSalesAdjustment > 0 ? "退款后应收" : "订单应收合计"} <strong className="ml-2 font-semibold">{currency(amountDue)}</strong></p>
-        {freight.enabled && <p className="text-sm text-muted-foreground">商品及包装（优惠调整后）{currency(goodsAndPackaging)} + {freightLabel} {currency(freight.shippingDue)}</p>}
+        {freight.enabled && <p className="text-sm text-muted-foreground">{goodsAndPackaging < 0
+          ? <>{freightLabel} {currency(freight.shippingDue)}，其中 {currency(-goodsAndPackaging)} 已由优惠或报损抵扣</>
+          : <>商品及包装（优惠调整后）{currency(goodsAndPackaging)} + {freightLabel} {currency(freight.shippingDue)}</>}</p>}
       </div>
       {freight.enabled && <p className="mt-1 text-xs leading-5 text-muted-foreground">{freight.timing === "before_shipping"
         ? "预收运费与货款统一登记收款，全部发货并补录实际运费后多退少补。"

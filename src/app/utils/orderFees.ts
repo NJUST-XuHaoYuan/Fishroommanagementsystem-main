@@ -1,5 +1,5 @@
 import type { Order, Shipment, ShippingFeeMode } from "../store";
-import { shippingSettlementSummary } from "../../../server/shipping-settlement.mjs";
+import { orderReceivable, shippingSettlementSummary } from "../../../server/shipping-settlement.mjs";
 
 export const SHIPPING_FEE_MODE_OPTIONS: Array<{ value: ShippingFeeMode; label: string; hint: string }> = [
   { value: "collect", label: "到付", hint: "客户向承运方支付，不计订单应收" },
@@ -43,6 +43,10 @@ export function getBillableShippingFee(order: Order, shipments: Shipment[]): num
     return Number(order.shippingFee ?? 0);
   }
   return active.reduce((sum, shipment) => sum + Number(shipment.actualShippingFee ?? 0), 0);
+}
+
+export function getOrderReceivable(order: Order, shipments: Shipment[]) {
+  return orderReceivable(order, shipments, { billableShippingFee: getBillableShippingFee(order, shipments) });
 }
 
 export function hasActualShippingFee(order: Order, shipments: Shipment[]): boolean {

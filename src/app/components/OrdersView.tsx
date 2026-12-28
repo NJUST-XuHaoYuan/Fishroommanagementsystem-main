@@ -8,6 +8,7 @@ import {
 } from "../store";
 import { DataTable } from "./common";
 import { OrdersToolbar } from "./OrdersToolbar";
+import { itemDamageLabel, orderHandlingLabels, OrderProcessingHistory } from "./OrderProcessingHistory";
 import { OrderCustomerDetail, orderOwnerName } from "./OrderCustomerDetail";
 import { SalesWorkbenchToolbar, SalesWorkbenchOrderList } from "./SalesWorkbenchToolbar";
 import { OrderFollowupPanel } from "./OrderFollowupPanel";
@@ -21,7 +22,7 @@ import { OrderProofUploader as ProofUploader } from "./OrderProofUploader";
 import { ShipmentWorkflowHeader } from "./ShipmentWorkflowHeader";
 import { OrderCompletionActions, type OrderCompletionCheck } from "./OrderCompletionActions";
 import { orderCompletionFinancialCheck } from "../../../server/order-completion-finance.mjs";
-import { afterSalesRefundAdjustment, getRegisteredOrderCashSummary, getShippingSettlementSummary, shippingSettlementFilterStatus, shippingSettlementStatusLabel, type RegisteredOrderCashSummary } from "../utils/shippingSettlement";
+import { getRegisteredOrderCashSummary, getShippingSettlementSummary, shippingSettlementFilterStatus, shippingSettlementStatusLabel, type RegisteredOrderCashSummary } from "../utils/shippingSettlement";
 import { orderPaymentProofSummary } from "../utils/orderPaymentProof";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
@@ -110,6 +111,7 @@ import {
 } from "../utils/maintenanceMutation";
 import {
   getBillableShippingFee,
+  getOrderReceivable,
   hasActualShippingFee,
   orderHasPendingActualShippingFee,
   orderShippingFeeMode,
@@ -356,39 +358,8 @@ function shipmentHasActuallyShipped(shipment: Shipment): boolean {
     Boolean(String(shipment.shippedAt ?? "").trim());
 }
 
-function calcDamageRefundAdjustment(order: Order, shipments: Shipment[] = []): number {
-  const orderShipments = shipments.filter((shipment) => shipment.orderId === order.id);
-  const explicitAdjustment = orderShipments.reduce((sum, shipment) => {
-    if (shipment.status !== "damaged" || shipment.damageResolution !== "refund") return sum;
-    return sum + (shipment.damageRefundAmount ?? 0);
-  }, 0);
-  if (explicitAdjustment > 0.005) return explicitAdjustment;
-
-  const hasLegacyDamageRefund = orderShipments.some((shipment) =>
-    shipment.status === "damaged" &&
-    shipment.damageResolution === "refund" &&
-    shipment.damageRefundAmount == null
-  );
-  return hasLegacyDamageRefund ? calcAmountRefunded(order) : 0;
-}
-
-function calcOriginalAmountDue(order: Order, shipments: Shipment[] = []): number {
-  const items = order.items.reduce((s, i) => s + i.price, 0);
-  const customerShippingFee = orderShippingFeeMode(order) === "prepaid"
-    ? getBillableShippingFee(order, shipments)
-    : 0;
-  return items + customerShippingFee + (order.packagingFee ?? 0) - (order.discount ?? 0) - calcDamageRefundAdjustment(order, shipments);
-}
-
 function calcAmountDue(order: Order, shipments: Shipment[] = []): number {
-  const original = calcOriginalAmountDue(order, shipments);
-  return Math.round((original - afterSalesRefundAdjustment(order, original, true)) * 100) / 100;
-}
-
-function calcAmountRefunded(order: Order): number {
-  return (order.payments ?? [])
-    .filter((payment) => payment.type === "refund" && isPaymentVerified(payment))
-    .reduce((sum, payment) => sum + payment.amount, 0);
+  return getOrderReceivable(order, shipments).calculatedReceivable;
 }
 
 function calcVerifiedNetPayment(order: Order): number {
@@ -429,6 +400,13 @@ const ORDER_STATUS_TAG_STYLE = {
 function getOrderPaymentStatusTag(order: Order, shipments: Shipment[] = []): OrderStatusTag | null {
   if (order.status === "cancelled") return null;
   const summary = orderPaymentProofSummary(order, calcAmountDue(order, shipments));
+  if (summary.amountDue === 0) {
+    const cash = getRegisteredOrderCashSummary(order);
+    if (cash.pendingRefundCount) return { label: "退款待核验", className: ORDER_STATUS_TAG_STYLE.paymentPending };
+    if (cash.pendingProofCount || cash.pendingReceiptCount) return { label: "收款待核验", className: ORDER_STATUS_TAG_STYLE.paymentPending };
+    if (cash.invalidRecordCount || cash.netRecorded !== 0) return { label: "收支待核对", className: ORDER_STATUS_TAG_STYLE.paymentPending };
+    return cash.verifiedRefunded > 0 ? { label: "退款已核验", className: ORDER_STATUS_TAG_STYLE.paymentVerified } : null;
+  }
   if (summary.amountDue - summary.verifiedAmount <= 0.005) return { label: order.shippingSettlementTiming && !getShippingSettlementSummary(order, shipments).finalized ? "已登记款已核验" : "已核销", className: ORDER_STATUS_TAG_STYLE.paymentVerified };
   const dispatched = shipments.some(shipment => shipment.orderId === order.id && shipment.status !== "preparing");
   const pending = summary.pendingProofAmount > 0;
@@ -449,7 +427,6 @@ function getAllOrderStatusTags(order: Order, shipments: Shipment[] = []): OrderS
 
 function getOrderStatusTags(order: Order, shipments: Shipment[] = []): OrderStatusTag[] {
   const orderShipments = shipments.filter((shipment) => shipment.orderId === order.id);
-  const hasDamagedShipment = orderShipments.some((shipment) => shipment.status === "damaged");
   const tags: OrderStatusTag[] = [];
   const correctedStates = orderShipments.map(shipmentFulfillmentState).filter(state => state?.pending);
   const fulfillmentPending = correctedStates.length > 0;
@@ -463,13 +440,14 @@ function getOrderStatusTags(order: Order, shipments: Shipment[] = []): OrderStat
     return tags;
   }
 
+  const handled = orderHandlingLabels(order, orderShipments);
+  for (const label of handled) {
+    tags.push({ label, className: label.includes("报损") ? ORDER_STATUS_TAG_STYLE.damaged
+      : label.includes("待核对") ? ORDER_STATUS_TAG_STYLE.paymentPending : ORDER_STATUS_TAG_STYLE.cancelled });
+  }
   if (order.status === "completed") {
     tags.push({ label: fulfillmentPending ? "原登记已完成" : "已完成", className: fulfillmentPending ? ORDER_STATUS_TAG_STYLE.cancelled : ORDER_STATUS_TAG_STYLE.completed });
     return tags;
-  }
-
-  if (order.status === "damaged" || hasDamagedShipment) {
-    tags.push({ label: "已报损", className: ORDER_STATUS_TAG_STYLE.damaged });
   }
 
   const activeShipments = orderShipments.filter(countsAsFulfillmentShipment);
@@ -528,7 +506,7 @@ function getOrderStatusTags(order: Order, shipments: Shipment[] = []): OrderStat
       className: ORDER_STATUS_TAG_STYLE.receiving,
     });
   }
-  if (allResolved && !hasUnshippedItems && !fulfillmentPending) {
+  if (allResolved && !hasUnshippedItems && !fulfillmentPending && activeShipments.some(s => s.status === "delivered")) {
     tags.push({
       label: isPickupOrderSource(order.source) ? "已自提" : "已签收",
       className: ORDER_STATUS_TAG_STYLE.delivered,
@@ -685,6 +663,10 @@ function orderMinimumReturnTotal(items: { minReturnPrice?: number; minReturnPric
 
 function orderGoodsNetTotal(itemsTotal: number, discount: number): number {
   return Number((itemsTotal - normalizeMoneyAmount(discount)).toFixed(2));
+}
+
+function draftAmountLabel(amount: number): string {
+  return amount < 0 ? "请调整优惠" : `¥${amount.toFixed(2)}`;
 }
 
 function productMinReturnPrice(product?: Pick<Product, "minReturnPrice"> | null): number {
@@ -3967,13 +3949,13 @@ function ItemsWithShipments({
     };
   };
 
-  const renderItemRow = (item: OrderItem, idx: number, options?: { damageRefunded?: boolean }) => {
+  const renderItemRow = (item: OrderItem, idx: number, options?: { shipment: Shipment }) => {
     const p = getProduct(item.productId);
     const s = getStockItem(item.stockItemId);
     const isLost = !!s?.lost;
     const inventoryRemoved = Boolean(item.inventoryRemovedAt);
     const isUnshipped = !inventoryRemoved && !shippedItemIds.has(item.stockItemId);
-    const damageRefunded = !!options?.damageRefunded;
+    const damageLabel = itemDamageLabel(item.stockItemId, options?.shipment ? [options.shipment] : orderShipments);
     const minReturnPrice = orderItemMinReturnPrice(item, p);
     const minReturnPriceExempt = isMinimumReturnPriceExempt(item, s);
     return (
@@ -3996,7 +3978,7 @@ function ItemsWithShipments({
               <div className="text-sm">
                 {p?.name ?? "—"}
                 {isLost && <span className="ml-2 text-xs text-red-700 bg-red-100 px-1 py-0.5 rounded">已损耗，需退商品</span>}
-                {damageRefunded && <span className="ml-2 text-xs text-red-700 bg-red-100 px-1 py-0.5 rounded">报损退款</span>}
+                {damageLabel && <span className="ml-2 text-xs text-amber-800 bg-amber-50 px-1 py-0.5 rounded">{damageLabel}</span>}
                 {inventoryRemoved && <span className="ml-2 rounded bg-slate-200 px-1 py-0.5 text-xs text-slate-700">库存记录已删除</span>}
               </div>
               {p?.size && <div className="text-xs text-muted-foreground">{p.size}{p.origin ? ` · ${p.origin}` : ""}</div>}
@@ -4111,12 +4093,7 @@ function ItemsWithShipments({
               <table className="w-full">
                 {colHeader}
                 <tbody>
-                  {shItems.map((item, idx) => {
-                    const damagedIds = new Set(
-                      sh.damageItemStockIds ?? (sh.status === "damaged" && sh.damageResolution === "refund" ? (sh.itemStockIds ?? []) : [])
-                    );
-                    return renderItemRow(item, idx, { damageRefunded: damagedIds.has(item.stockItemId) });
-                  })}
+                  {shItems.map((item, idx) => renderItemRow(item, idx, { shipment: sh }))}
                   {shItems.length === 0 && (
                     <tr className="border-t"><td colSpan={6} className="px-4 py-3 text-center text-xs text-muted-foreground">—</td></tr>
                   )}
@@ -4633,15 +4610,17 @@ function OrderDetailDialog({
   }, state.shipments) : null;
   const draftCustomerShipping = displayShippingMode === "prepaid" ? (draftFreightSummary?.shippingDue ?? displayShipping) : 0;
   const draftShippingDiscount = displayShippingMode === "free" ? displayShipping : 0;
+  // Keep the raw draft for the validation errors on invalid edits.
   const draftAmountDue = displayItemsTotal + draftCustomerShipping + displayPackaging - displayDiscount;
 
   const orderShipments = state.shipments.filter((s) => s.orderId === order?.id);
   const shippingTermsHaveReceipts = !!(order?.shippingSettlementTiming || order?.shippingSettlementVersion === 1) && ((order.payments ?? []).length > 0 || (order.paymentClaims ?? []).some((claim) => claim.status !== "rejected"));
   const shippingModeLocked = orderShipments.some(countsAsBillableShipment) || shippingTermsHaveReceipts;
   const damageRefundOrder = !!order && isDamageRefundOrder(order, state.shipments);
-  const amountDue = order ? calcAmountDue(order, state.shipments) : 0;
-  const damageRefundAdjustment = order ? calcDamageRefundAdjustment(order, state.shipments) : 0;
-  const afterSalesAdjustment = order ? Math.round((calcOriginalAmountDue(order, state.shipments) - amountDue) * 100) / 100 : 0;
+  const fees = order ? getOrderReceivable(order, orderShipments) : null;
+  const amountDue = fees?.calculatedReceivable ?? 0;
+  const damageRefundAdjustment = fees?.damageRefundAdjustment ?? 0;
+  const afterSalesAdjustment = fees?.afterSalesRefundAdjustment ?? 0;
   const billableShipping = order ? getBillableShippingFee(order, state.shipments) : displayShipping;
   const shippingDiscount = order && orderShippingFeeMode(order) === "free" ? billableShipping : draftShippingDiscount;
   const hasActualShipping = order ? hasActualShippingFee(order, state.shipments) : false;
@@ -5000,7 +4979,7 @@ function OrderDetailDialog({
               {platformOrderNoForOrder(order) && <div className="col-span-2"><dt className="text-muted-foreground">平台订单号</dt><dd className="mt-1 break-all">{platformOrderNoForOrder(order)}</dd></div>}
             </dl>
           </section>
-          <section aria-label="订单商品" className="border-t pt-4">
+          {order.items.length > 0 && <section aria-label="订单商品" className="border-t pt-4">
             <h3 className="mb-2 flex items-center justify-between text-sm font-semibold"><span>订单商品</span><span className="font-normal text-muted-foreground">{order.items.length} 条</span></h3>
             <ul className="divide-y">
               {order.items.map((item, index) => {
@@ -5013,7 +4992,8 @@ function OrderDetailDialog({
               })}
             </ul>
             <div className="flex items-center justify-between border-t pt-3 text-sm"><span>订单应收</span><strong className="text-lg tabular-nums">¥{amountDue.toFixed(2)}</strong></div>
-          </section>
+          </section>}
+          <OrderProcessingHistory order={order} shipments={orderShipments} getProduct={getProduct} />
           <section aria-label="发货安排" className="border-t pt-4">
             <h3 className="mb-3 text-sm font-semibold">发货安排</h3>
             <dl className="space-y-3 text-sm">
@@ -5084,7 +5064,7 @@ function OrderDetailDialog({
                 <div className="border-t pt-3 flex flex-col gap-1.5 text-sm">
                   <div className="flex justify-between"><span className="text-muted-foreground">商品小计</span><span>¥{displayItemsTotal.toFixed(2)}</span></div>
                   {displayDiscount > 0 && <div className="flex justify-between text-orange-600"><span>− 折扣</span><span>¥{displayDiscount.toFixed(2)}</span></div>}
-                  <div className="flex justify-between"><span className="text-muted-foreground">商品折后金额</span><span>¥{displayGoodsNetTotal.toFixed(2)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">商品折后金额</span><span>{draftAmountLabel(displayGoodsNetTotal)}</span></div>
                   <div className="flex justify-between"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{displayMinimumReturnTotal.toFixed(2)}</span></div>
                   {displayBelowMinimumReturn && (
                     <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
@@ -5098,7 +5078,7 @@ function OrderDetailDialog({
                   {displayPackaging > 0 && <div className="flex justify-between"><span className="text-muted-foreground">+ 包装费</span><span>¥{displayPackaging.toFixed(2)}</span></div>}
                   <div className="flex justify-between font-semibold text-base border-t pt-2 mt-1">
                     <span>订单应收</span>
-                    <span className={displayAmountDue < 0 ? "text-red-600" : "text-sky-700"}>¥{displayAmountDue.toFixed(2)}</span>
+                    <span className={displayAmountDue < 0 ? "text-red-600" : "text-sky-700"}>{draftAmountLabel(displayAmountDue)}</span>
                   </div>
                 </div>
               </div>
@@ -5106,8 +5086,12 @@ function OrderDetailDialog({
               <div className="rounded-lg border p-4 flex flex-col gap-2 text-sm">
                 <div className="text-xs font-medium text-muted-foreground mb-1">费用明细</div>
                 <div className="flex justify-between"><span className="text-muted-foreground">商品小计</span><span>¥{displayItemsTotal.toFixed(2)}</span></div>
-                {displayDiscount > 0 && <div className="flex justify-between text-orange-600"><span>折扣 / 优惠</span><span>− ¥{displayDiscount.toFixed(2)}</span></div>}
-                <div className="flex justify-between"><span className="text-muted-foreground">商品折后金额</span><span>¥{displayGoodsNetTotal.toFixed(2)}</span></div>
+                {displayDiscount > 0 && fees && <div className="flex justify-between gap-3 text-orange-600">
+                  <span>{fees.recordedDiscount != null ? `实际抵扣（原优惠 ¥${fees.recordedDiscount.toFixed(2)}）` : "折扣 / 优惠"}</span>
+                  <span className="shrink-0">{fees.discount > 0 && "− "}¥{fees.discount.toFixed(2)}</span>
+                </div>}
+                {fees && fees.discount > fees.itemSubtotal && <p className="text-xs text-muted-foreground">其中 ¥{(fees.discount - fees.itemSubtotal).toFixed(2)} 抵扣运费或包装费</p>}
+                <div className="flex justify-between"><span className="text-muted-foreground">商品折后金额</span><span>¥{(fees?.goodsNetTotal ?? 0).toFixed(2)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{displayMinimumReturnTotal.toFixed(2)}</span></div>
                 {!isPickupOrderSource(order.source) && (
                   <div className="flex justify-between"><span className="text-muted-foreground">运费方式</span><span>{shippingFeeModeLabel(displayShippingMode)}</span></div>
@@ -5137,10 +5121,10 @@ function OrderDetailDialog({
                   <div className="flex justify-between text-orange-600"><span>包邮折扣</span><span>− ¥{shippingDiscount.toFixed(2)}</span></div>
                 )}
                 <div className="flex justify-between"><span className="text-muted-foreground">包装费</span><span>¥{displayPackaging.toFixed(2)}</span></div>
-                {damageRefundOrder && damageRefundAdjustment > 0.005 && (
-                  <div className="flex justify-between text-red-600">
-                    <span>报损退款调整</span>
-                    <span>− ¥{damageRefundAdjustment.toFixed(2)}</span>
+                {damageRefundOrder && (damageRefundAdjustment > 0.005 || fees?.recordedDamageRefundAdjustment != null) && (
+                  <div className="flex justify-between gap-3 text-red-600">
+                    <span>报损应收调减{fees?.recordedDamageRefundAdjustment != null && `（原登记 ¥${fees.recordedDamageRefundAdjustment.toFixed(2)}）`}</span>
+                    <span className="shrink-0">{damageRefundAdjustment > 0 && "− "}¥{damageRefundAdjustment.toFixed(2)}</span>
                   </div>
                 )}
                 {afterSalesAdjustment > 0 && (
@@ -5380,8 +5364,9 @@ function OrderDetailDialog({
               canUpdate={canUpdateBusiness}
             />}
 
+            {!editMode && <OrderProcessingHistory order={order} shipments={orderShipments} getProduct={getProduct} />}
             {/* ── Items table ── */}
-            <div className="rounded-lg border flex flex-col">
+            {(editMode || order.items.length > 0) && <div className="rounded-lg border flex flex-col">
               <div className="px-4 py-2 bg-muted/50 text-xs font-medium text-muted-foreground flex items-center justify-between shrink-0 border-b rounded-t-lg">
                 <span>订单商品（{displayItems.length} 条）</span>
                 {editMode && editForm && (
@@ -5494,7 +5479,7 @@ function OrderDetailDialog({
                   />
                 </div>
               )}
-            </div>
+            </div>}
 
                 {editMode && <div>{feeContent}</div>}
                 {!editMode && <details className="rounded-lg border p-4"><summary className="cursor-pointer text-sm font-medium">订单负责人、批发标记与新客审批</summary><div className="mt-4 space-y-4">
@@ -7057,7 +7042,7 @@ function NewOrderDialog({
                     <div className="grid gap-1.5"><Label htmlFor="new-order-discount">折扣 / 优惠（¥）</Label><Input id="new-order-discount" type="number" amount min={0} step={0.01} aria-label="折扣优惠" value={discount || ""} onChange={event => setDiscount(Number(event.target.value))} placeholder="0" /></div>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{minimumReturnTotal.toFixed(2)}</span></div>
                     {belowMinimumReturn && <p className="text-xs text-red-700">商品折后金额必须高于最低回厂价合计。</p>}
-                    <div className="flex justify-between border-t pt-3 font-semibold"><span>商品成交金额</span><span className="tabular-nums">¥{goodsNetTotal.toFixed(2)}</span></div>
+                    <div className="flex justify-between border-t pt-3 font-semibold"><span>商品成交金额</span><span className="tabular-nums">{draftAmountLabel(goodsNetTotal)}</span></div>
                     <p className="text-xs leading-5 text-muted-foreground">{isMobile ? "下一步选择发货方式，确认运费与包装费。创建后请到电脑端登记收付款。" : "下一步选择发货方式，确认运费与包装费。实际收付款在订单的“收银台”逐笔登记。"}</p>
                   </aside>
                 </div>
@@ -7098,10 +7083,10 @@ function NewOrderDialog({
                     <h3 className="text-base font-semibold">订单确认</h3>
                     <dl className="space-y-2 text-sm"><div className="flex justify-between gap-3"><dt className="text-muted-foreground">{platformOrder ? platformOrderNoLabel(source) : "客户"}</dt><dd className="min-w-0 break-all text-right">{platformOrder ? platformOrderNo : selectedCustomer?.name || "—"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">商品</dt><dd>{selectedItems.size} 条</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">订单负责人</dt><dd>{contactPerson || "—"}</dd></div></dl>
                     <div className="space-y-2 border-t pt-4 text-sm">
-                      <div className="flex justify-between"><span className="text-muted-foreground">商品成交金额</span><span>¥{goodsNetTotal.toFixed(2)}</span></div>
+                      <div className="flex justify-between"><span className="text-muted-foreground">商品成交金额</span><span>{draftAmountLabel(goodsNetTotal)}</span></div>
                       <div className="flex justify-between"><span className="text-muted-foreground">包装费</span><span>¥{packagingFee.toFixed(2)}</span></div>
                       {!pickupOrder && <div className="flex justify-between gap-3"><span className="text-muted-foreground">运费</span><span className="text-right">{shippingFeeMode === "free" ? "商家包邮" : shippingFeeMode === "collect" ? "快递到付" : shippingDeferred ? "发货后结算 · 待确定" : `预计 ¥${shippingFee.toFixed(2)}`}</span></div>}
-                      <div className="flex justify-between border-t pt-3 font-semibold"><span>{shippingDeferred ? "订单应收（不含运费）" : "订单应收"}</span><span className="tabular-nums">¥{amountDue.toFixed(2)}</span></div>
+                      <div className="flex justify-between border-t pt-3 font-semibold"><span>{shippingDeferred ? "订单应收（不含运费）" : "订单应收"}</span><span className="tabular-nums">{draftAmountLabel(amountDue)}</span></div>
                     </div>
                     <p className="text-xs leading-5 text-muted-foreground">这里只确认订单金额，尚未登记任何收款。</p>
                   </aside>
@@ -7111,7 +7096,7 @@ function NewOrderDialog({
           )}
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t bg-card px-4 py-3 sm:px-6">
-            {step > 1 ? <div className="min-w-0 text-sm"><span className="text-muted-foreground">{selectedItems.size} 条商品 · {step === 2 ? "商品成交金额" : shippingDeferred ? "暂不含运费" : "订单应收"} </span><strong className="text-lg tabular-nums">¥{(step === 2 ? goodsNetTotal : amountDue).toFixed(2)}</strong></div> : <span className="text-xs text-muted-foreground">{isMobile ? "创建后请到电脑端收银、发货" : "创建后可登记收付款并安排发货"}</span>}
+            {step > 1 ? <div className="min-w-0 text-sm"><span className="text-muted-foreground">{selectedItems.size} 条商品 · {step === 2 ? "商品成交金额" : shippingDeferred ? "暂不含运费" : "订单应收"} </span><strong className="text-lg tabular-nums">{draftAmountLabel(step === 2 ? goodsNetTotal : amountDue)}</strong></div> : <span className="text-xs text-muted-foreground">{isMobile ? "创建后请到电脑端收银、发货" : "创建后可登记收付款并安排发货"}</span>}
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <Button type="button" variant="outline" disabled={creating} onClick={() => step === 1 ? onOpenChange(false) : goToStep(step === 3 ? 2 : 1)}>{step === 1 ? "取消" : "上一步"}</Button>
               {step === 2 && <Button type="button" disabled={Boolean(customerBlock)} onClick={continueToShipping}>下一步：发货方式<ChevronRight className="size-4" /></Button>}
@@ -7552,7 +7537,9 @@ export function OrdersView({
         orderSourceLabel(order.source),
         platformOrderNoForOrder(order),
         order.plannedShipDate,
-        getOrderStatusText(order, state.shipments),
+        getOrderStatusText(order, orderShipments),
+        ...(order.orderItemHistory ?? []).flatMap(event => event.items.flatMap(item => [item.name, item.fishCode, item.stockItemId])),
+        ...orderShipments.flatMap(sh => (sh.damageReplacements ?? []).flatMap(pair => [pair.originalProductName, pair.originalFishCode])),
         order.isAcquisitionOrder === true ? "获新订单" : "",
         order.isWholesaleOrder === true ? "批发订单" : "",
         customer?.name,
@@ -7917,7 +7904,7 @@ export function OrdersView({
               <span className="justify-self-end text-xs text-muted-foreground">{order.date}</span>
               <div className="col-span-full flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <span>订单负责人 <span className="font-medium text-foreground">{orderOwnerName(order, state.personnel ?? [])}</span></span>
-                <span className="line-clamp-2">{names.slice(0, 3).join("、")}{names.length > 3 ? "等" : ""} · {order.items.length} 条</span>
+                <span className="line-clamp-2">{order.items.length ? names.slice(0, 3).join("、") + (names.length > 3 ? "等" : "") + " · " + order.items.length + " 条" : "当前无商品"}</span>
               </div>
               <OrderStatusTags order={order} shipments={state.shipments} className="col-span-full mt-1" />
             </article>;
@@ -8142,6 +8129,7 @@ export function OrdersView({
               if (todayItems.length > 0) {
                 return <span className="font-medium text-amber-800"><span className="block whitespace-nowrap tabular-nums">{today}</span>今日 · {todayItems.length} 件</span>;
               }
+              if (!r.items.length) return <span className="text-muted-foreground">—</span>;
               const nextDate = r.plannedShipDate || activeItems
                 .map((item) => item.plannedShipDate)
                 .filter(Boolean)

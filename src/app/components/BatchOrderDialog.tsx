@@ -57,12 +57,15 @@ type OrderShipment = {
 type OrderTotals = {
   itemSubtotal: number | null;
   discount: number | null;
+  recordedDiscount?: number;
   goodsNetTotal: number | null;
   packagingFee: number | null;
   shippingFeeMode: string;
   billableShippingFee: number | null;
   customerShippingFee: number | null;
   damageRefundAdjustment: number | null;
+  recordedDamageRefundAdjustment?: number;
+  afterSalesRefundAdjustment?: number;
   calculatedReceivable: number | null;
   received: number | null;
   refunded: number | null;
@@ -167,11 +170,12 @@ function OrderAmounts({ totals, cancelled, batchContext = true }: { totals: Orde
     <div className="mt-3 grid gap-5 sm:grid-cols-2 sm:gap-8">
       <dl>
         <Amount label="商品合计" value={totals.itemSubtotal} />
-        <Amount label="优惠减免" value={totals.discount} />
+        <Amount label={totals.recordedDiscount != null ? `实际抵扣（原优惠 ${batchOrderMoney(totals.recordedDiscount)}）` : "优惠减免"} value={totals.discount} />
         <Amount label="优惠后商品金额" value={totals.goodsNetTotal} />
         <Amount label="包装费" value={totals.packagingFee} />
         <Amount label={`客户承担运费（${shippingMode}）`} value={totals.customerShippingFee} />
-        <Amount label="报损应收调减" value={totals.damageRefundAdjustment} />
+        <Amount label={totals.recordedDamageRefundAdjustment != null ? `报损应收调减（原登记 ${batchOrderMoney(totals.recordedDamageRefundAdjustment)}）` : "报损应收调减"} value={totals.damageRefundAdjustment} />
+        {totals.afterSalesRefundAdjustment != null && <Amount label="售后退款调减" value={totals.afterSalesRefundAdjustment} />}
         <div className="mt-2 border-t pt-2"><Amount label={cancelled ? "留存账单应收" : "订单应收"} value={totals.calculatedReceivable} strong /></div>
       </dl>
       <dl className="border-t pt-3 sm:border-t-0 sm:pt-0">

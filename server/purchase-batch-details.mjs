@@ -459,6 +459,9 @@ export function buildReadonlyOrderDetail(state, order, feeBreakdownForOrder, opt
   // This feature does not introduce a second receivable calculation.
   const fees = feeBreakdownForOrder(order, shipments);
   const totals = Object.fromEntries(["itemSubtotal", "discount", "goodsNetTotal", "packagingFee", "billableShippingFee", "customerShippingFee", "damageRefundAdjustment", "calculatedReceivable"].map((key) => [key, money(fees?.[key])]));
+  for (const key of ["recordedDiscount", "recordedDamageRefundAdjustment", "afterSalesRefundAdjustment"]) {
+    if (fees?.[key] > 0) totals[key] = money(fees[key]);
+  }
   if (items.some((item) => item.price == null)) for (const key of ["itemSubtotal", "goodsNetTotal", "calculatedReceivable"]) totals[key] = null;
   const verified = verifiedPaymentTotals(order.payments);
   const received = money(verified.received);

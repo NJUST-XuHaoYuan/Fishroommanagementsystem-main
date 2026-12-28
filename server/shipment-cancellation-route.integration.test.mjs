@@ -42,7 +42,13 @@ async function setup(t, customize = () => {}, transfer = false) {
   const addDuplicate = async (id = "stocktake-added-fish", extra = {}) => {
     const original = (await s.readPersistedState()).stock.find((row) => row.id === "moved-fish");
     const duplicate = { ...original, id, code: `COUNT-${id}`, sold: false, notes: "盘库增加：合成回缸核对", ...extra };
-    ok(await saveStock({ upsert: [duplicate], deleteIds: [], adjustmentContext: { kind: "inventory_adjustment", siteId: "nanjing", removeStockIds: [], additionStockIds: [id] } }));
+    const draft = await post("/api/stock/adjustment-draft", { draft: {
+      siteId: "nanjing", removeStockIds: [], additions: [{ ...duplicate, quantity: 1 }],
+    } });
+    ok(draft);
+    ok(await saveStock({ upsert: [duplicate], deleteIds: [], adjustmentContext: {
+      kind: "inventory_adjustment", siteId: "nanjing", draftId: draft.body.draft.id, removeStockIds: [], additionStockIds: [id],
+    } }));
     return duplicate;
   };
   return { ...s, tokens, post, preview, saveStock, outbound, cancellation, addDuplicate };
@@ -75,6 +81,13 @@ test("stocktake duplicate is merged on cancellation by the ordinary order owner,
   assert.deepEqual(mergedRecord.videos, ["/uploads/synthetic-count.mp4"]);
   assert.ok(after.stockStatusHistory.some((row) => row.stockItemId === "moved-fish" && row.mergedFromStockItemId === "stocktake-added-fish"));
   const audit = after.shipmentCancellationAudits.at(-1);
+  const event = after.orders[0].orderItemHistory.at(-1);
+  assert.equal(event.kind, "cancel_outbound");
+  assert.equal(event.id, audit.id);
+  assert.equal(event.time, audit.cancelledAt);
+  assert.deepEqual(event.items.map(row => row.stockItemId), ["moved-fish"]);
+  assert.equal(event.items[0].price, before.orders[0].items[0].price);
+  assert.deepEqual(r.body.orders[0].orderItemHistory, after.orders[0].orderItemHistory);
   assert.equal(audit.cancelledBy, "pricing-editor"); assert.equal(audit.shipmentBefore.id, shipmentId);
   assert.equal(audit.items[0].originalBefore.id, "moved-fish");
   assert.equal(audit.items[0].duplicateBefore.id, "stocktake-added-fish"); assert.equal(audit.items[0].after.id, "moved-fish");
@@ -84,6 +97,7 @@ test("stocktake duplicate is merged on cancellation by the ordinary order owner,
   rejected(deleteSystemRecord); assert.equal(deleteSystemRecord.body.code, "SYSTEM_BIO_RECORD_IMMUTABLE");
   const visible = await s.request("/api/state", { token: s.tokens.editor }); ok(visible);
   assert.equal(visible.body.data.shipmentCancellationAudits, undefined);
+  assert.deepEqual(visible.body.data.orders[0].orderItemHistory, [event]);
   const afterMerge = await s.readPersistedState();
   for (const auditValue of [[], [{ id: "forged", shipmentId }]]) {
     rejected(await s.post("/api/state/patch", { patch: { shipmentCancellationAudits: auditValue }, basePatch: { shipmentCancellationAudits: afterMerge.shipmentCancellationAudits } }));
