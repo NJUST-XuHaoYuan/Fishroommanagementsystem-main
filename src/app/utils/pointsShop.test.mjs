@@ -112,10 +112,12 @@ test("a missing or inconsistent voucher price fails closed", async t => {
   const signal = new AbortController().signal;
   const voucher = { ...item, points: 1000, voucherAmounts: [10, 50, 88, 100, 200, 500, 1000] };
   t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, canManage: true, items: [voucher], redemptions: [] }));
-  assert.deepEqual((await requestShop(current, signal)).items, [voucher]);
+  await assert.rejects(requestShop(current, signal), /商城数据不完整/);
+  const wallet = { ...current, wallet: true };
+  assert.deepEqual((await requestShop(wallet, signal)).items, [voucher]);
   for (const value of [[], [10, 10], [50], [10, 20], ["10"], null]) {
     voucher.voucherAmounts = value;
-    await assert.rejects(requestShop(current, signal), /商城数据不完整/);
+    await assert.rejects(requestShop(wallet, signal), /商城数据不完整/);
   }
 });
 
@@ -173,9 +175,11 @@ test("pending orders preserve delivery blocks while invalid block data cannot tu
   t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, items: [], redemptions: [order], canManage: false }));
   assert.equal((await requestShop(current, signal)).redemptions[0].blockReason, "会员已换绑");
   order.voucherAmount = 88;
-  await assert.rejects(requestShop(current, signal), /商城数据不完整/);
+  const wallet = { ...current, wallet: true };
+  await assert.rejects(requestShop(wallet, signal), /商城数据不完整/);
   order.points = 8800;
-  assert.equal((await requestShop(current, signal)).redemptions[0].voucherAmount, 88);
-  order.blockReason = 0;
   await assert.rejects(requestShop(current, signal), /商城数据不完整/);
+  assert.equal((await requestShop(wallet, signal)).redemptions[0].voucherAmount, 88);
+  order.blockReason = 0;
+  await assert.rejects(requestShop(wallet, signal), /商城数据不完整/);
 });

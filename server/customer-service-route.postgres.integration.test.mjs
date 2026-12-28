@@ -365,7 +365,8 @@ test("single-customer account summary limits fields by permission and only shows
   }));
   assert.match(member.memberNo, /^MF\d{8}$/);
   const pending = await open("majority", 12345);
-  const identity = { customerId: "majority", memberNo: member.memberNo };
+  const vouchers = { count: 0, total: 0 };
+  const identity = { customerId: "majority", memberNo: member.memberNo, vouchers };
   assert.deepEqual(await summary("majority"), { ...identity, points: 0, storedValue: disabled });
   await approve(pending);
   ok(await s.request("/api/customers/mini-point-requests/" + mutationId + "/review", "admin", { action: "approve" }));
@@ -384,7 +385,7 @@ test("single-customer account summary limits fields by permission and only shows
   // enabled-but-empty accounts have different meanings even at zero balance.
   await s.addMembership("tie", { application: "wx00000000000000b2" });
   await approve(await open("tie", 0));
-  const unbound = { customerId: "tie", memberNo: null, points: null };
+  const unbound = { customerId: "tie", memberNo: null, points: null, vouchers };
   assert.deepEqual(await summary("tie"), { ...unbound, storedValue: { enabled: true, balanceFen: 0 } });
   const close = ok(await s.request(storedPath, "viewer", {
     mutationId: randomUUID(), customerId: "tie", kind: "close", amountFen: 0, expectedVersion: 1, reason: "测试取消",
@@ -394,7 +395,7 @@ test("single-customer account summary limits fields by permission and only shows
   const other = await summary("none");
   assert.match(other.memberNo, /^MF\d{8}$/);
   assert.notEqual(other.memberNo, member.memberNo);
-  assert.deepEqual(other, { customerId: "none", memberNo: other.memberNo, points: 0, storedValue: disabled });
+  assert.deepEqual(other, { customerId: "none", memberNo: other.memberNo, points: 0, storedValue: disabled, vouchers });
 });
 
 test("customer service ownership, authenticated HTTP and isolated PostgreSQL", {

@@ -5,6 +5,8 @@ import vm from "node:vm";
 
 const read = path => readFile(new URL("../wechat-miniprogram/" + path, import.meta.url), "utf8");
 const authSource = await read("utils/customer-auth.js");
+const ticketSource = await read("utils/exchange-tickets.js");
+const walletSource = await read("pages/vouchers/index.js");
 const pageSource = await read("pages/points-shop/index.js");
 const accountSource = await read("pages/account/index.js");
 const base = "https://shop.example";
@@ -16,7 +18,8 @@ const listing = { memberNo: "MF10000009", bindingKey: "a".repeat(64), points: 35
 const eventFor = id => ({ currentTarget: { dataset: { id } } });
 const voucher = { ...product, id: id(8), name: "抵扣券", category: "优惠券", points: 1000, voucherAmounts: [10, 50, 88, 100, 200, 500, 1000] };
 const vouchers = { ...listing, points: 12750, items: [voucher] };
-const face = amount => ({ currentTarget: { dataset: { amount } } });
+const issued = { ...exchanged, itemId: voucher.id, voucherAmount: 88, points: 8800, status: "fulfilled", completedAt: exchanged.createdAt };
+const face = (amount, id = voucher.id) => ({ currentTarget: { dataset: { id, amount } } });
 const banknote = amount => base + "/assets/vouchers-v1/" + amount + ".jpg";
 const picture = { ...product, id: id(2), name: "摄影画", category: "装饰品", points: 100, stock: 6,
   variants: [{ name: "迷你", points: 100, stock: 0 }, { name: "小幅", points: 800, stock: 2 }, { name: "大幅", points: 1800, stock: 4 }] };
@@ -37,9 +40,11 @@ function harness(source = pageSource, storage = new Map()) {
   };
   const auth = { module: { exports: {} }, wx, require: () => api };
   vm.runInNewContext(authSource, auth);
+  const tickets = { module: { exports: {} }, wx };
+  vm.runInNewContext(ticketSource, tickets);
   const pageContext = {
     wx, Page: value => { pageContext.page = value; },
-    require: name => name.endsWith("/customer-auth") ? auth.module.exports : name.endsWith("/api") ? api : {}
+    require: name => name.endsWith("/customer-auth") ? auth.module.exports : name.endsWith("/api") ? api : name.endsWith("/exchange-tickets") ? tickets.module.exports : {}
   };
   vm.runInNewContext(source, pageContext);
   const { page } = pageContext;
@@ -255,95 +260,136 @@ test("if a retry key cannot be persisted no redemption request leaves the device
   assert.equal(page.data.submitting, false);
 });
 
-test("one voucher listing prices all seven faces and permits only amounts selected by the merchant", async () => {
-  const { page, open, requests } = harness();
+test("wallet has its own member entry, six standard amounts plus 88, no voucher listings or records in shop", async () => {
+  const { page: member, navigated } = harness(accountSource);
+  assert.ok(JSON.parse(await read("app.json")).pages.includes("pages/vouchers/index"));
+  assert.match(await read("pages/account/index.wxml"), /bindtap="onVouchersTap"[\s\S]*我的券包/);
+  member.setData({ checking: false, customer: {}, membership: { status: "pending" } });
+  member.onVouchersTap();
+  assert.equal(navigated.length, 0);
+  member.setData({ membership: { status: "active" } });
+  member.onVouchersTap(); member.onVouchersTap();
+  assert.deepEqual(navigated, ["/pages/vouchers/index"]);
+  const store = harness();
+  await store.open({ ...vouchers, items: [voucher, product], redemptions: [issued, exchanged] });
+  assert.deepEqual(Array.from(store.page.data.items, i => i.id), [product.id]);
+  assert.deepEqual(Array.from(store.page.data.records, i => i.itemName), [product.name]);
+  const { page, open, requests } = harness(walletSource);
   await open(vouchers);
-  assert.equal(page.data.items.length, 1);
-  assert.equal(page.data.items[0].cost, "1,000");
-  assert.equal(page.data.items[0].image, banknote(10));
-  page.onItemTap(eventFor(voucher.id));
-  for (const amount of voucher.voucherAmounts) {
-    page.onVoucherTap(face(amount));
+  assert.equal(requests[0].url, base + "/api/mini/vouchers");
+  assert.equal(page.data.tab, "offers");
+  assert.deepEqual(Array.from(page.data.offers, r => r.voucherAmount), [1000, 500, 200, 100, 88, 50, 10]);
+  for (const n of voucher.voucherAmounts) {
+    page.onNoteTap(face(n));
     const selected = page.data.selected;
-    assert.equal(selected.voucherAmount, amount);
-    assert.equal(selected.points, amount * 100);
-    assert.equal(selected.image, banknote(amount));
-    if (amount <= 100) assert.equal(selected.blocked, "");
-    else {
-      assert.match(selected.blocked, /还差/);
-      await page.onRedeem();
-    }
+    assert.equal(selected.voucherAmount, n);
+    assert.equal(selected.cost, (n * 100).toLocaleString("en-US"));
+    assert.equal(selected.image, banknote(n));
+    assert.equal(!selected.blocked, n <= 100);
+    if (selected.blocked) await page.onRedeem();
+    page.onCloseNote();
   }
-  assert.equal(page.data.selected.blocked, "还差 87,250 积分");
   assert.equal(requests.length, 1);
-  assert.equal(page.data.items[0].image, banknote(10));
   await open({ ...vouchers, items: [{ ...voucher, voucherAmounts: [88, 1000], points: 8800 }] });
-  page.onItemTap(eventFor(voucher.id));
-  page.onVoucherTap(face(10));
-  assert.equal(page.data.selected.voucherAmount, 88);
+  page.onNoteTap(face(10));
+  assert.equal(page.data.selected, null);
   for (const voucherAmounts of [[], [10, 10], [0], [10, 1.5], [88], [10, "50"], [10, 999]]) {
     await open({ ...vouchers, items: [{ ...voucher, voucherAmounts }] });
-    assert.match(page.data.error, /请下拉刷新/);
+    assert.match(page.data.error, /读取券包/);
   }
 });
 
-test("voucher face, points and image stay aligned when switching or when images fail", async () => {
-  const { page, open, reply, requests } = harness();
+test("wallet issues immediately, never retries a used voucher and cannot self-apply at checkout", async () => {
+  const { page, open, requests, reply } = harness(walletSource);
   await open(vouchers);
-  page.onItemTap(eventFor(voucher.id));
-  page.onVoucherTap(face(88));
-  page.onImageError({ currentTarget: { dataset: { id: voucher.id, src: banknote(10) } } });
+  page.onNoteTap(face(88));
+  page.onImageError({ currentTarget: { dataset: { src: banknote(10) } } });
   assert.equal(page.data.selected.image, banknote(88));
-  page.onImageError({ currentTarget: { dataset: { id: voucher.id, src: banknote(88) } } });
+  page.onImageError({ currentTarget: { dataset: { src: banknote(88) } } });
   assert.equal(page.data.selected.image, "");
   assert.equal(page.data.selected.cost, "8,800");
-  assert.equal(page.data.selected.after, "3,950");
-  const result = page.onRedeem();
-  page.onVoucherTap(face(10));
-  assert.equal(page.data.selected.voucherAmount, 88);
-  const { data } = requests.at(-1);
+  const sent = page.onRedeem();
+  page.onNoteTap(face(50)); await page.onRedeem();
+  assert.equal(requests.length, 2);
+  const { data, url } = requests.at(-1);
+  assert.equal(url, base + "/api/mini/vouchers/redeem");
   assert.deepEqual({ ...data }, { itemId: voucher.id, revision: voucher.revision, voucherAmount: 88,
     memberNo: listing.memberNo, bindingKey: listing.bindingKey, mutationId: data.mutationId });
-  const redemption = { ...exchanged, itemId: voucher.id, voucherAmount: 88, itemName: "抵扣券 · 88 元", points: 8800 };
-  reply({ redemption, points: 3950 });
+  reply({ points: 3950, redemption: issued });
   await new Promise(resolve => setImmediate(resolve));
-  reply({ ...vouchers, items: [], points: 3950, redemptions: [redemption] });
-  await result;
-  assert.equal(page.data.records[0].image, banknote(88));
-  page.onImageError({ currentTarget: { dataset: { id: redemption.id, record: true, src: banknote(88) } } });
-  assert.equal(page.data.records[0].image, "");
-  assert.equal(page.data.records[0].itemName, redemption.itemName);
-  assert.equal(page.data.records[0].cost, "8,800");
+  reply({ ...vouchers, items: [], points: 3950, redemptions: [issued] });
+  await sent;
+  assert.equal(page.data.tab, "available");
   assert.equal(page.data.points, "3,950");
+  assert.equal(page.data.count, 1);
+  assert.equal(page.data.total, "88");
+  assert.equal(page.data.available[0].image, banknote(88));
+  assert.match(page.data.notice, /已到账/);
+  page.onNoteTap(face(88, issued.id)); await page.onRedeem();
+  assert.equal(requests.length, 3);
+  page.onCloseNote();
+  const records = [
+    { ...issued, usedAt: issued.completedAt, orderNo: "TEST-110" },
+    { ...issued, id: id(4), status: "pending", completedAt: null },
+    { ...issued, id: id(5), status: "cancelled" },
+    { ...issued, id: id(6), voucherAmount: 10, points: 1000 },
+  ];
+  await open({ ...vouchers, items: [], redemptions: records });
+  assert.equal(page.data.count, 1);
+  assert.equal(page.data.total, "10");
+  assert.deepEqual(Array.from(page.data.history, r => r.label).sort(), ["已取消", "已使用", "待发放"].sort());
+  page.onTabTap({ currentTarget: { dataset: { tab: "history" } } });
+  page.onNoteTap(face(88, issued.id));
+  assert.equal(page.data.selected.orderNo, "TEST-110");
+  await page.onRedeem();
+  assert.equal(requests.length, 4);
+  page.onHide();
+  assert.equal(page.data.history.length, 0);
+  assert.equal(page.data.available.length, 0);
+  assert.equal(page.data.selected, null);
 });
 
-test("unconfirmed vouchers retry the same face and mutation, even across a reopen", async () => {
-  const session = harness();
+test("lost voucher response survives a trip through the shop and can only retry the original request", async () => {
+  const session = harness(walletSource);
   await session.open(vouchers);
-  session.page.onItemTap(eventFor(voucher.id));
-  session.page.onVoucherTap(face(88));
-  const pending = session.page.onRedeem();
-  const payload = session.requests.at(-1).data;
-  session.page.onUnload();
-  session.requests.at(-1).fail();
-  await pending;
-  const { page, open, requests } = harness(pageSource, session.storage);
+  session.page.onNoteTap(face(88));
+  const attempt = session.page.onRedeem();
+  const data = session.requests.at(-1).data;
+  session.page.onUnload(); session.requests.at(-1).fail(); await attempt;
+  const store = harness(pageSource, session.storage);
+  await store.open();
+  assert.equal(store.page.data.notice, "");
+  const { page, open, requests, reply } = harness(walletSource, session.storage);
   await open(vouchers);
-  assert.equal(page.data.items[0].retry, true);
-  assert.equal(page.data.items[0].choose, false);
-  assert.equal(page.data.items[0].image, banknote(88));
-  page.onItemTap(eventFor(voucher.id));
-  page.onVoucherTap(face(100));
-  assert.equal(page.data.selected.voucherAmount, 88);
+  assert.equal(page.data.offers.find(r => r.voucherAmount === 88).retry, true);
+  page.onNoteTap(face(100)); await page.onRedeem();
+  assert.equal(requests.length, 1);
+  page.onCloseNote();
+  page.onNoteTap(face(88));
   const retry = page.onRedeem();
-  assert.deepEqual({ ...requests[1].data }, { ...payload });
-  page.onUnload();
-  requests[1].fail();
+  assert.deepEqual({ ...requests.at(-1).data }, { ...data });
+  requests.at(-1).fail();
+  await new Promise(resolve => setImmediate(resolve));
+  reply({ ...vouchers, redemptions: [{ ...issued, mutationId: data.mutationId }] });
   await retry;
-  await open({ ...vouchers, items: [{ ...voucher, revision: 8, voucherAmounts: [10] }] });
-  assert.equal(page.data.items[0].retry, false);
-  assert.equal(page.data.items[0].choose, false);
-  assert.equal(page.data.items[0].image, banknote(10));
+  assert.equal(page.data.tab, "available");
+  assert.equal(page.data.available.length, 1);
+  assert.equal(session.storage.size, 1);
+});
+
+test("voucher confirmation is tied to the current session and the returned price", async () => {
+  const { page, open, login, requests } = harness(walletSource);
+  await open(vouchers);
+  page.onNoteTap(face(88));
+  login("B");
+  const attempt = page.onRedeem();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(requests.every(r => r.method === "GET"));
+  requests.at(-1).fail(); await attempt;
+  assert.equal(page.data.selected, null);
+  await open({ ...vouchers, redemptions: [{ ...issued, points: 1 }] });
+  assert.equal(page.data.count, 0);
+  assert.match(page.data.error, /券包/);
 });
 
 test("catalog search and filters combine against available prices and never hide the reset controls", async () => {
@@ -353,23 +399,23 @@ test("catalog search and filters combine against available prices and never hide
   await open({ ...listing, items: [voucher, picture, product, { ...product, stock: 0, id: id(4) }] });
   assert.equal(page.data.hasFilters, true);
   const ids = () => Array.from(page.data.items, item => item.id);
-  assert.equal(page.data.items[1].cost, "800");
+  assert.equal(page.data.items[0].cost, "800");
   page.onSearch(input("摄影 大幅"));
   assert.deepEqual(ids(), [picture.id]);
-  page.onChangeCategory(input("1"));
+  page.onChangeCategory(input("2"));
   assert.equal(page.data.items.length, 0);
   assert.equal(page.data.hasFilters, true);
   page.onClearSearch();
-  assert.deepEqual(ids(), [voucher.id]);
+  assert.deepEqual(ids(), [product.id, id(4)]);
   page.onSearch(input("88元"));
-  assert.deepEqual(ids(), [voucher.id]);
+  assert.deepEqual(ids(), []);
   page.onResetFilters();
   page.onPointsFilter();
   assert.deepEqual(ids(), [product.id, id(4)]);
   page.onStockFilter();
   assert.deepEqual(ids(), [product.id]);
   page.onPointsFilter();
-  assert.deepEqual(ids(), [voucher.id, picture.id, product.id]);
+  assert.deepEqual(ids(), [picture.id, product.id]);
 });
 
 test("specification and quantity use the selected stock, calculated total and a separate confirmation", async () => {
@@ -402,7 +448,7 @@ test("specification and quantity use the selected stock, calculated total and a 
   assert.equal(page.data.points, "9,150");
 });
 
-test("ordinary quantities cannot exceed stock, balance, 99 units or the per-exchange limit, and vouchers are always single", async () => {
+test("ordinary quantities cannot exceed stock, balance, 99 units or the per-exchange limit", async () => {
   const { page, open, requests } = harness();
   await open({ ...listing, items: [{ ...product, stock: 200 }] });
   page.onItemTap(eventFor(product.id));
@@ -418,10 +464,6 @@ test("ordinary quantities cannot exceed stock, balance, 99 units or the per-exch
   page.onItemTap(eventFor(product.id));
   page.onQuantityInput(input("2"));
   assert.match(page.data.selected.blocked, /最多兑换 1 件/);
-  await open(vouchers);
-  page.onItemTap(eventFor(voucher.id));
-  page.onQuantityInput(input("3"));
-  assert.equal(page.data.selected.quantity, 1);
 });
 
 test("an interrupted exchange retains the exact variant and quantity across reopens", async () => {

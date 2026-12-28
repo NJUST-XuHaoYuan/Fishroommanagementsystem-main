@@ -139,7 +139,9 @@ export function shippingSettlementSummary(order = {}, shipments = [], finalAmoun
   const estimatedFee = positive(order.shippingFee);
   const shippingDue = !customerPaysShipping || order.status === "cancelled" ? 0 : enabled && order.shippingSettlementTiming === "after_shipping" ? actualFee :
     enabled ? finalized ? actualFee : estimatedFee : active.length > 0 && pendingShipmentCount === 0 ? actualFee : estimatedFee;
-  const goodsDue = positive(list(order.items).reduce((sum, item) => sum + Number(item.price || 0), 0) - Number(order.discount || 0) + Number(order.packagingFee || 0));
+  const goodsDue = order.voucher
+    ? calculateOrderFeeBreakdown(order, { billableShippingFee: 0 }).calculatedReceivable
+    : positive(list(order.items).reduce((sum, item) => sum + Number(item.price || 0), 0) - Number(order.discount || 0) + Number(order.packagingFee || 0));
   const { payments, pending } = registeredOrderCashEntries(order);
   const receipts = payments.filter(payment => payment.type !== "refund");
   const refunds = payments.filter(payment => payment.type === "refund");

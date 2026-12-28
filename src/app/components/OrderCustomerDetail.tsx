@@ -31,10 +31,10 @@ export function CustomerAccountStrip({ service }: { service: ReturnType<typeof u
     <span>客户账户信息加载失败。{service.error}</span>
     <Button type="button" size="sm" variant="outline" onClick={service.retry}><RefreshCw className="size-3.5" />重试</Button>
   </div>;
-  const { memberNo, points, storedValue } = service.accountSummary ?? {};
+  const { memberNo, points, storedValue, vouchers } = service.accountSummary ?? {};
   const unavailable = <span className="text-sm font-normal text-muted-foreground">无查看权限</span>;
   const pending = service.loading ? <span className="text-sm font-normal text-muted-foreground">查询中…</span> : null;
-  return <dl aria-label="会员与储值信息" aria-busy={service.loading} className="order-customer-account grid grid-cols-2 gap-y-4 rounded-lg bg-muted/60 py-4 tabular-nums md:grid-cols-4">
+  return <dl aria-label="会员、储值与抵扣券" aria-busy={service.loading} className={"order-customer-account grid grid-cols-2 gap-y-4 rounded-lg bg-muted/60 py-4 tabular-nums " + (vouchers ? "md:grid-cols-5" : "md:grid-cols-4")}>
     <div><dt>微信小程序</dt><dd>{pending ?? (service.miniProgramBound
       ? <span className="inline-flex items-center gap-1.5 text-primary"><CheckCircle className="size-4" />已绑定</span> : "未绑定")}</dd></div>
     <div><dt>小程序用户编号</dt><dd className="select-all">{pending ?? (memberNo === undefined ? unavailable : memberNo ?? "—")}</dd></div>
@@ -43,6 +43,8 @@ export function CustomerAccountStrip({ service }: { service: ReturnType<typeof u
     <div><dt className="flex flex-wrap items-center gap-x-2">储值余额{storedValue?.enabled && <span className="font-medium text-primary">已开通</span>}</dt>
       <dd>{pending ?? (!storedValue ? unavailable : storedValue.enabled && storedValue.balanceFen !== null
         ? storedValueMoney(storedValue.balanceFen) : "未开通")}</dd></div>
+    {vouchers && <div className="max-md:col-span-2"><dt>可用抵扣券</dt>
+      <dd>{vouchers.count} 张{vouchers.count > 0 && <span className="text-sm font-medium"> · ¥{vouchers.total.toLocaleString("zh-CN")}</span>}</dd></div>}
   </dl>;
 }
 

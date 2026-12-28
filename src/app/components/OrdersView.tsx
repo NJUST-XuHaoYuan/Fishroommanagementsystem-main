@@ -10,6 +10,8 @@ import { DataTable } from "./common";
 import { MobileOrderCard, type OrderDetailTab } from "./MobileOrderCard";
 import { OrdersToolbar } from "./OrdersToolbar";
 import { itemDamageLabel, orderHandlingLabels, OrderProcessingHistory } from "./OrderProcessingHistory";
+import { OrderVoucherPicker, voucherBlock } from "./OrderVoucherPicker";
+import type { OrderVoucher } from "./OrderCustomerService";
 import { OrderCustomerDetail, orderOwnerName } from "./OrderCustomerDetail";
 import { SalesWorkbenchToolbar, SalesWorkbenchOrderList } from "./SalesWorkbenchToolbar";
 import { OrderFollowupPanel } from "./OrderFollowupPanel";
@@ -2034,7 +2036,10 @@ function ReturnItemDialog({
             )}
           </div>
           <div className="rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-xs text-sky-800">
-            {hasActuallyShipped
+            {order.voucher ? (order.items.length === 1
+              ? "移除最后一件商品后，抵扣券会退回客户券包，订单应收将重新计算。如需退款，请在收银台登记。"
+              : "部分退货不退券。抵扣仅适用于剩余商品，订单应收将重新计算。如需退款，请在收银台登记。")
+              : hasActuallyShipped
               ? `确认后会从订单中移除此未发货商品，订单应收自动减少 ¥${item.price.toFixed(2)}。如需退回资金，请在本订单的“收银台”登记实际退款。`
               : `确认后会从订单中移除此商品，订单应收自动减少 ¥${item.price.toFixed(2)}。如需退回资金，请在本订单的“收银台”登记实际退款。`}
           </div>
@@ -4452,7 +4457,7 @@ function OrderDetailDialog({
       expectedOwnerAssignmentRequestId: String(order.ownerAssignment?.requestId || ""),
       ownerSelectionChanged: false,
       notes: order.notes ?? "",
-      shippingFeeMode: orderShippingFeeMode(order), shippingSettlementTiming: order.shippingSettlementTiming || (order.shippingSettlementVersion === 1 ? "after_shipping" : undefined), shippingFee: order.shippingFee ?? 0, packagingFee: order.packagingFee ?? 0, discount: order.discount ?? 0,
+      shippingFeeMode: orderShippingFeeMode(order), shippingSettlementTiming: order.shippingSettlementTiming || (order.shippingSettlementVersion === 1 ? "after_shipping" : undefined), shippingFee: order.shippingFee ?? 0, packagingFee: order.packagingFee ?? 0, discount: Number(((order.discount ?? 0) - (order.voucher?.amount ?? 0)).toFixed(2)),
       items: order.items.map((i) => ({
         stockItemId: i.stockItemId,
         productId: i.productId,
@@ -4492,6 +4497,7 @@ function OrderDetailDialog({
     if (editBlock) return toast.error(editBlock);
     const selectedContactPersonnel = ownerLocked ? undefined : editContactOptions.find((person) => person.id === editForm.contactPersonnelId);
     if (!ownerLocked && editForm.ownerSelectionChanged && !selectedContactPersonnel) return toast.error("请选择订单负责人");
+    if (editForm.discount < 0 || !Number.isFinite(editForm.discount)) return toast.error("请填写有效的折扣金额");
     if (displayAmountDue < 0) return toast.error("折扣过大，订单应收不能为负数");
     if (displayGoodsNetTotal <= displayMinimumReturnTotal)
       return toast.error(`商品折后金额必须高于最低回厂价合计 ¥${displayMinimumReturnTotal.toFixed(2)}`);
@@ -4535,7 +4541,7 @@ function OrderDetailDialog({
         shippingFeeMode: isPickupOrderSource(editForm.source) ? "collect" : editForm.shippingFeeMode,
         shippingFee: isPickupOrderSource(editForm.source) || (editForm.shippingFeeMode === "prepaid" && editForm.shippingSettlementTiming === "after_shipping") ? 0 : editForm.shippingFee,
         ...(!isPickupOrderSource(editForm.source) && editForm.shippingFeeMode === "prepaid" && editForm.shippingSettlementTiming ? { shippingSettlementTiming: editForm.shippingSettlementTiming } : {}),
-        discount: editForm.discount,
+        discount: displayDiscount,
         items: editForm.items.map((item) => ({
           ...item,
           minReturnPrice: normalizeMinReturnPrice(item.minReturnPrice),
@@ -4662,7 +4668,8 @@ function OrderDetailDialog({
   const displayDeferred = displayShippingMode === "prepaid" && displayTiming === "after_shipping";
   const displayShipping = displayShippingMode === "collect" || displayDeferred ? 0 : (editMode && editForm ? editForm.shippingFee : order?.shippingFee) ?? 0;
   const displayPackaging = (editMode && editForm ? editForm.packagingFee : order?.packagingFee) ?? 0;
-  const displayDiscount  = (editMode && editForm ? editForm.discount     : order?.discount)     ?? 0;
+  const displayDiscount = editMode && editForm
+    ? Number((editForm.discount + (order?.voucher?.amount ?? 0)).toFixed(2)) : order?.discount ?? 0;
   const displayGoodsNetTotal = orderGoodsNetTotal(displayItemsTotal, displayDiscount);
   const displayMinimumReturnTotal = orderMinimumReturnTotal(displayItemsWithMinimumReturn);
   const displayBelowMinimumReturn = displayItemsWithMinimumReturn.length > 0 && displayGoodsNetTotal <= displayMinimumReturnTotal;
@@ -5067,7 +5074,7 @@ function OrderDetailDialog({
                     <p className="text-xs text-muted-foreground">后台统一配置，不可修改</p>
                   </div>
                   <div className="grid gap-1.5">
-                    <Label className="text-xs">折扣/优惠（¥）</Label>
+                    <Label className="text-xs">{order.voucher ? "手动优惠（¥）" : "折扣/优惠（¥）"}</Label>
                     <Input type="number" amount min={0} step={0.01} value={editForm.discount || ""} placeholder="0"
                       className={`h-8 text-sm${displayAmountDue < 0 ? " border-red-500 focus-visible:ring-red-500" : ""}`}
                       onChange={(e) => setEditForm((f) => f ? { ...f, discount: Number(e.target.value) } : f)} />
@@ -5076,7 +5083,8 @@ function OrderDetailDialog({
                 </div>
                 <div className="border-t pt-3 flex flex-col gap-1.5 text-sm">
                   <div className="flex justify-between"><span className="text-muted-foreground">商品小计</span><span>¥{displayItemsTotal.toFixed(2)}</span></div>
-                  {displayDiscount > 0 && <div className="flex justify-between text-orange-600"><span>− 折扣</span><span>¥{displayDiscount.toFixed(2)}</span></div>}
+                  {editForm.discount > 0 && <div className="flex justify-between text-orange-600"><span>− 折扣</span><span>¥{editForm.discount.toFixed(2)}</span></div>}
+                  {order.voucher && <div className="flex justify-between text-primary"><span>− 抵扣券（已使用）</span><span>¥{order.voucher.amount.toFixed(2)}</span></div>}
                   <div className="flex justify-between"><span className="text-muted-foreground">商品折后金额</span><span>{draftAmountLabel(displayGoodsNetTotal)}</span></div>
                   <div className="flex justify-between"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{displayMinimumReturnTotal.toFixed(2)}</span></div>
                   {displayBelowMinimumReturn && (
@@ -5103,6 +5111,7 @@ function OrderDetailDialog({
                   <span>{fees.recordedDiscount != null ? `实际抵扣（原优惠 ¥${fees.recordedDiscount.toFixed(2)}）` : "折扣 / 优惠"}</span>
                   <span className="shrink-0">{fees.discount > 0 && "− "}¥{fees.discount.toFixed(2)}</span>
                 </div>}
+                {order.voucher && fees && <p className="text-xs text-muted-foreground">其中含抵扣券 1 张，面额 ¥{order.voucher.amount}，实际抵扣 ¥{Math.max(0, fees.discount - (order.discount - order.voucher.amount)).toFixed(2)}</p>}
                 {fees && fees.discount > fees.itemSubtotal && <p className="text-xs text-muted-foreground">其中 ¥{(fees.discount - fees.itemSubtotal).toFixed(2)} 抵扣运费或包装费</p>}
                 <div className="flex justify-between"><span className="text-muted-foreground">商品折后金额</span><span>¥{(fees?.goodsNetTotal ?? 0).toFixed(2)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{displayMinimumReturnTotal.toFixed(2)}</span></div>
@@ -5233,9 +5242,10 @@ function OrderDetailDialog({
                 {!isPlatformOrderSource(editForm.source) && (
                   <div className="grid gap-1.5">
                     <Label className="text-xs">客户<span className="ml-0.5 text-red-500">*</span></Label>
-                    <CustomerCombobox value={editForm.customerId}
-                      onChange={(id) => setEditForm((f) => f ? { ...f, customerId: id } : f)}
-                      customers={state.customers ?? []} />
+                    {order.voucher ? <p className="text-sm">{state.customers?.find(c => c.id === order.customerId)?.name}（已用券，客户锁定）</p>
+                      : <CustomerCombobox value={editForm.customerId}
+                        onChange={(id) => setEditForm((f) => f ? { ...f, customerId: id } : f)}
+                        customers={state.customers ?? []} />}
                     {checkEditMembership && <OrderCustomerMembership service={editService} wholesaleSource={editForm.source === "批发"} />}
                   </div>
                 )}
@@ -5260,7 +5270,7 @@ function OrderDetailDialog({
                       <SelectValue placeholder="请选择来源" />
                     </SelectTrigger>
                     <SelectContent>
-                      {ORDER_SOURCE_OPTIONS.map((source) => (
+                      {ORDER_SOURCE_OPTIONS.filter(source => !order.voucher || !isPlatformOrderSource(source)).map((source) => (
                         <SelectItem key={source} value={source}>{orderSourceLabel(source)}</SelectItem>
                       ))}
                     </SelectContent>
@@ -6475,7 +6485,9 @@ function NewOrderDialog({
   const [source, setSource] = useState("");
   const platformOrder = isPlatformOrderSource(source);
   const customerId = platformOrder ? "" : selectedCustomerId;
-  const service = useOrderCustomerService(open ? customerId : "", activeSiteId);
+  const service = useOrderCustomerService(open ? customerId : "", activeSiteId, false, true);
+  const [selectedVoucher, setSelectedVoucher] = useState<OrderVoucher | null>(null);
+  useEffect(() => { setSelectedVoucher(null); }, [open, customerId, activeSiteId]);
   const ownerCandidates = useOrderOwnerCandidates(activeSiteId, state.user, open && (platformOrder || !state.user?.account?.personnelId), personnel, defaultContactPersonnelId);
   const [platformOrderNo, setPlatformOrderNo] = useState("");
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -6597,11 +6609,15 @@ function NewOrderDialog({
 
   const itemsTotal = Array.from(selectedItems.values()).reduce((s, item) => s + item.price, 0);
   const minimumReturnTotal = orderMinimumReturnTotal(Array.from(selectedItems.values()));
-  const goodsNetTotal = orderGoodsNetTotal(itemsTotal, discount);
+  const voucher = service.vouchers?.find(row => row.id === selectedVoucher?.id && row.amount === selectedVoucher.amount);
+  const voucherError = selectedVoucher && (!voucher ? "请重新选择抵扣券" :
+    voucherBlock(voucher.amount, itemsTotal, discount, minimumReturnTotal));
+  const totalDiscount = normalizeMoneyAmount(discount) + (voucher?.amount ?? 0);
+  const goodsNetTotal = orderGoodsNetTotal(itemsTotal, totalDiscount);
   const belowMinimumReturn = selectedItems.size > 0 && goodsNetTotal <= minimumReturnTotal;
   const shippingDeferred = shippingFeeMode === "prepaid" && !pickupOrder && shippingSettlementTiming === "after_shipping";
   const customerShippingFee = shippingFeeMode === "prepaid" && !pickupOrder && !shippingDeferred ? shippingFee : 0;
-  const amountDue = itemsTotal + customerShippingFee + packagingFee - discount;
+  const amountDue = itemsTotal + customerShippingFee + packagingFee - totalDiscount;
   const contactOptions = ownerCandidates.options;
   const actorId = state.user?.account?.personnelId || ownerCandidates.currentPersonnelId;
   const actorName = personnel.find(person => person.id === actorId)?.name || contactOptions.find(person => person.id === actorId)?.name || currentUsername;
@@ -6687,6 +6703,7 @@ function NewOrderDialog({
     if (selectedItems.size === 0) return "请至少添加一条商品";
     if ([...selectedItems.values()].some(item => !Number.isFinite(item.price) || item.price < 0)) return "请填写有效的商品售价";
     if (!Number.isFinite(discount) || discount < 0) return "请填写有效的折扣金额";
+    if (voucherError) return voucherError;
     if (amountDue < 0) return "折扣过大，订单应收不能为负数";
     if (belowMinimumReturn) return `商品折后金额必须高于最低回厂价合计 ¥${minimumReturnTotal.toFixed(2)}`;
     const shippedOutStockIds = getInventoryOutStockIds(state);
@@ -6757,6 +6774,7 @@ function NewOrderDialog({
         shippingFee: pickupOrder || shippingDeferred ? 0 : shippingFee,
         ...(!pickupOrder && shippingFeeMode === "prepaid" ? { shippingSettlementTiming } : {}),
         discount,
+        ...(voucher ? { voucherId: voucher.id } : {}),
         notes,
         operator: state.user?.username ?? "system",
       }, state);
@@ -7086,6 +7104,9 @@ function NewOrderDialog({
                     <h3 className="text-base font-semibold">商品金额</h3>
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">商品小计</span><span>¥{itemsTotal.toFixed(2)}</span></div>
                     <div className="grid gap-1.5"><Label htmlFor="new-order-discount">折扣 / 优惠（¥）</Label><Input id="new-order-discount" type="number" amount min={0} step={0.01} aria-label="折扣优惠" value={discount || ""} onChange={event => setDiscount(Number(event.target.value))} placeholder="0" /></div>
+                    {customerId && !ownerBlock && <OrderVoucherPicker vouchers={service.vouchers} selected={selectedVoucher}
+                      subtotal={itemsTotal} discount={discount} floor={minimumReturnTotal} loading={service.loading}
+                      retry={service.retry} onChange={choice => { setStepError(""); setSelectedVoucher(choice); }} />}
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{minimumReturnTotal.toFixed(2)}</span></div>
                     {belowMinimumReturn && <p className="text-xs text-red-700">商品折后金额必须高于最低回厂价合计。</p>}
                     <div className="flex justify-between border-t pt-3 font-semibold"><span>商品成交金额</span><span className="tabular-nums">{draftAmountLabel(goodsNetTotal)}</span></div>
@@ -7129,6 +7150,11 @@ function NewOrderDialog({
                     <h3 className="text-base font-semibold">订单确认</h3>
                     <dl className="space-y-2 text-sm"><div className="flex justify-between gap-3"><dt className="text-muted-foreground">{platformOrder ? platformOrderNoLabel(source) : "客户"}</dt><dd className="min-w-0 break-all text-right">{platformOrder ? platformOrderNo : selectedCustomer?.name || "—"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">商品</dt><dd>{selectedItems.size} 条</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">订单负责人</dt><dd>{contactPerson || "—"}</dd></div></dl>
                     <div className="space-y-2 border-t pt-4 text-sm">
+                      {voucher && <>
+                        <div className="flex justify-between"><span className="text-muted-foreground">商品小计</span><span>¥{itemsTotal.toFixed(2)}</span></div>
+                        {discount > 0 && <div className="flex justify-between"><span className="text-muted-foreground">手动优惠</span><span>− ¥{discount.toFixed(2)}</span></div>}
+                        <div className="flex justify-between font-medium text-primary"><span>抵扣券 · 1 张</span><span>− ¥{voucher.amount.toFixed(2)}</span></div>
+                      </>}
                       <div className="flex justify-between"><span className="text-muted-foreground">商品成交金额</span><span>{draftAmountLabel(goodsNetTotal)}</span></div>
                       <div className="flex justify-between"><span className="text-muted-foreground">包装费</span><span>¥{packagingFee.toFixed(2)}</span></div>
                       {!pickupOrder && <div className="flex justify-between gap-3"><span className="text-muted-foreground">运费</span><span className="text-right">{shippingFeeMode === "free" ? "商家包邮" : shippingFeeMode === "collect" ? "快递到付" : shippingDeferred ? "发货后结算 · 待确定" : `预计 ¥${shippingFee.toFixed(2)}`}</span></div>}
@@ -8179,6 +8205,7 @@ export function OrdersView({
             <AlertDialogDescription>
               确认彻底删除订单 {deleteOrder?.orderNo}（{deleteOrder?.date}，{getCustomer(deleteOrder?.customerId ?? "")?.name ?? "未关联客户"}）？
               {" 关联商品将恢复为在库状态，相关发货记录会一并删除。"}
+              {deleteOrder?.voucher && ` 删除成功后，${deleteOrder.voucher.amount} 元抵扣券将退回客户券包。`}
               {deleteOrder && hasPaymentRecords(deleteOrder) && " 该订单已有财务流水，不能删除，请先在财务管理中处理。"}
               此操作无法撤销。
             </AlertDialogDescription>

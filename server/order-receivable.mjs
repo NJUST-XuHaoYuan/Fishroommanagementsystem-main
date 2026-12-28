@@ -35,7 +35,11 @@ export function calculateOrderFeeBreakdown(order = {}, adjustments = {}) {
   // original fee-inclusive agreement, even if only freight or packaging remain.
   // Cap each reduction at the remaining bill, never the cash/refund ledger.
   const gross = Math.max(0, roundMoney(itemSubtotal + customerShippingFee + packagingFee));
-  const discount = Math.min(recordedDiscount, gross);
+  // After a partial return the face value can only reduce remaining goods.
+  // Preserve the treatment of any separate manual discount, including legacy fees.
+  const voucherFace = Math.min(recordedDiscount, Math.max(0, Number(order?.voucher?.amount) || 0));
+  const manualDiscount = roundMoney(recordedDiscount - voucherFace);
+  const discount = Math.min(recordedDiscount, gross, Math.max(itemSubtotal, manualDiscount));
   const totalDiscount = roundMoney(discount + shippingDiscount);
   const goodsNetTotal = Math.max(0, roundMoney(itemSubtotal - discount));
   const beforeDamage = roundMoney(gross - discount);

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
+import { availableVoucherSql } from "./customer-vouchers.mjs";
 import { POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { createMiniPointRequests, MINI_POINT_REQUESTS_SCHEMA } from "./mini-point-requests.mjs";
 import { createMiniMembershipRelinks, MINI_MEMBERSHIP_RELINKS_SCHEMA } from "./mini-membership-relinks.mjs";
@@ -154,6 +155,8 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
       // concurrent relink must not return the previous archive's money or points.
       const { rows: [linked] } = await pool.query(`
         SELECT m.customer_id, latest.enabled, latest.balance_fen,
+          (SELECT count(*)::int FROM mini_points_redemptions r
+            WHERE r.state_id=m.state_id AND r.customer_id=m.customer_id AND ${availableVoucherSql}) AS voucher_count,
           CASE WHEN latest.enabled THEN (
             SELECT count(*) = 1 AND bool_and(item->'id' = to_jsonb(m.customer_id))
             FROM app_state a CROSS JOIN LATERAL jsonb_array_elements(a.data->'customers') item
@@ -171,6 +174,7 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
       if (!linked) throw new MembershipError(401, "登录已过期，请重新登录");
       if (linked.customer_id !== customerId) throw new MembershipError(409, "关联的客户档案已变化，请刷新重试");
       if (!linked.unique_archive) throw new MembershipError(409, "客户档案异常，请联系客服核实");
+      membership.voucherCount = linked.voucher_count;
       if (linked.enabled) membership.storedValue = { balanceFen: Number(linked.balance_fen) };
     }
     return membership;

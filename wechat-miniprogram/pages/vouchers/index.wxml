@@ -1,0 +1,102 @@
+<template name="banknote">
+  <view class="note-print">
+    <image wx:if="{{row.image}}" class="note-art" mode="aspectFit" src="{{row.image}}" data-src="{{row.image}}" binderror="onImageError" aria-hidden="true" />
+    <view wx:else class="note-fallback">¥{{row.value}}</view>
+  </view>
+</template>
+<view class="safe-page wallet">
+  <view class="page-back-row">
+    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+  </view>
+  <view class="wallet-overview">
+    <view>
+      <view class="balance-label">可用抵扣券<text wx:if="{{count}}"> · {{count}} 张</text></view>
+      <view class="balance-value"><text wx:if="{{total}}" class="yen">¥</text>{{total || '—'}}</view>
+    </view>
+    <view>
+      <view class="balance-label">可用积分</view>
+      <view class="balance-value">{{points || '—'}}</view>
+    </view>
+  </view>
+  <view class="wallet-tabs">
+    <button size="mini" class="wallet-tab {{tab === 'available' ? 'active' : ''}}" data-tab="available" bindtap="onTabTap" aria-pressed="{{tab === 'available'}}">可用券</button>
+    <button size="mini" class="wallet-tab {{tab === 'offers' ? 'active' : ''}}" data-tab="offers" bindtap="onTabTap" aria-pressed="{{tab === 'offers'}}">积分兑券</button>
+    <button size="mini" class="wallet-tab {{tab === 'history' ? 'active' : ''}}" data-tab="history" bindtap="onTabTap" aria-pressed="{{tab === 'history'}}">历史记录</button>
+  </view>
+  <view class="wallet-content">
+    <view wx:if="{{notice}}" role="status" class="wallet-notice">{{notice}}</view>
+    <view wx:if="{{loading}}" class="wallet-state" role="status">正在查询券包…</view>
+    <view wx:elif="{{error}}" class="wallet-state" role="alert">{{error}}
+      <button size="mini" class="primary-button" bindtap="onRefresh">重新加载</button>
+    </view>
+    <block wx:elif="{{tab === 'offers'}}">
+      <view wx:if="{{!offers.length}}" class="wallet-state">暂未开放兑换</view>
+      <block wx:else>
+        <view class="wallet-guide"><text>100 积分兑 1 元</text><text>确认后立即到账</text></view>
+        <view class="offers">
+          <button wx:for="{{offers}}" wx:key="voucherAmount" class="note-card" size="mini"
+            data-id="{{item.id}}" data-amount="{{item.voucherAmount}}" bindtap="onNoteTap"
+            aria-label="{{item.value}} 元抵扣券，{{item.cost}} 积分，{{item.blocked || '查看兑换详情'}}">
+            <template is="banknote" data="{{row: item}}" />
+            <view class="face-row">
+              <text class="face">¥{{item.value}}</text>
+              <text class="offer-action {{item.blocked ? 'unavailable' : ''}}">{{item.blocked === '已兑完' ? '已兑完' : item.retry ? '重试' : item.blocked ? '积分不足' : '兑换'}}</text>
+            </view>
+            <view class="offer-cost">{{item.cost}} 积分</view>
+          </button>
+        </view>
+      </block>
+    </block>
+    <block wx:elif="{{tab === 'available'}}">
+      <view wx:if="{{!available.length}}" class="wallet-state">暂无可用抵扣券<view>可在「积分兑券」选择面额</view></view>
+      <view wx:else class="wallet-guide">下单时告诉客服使用哪张券，每单限用一张。</view>
+      <button wx:for="{{available}}" wx:key="id" size="mini" class="note-card owned"
+        data-id="{{item.id}}" data-amount="{{item.voucherAmount}}" bindtap="onNoteTap" aria-label="{{item.value}} 元抵扣券，查看使用条件">
+        <template is="banknote" data="{{row: item}}" />
+        <view class="face-row">
+          <text class="owned-title">{{item.value}} 元抵扣券</text>
+          <view class="note-link">使用条件<text class="row-arrow" aria-hidden="true">›</text></view>
+        </view>
+      </button>
+    </block>
+    <block wx:else>
+      <view wx:if="{{!history.length}}" class="wallet-state">还没有历史记录</view>
+      <button wx:for="{{history}}" wx:key="id" size="mini" class="note-record"
+        data-id="{{item.id}}" data-amount="{{item.voucherAmount}}" bindtap="onNoteTap">
+        <view class="thumb"><template is="banknote" data="{{row: item}}" /></view>
+        <view class="record-copy">
+          <view class="face-row"><text class="owned-title">{{item.value}} 元</text><text>{{item.label}}</text></view>
+          <view>{{item.used || item.issued}}</view>
+        </view>
+      </button>
+    </block>
+  </view>
+  <page-container show="{{!!selected}}" position="bottom" round="{{true}}" bind:leave="onCloseNote">
+    <view wx:if="{{selected}}" class="wallet-sheet">
+      <view class="sheet-top">
+        <view role="heading">{{selected.value}} 元抵扣券</view>
+        <button size="mini" class="sheet-close" bindtap="onCloseNote">关闭</button>
+      </view>
+      <scroll-view scroll-y="{{true}}" class="note-scroll">
+        <view class="sheet-note"><template is="banknote" data="{{row: selected}}" /></view>
+        <view wx:if="{{selected.offer || selected.active}}" class="rules">
+          <view class="rules-title">使用条件</view>
+          <view>每单限用一张，仅抵扣商品金额。运费和包装费另计。可用面额以建单时为准。</view>
+          <view>下单时请告诉客服使用这张券。</view>
+          <view wx:if="{{selected.description}}" class="sheet-meta">{{selected.description}}</view>
+        </view>
+        <block wx:if="{{!selected.offer}}">
+          <view class="sheet-meta">{{selected.label}} · {{selected.created}} 兑换</view>
+          <view wx:if="{{selected.orderNo}}" class="sheet-meta">抵扣订单 {{selected.orderNo}}<view>{{selected.used}} 使用</view></view>
+          <view wx:if="{{selected.note}}" class="sheet-meta">{{selected.note}}</view>
+        </block>
+      </scroll-view>
+      <block wx:if="{{selected.offer}}">
+        <view class="credit-line"><text>{{selected.cost}} 积分</text><text wx:if="{{!selected.blocked}}">兑换后剩余 {{selected.after}} 分</text></view>
+        <button size="mini" class="primary-button" disabled="{{submitting || !!selected.blocked}}" loading="{{submitting}}" bindtap="onRedeem">
+          {{submitting ? '正在兑换' : selected.blocked || (selected.retry ? '重试上次兑换' : '确认兑换')}}
+        </button>
+      </block>
+    </view>
+  </page-container>
+</view>

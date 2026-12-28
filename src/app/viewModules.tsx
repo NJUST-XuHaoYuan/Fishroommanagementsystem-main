@@ -75,6 +75,7 @@ const modules: Partial<Record<ViewKey, { preload(): Promise<unknown> }>> = {
   catalogManagement: CatalogManagementView,
   customers: CustomersView,
   pointsShop: PointsShop,
+  voucherWallet: PointsShop,
   finance: FinanceView,
   permissions: PersonnelAdminView,
   operationLogs: OperationLogsView,

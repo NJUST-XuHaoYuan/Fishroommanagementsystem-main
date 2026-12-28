@@ -57,11 +57,18 @@
           <text>储值余额</text>
           <text class="points-total">{{membership.storedBalanceText}}</text>
         </view>
-        <view class="points-summary points-with-shop">
+        <view class="points-summary">
           <text>当前积分</text>
           <text class="points-total">{{membership.points}} 分</text>
+        </view>
+        <view class="member-links">
           <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{savingProfile}}">
+            <view class="bag-symbol" aria-hidden="true"></view>
             <text>积分商城</text><text class="row-arrow" aria-hidden="true">›</text>
+          </button>
+          <button class="shop-link" size="mini" bindtap="onVouchersTap" disabled="{{savingProfile}}">
+            <view class="ticket-symbol" aria-hidden="true"></view>
+            <text>我的券包</text><text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text><text class="row-arrow" aria-hidden="true">›</text>
           </button>
         </view>
       </view>

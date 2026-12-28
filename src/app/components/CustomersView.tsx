@@ -560,6 +560,11 @@ function CustomerList() {
               <span className="font-medium">{r.name}</span>
               <MemberNumber value={memberNumber(r.id)} />
               {storedValue.render(r)}
+              {service.voucherBalances && canSeeMemberNumbers && <div className="mt-1 text-xs tabular-nums text-muted-foreground">
+                {service.voucherBalances.has(r.id)
+                  ? <span className="font-medium text-primary">可用抵扣券 {service.voucherBalances.get(r.id)!.count} 张 · ¥{service.voucherBalances.get(r.id)!.total.toLocaleString("zh-CN")}</span>
+                  : "可用抵扣券 0 张"}
+              </div>}
             </>,
           },
           {

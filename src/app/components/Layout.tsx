@@ -29,6 +29,7 @@ import {
   ClipboardList,
   ShoppingBag,
   Store,
+  Ticket,
   Cloud,
   CloudOff,
   Loader2,
@@ -67,6 +68,7 @@ export type ViewKey =
   | "lossRecords"
   | "customers"
   | "pointsShop"
+  | "voucherWallet"
   | "orders"
   | "catalogManagement"
   | "finance"
@@ -110,6 +112,7 @@ const NAV: NavSection[] = [
     items: [
       { key: "customers", icon: ContactRound, label: "客户管理" },
       { key: "pointsShop", icon: Store, label: "积分商城" },
+      { key: "voucherWallet", icon: Ticket, label: "抵扣券管理" },
       { key: "orders", icon: ShoppingBag, label: "订单管理" },
       { key: "catalogManagement", icon: BookOpen, label: "鱼单管理", adminOnly: true },
     ],

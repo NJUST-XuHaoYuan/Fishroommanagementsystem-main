@@ -6,12 +6,13 @@ let memorySession = null;
 let memorySessionKey = "";
 let loginPending = null;
 let shopSession = null;
+let walletSession = null;
 const storageKey = () => `marineforest.customer.v1:${getApiBaseUrl()}`;
 
 function clearSession() {
   memorySession = null;
   memorySessionKey = "";
-  shopSession = null;
+  shopSession = walletSession = null;
   try { wx.removeStorageSync(storageKey()); } catch (_) {}
 }
 
@@ -31,7 +32,8 @@ function savedSession() {
 
 function request(path, method = "GET", data, authenticated = false) {
   const session = authenticated ? savedSession() : null;
-  const shop = path === "points-shop" || path === "points-shop/redeem";
+  const wallet = path === "vouchers" || path === "vouchers/redeem";
+  const shop = wallet || path === "points-shop" || path === "points-shop/redeem";
   if (authenticated && !session) return Promise.reject(Object.assign(new Error("请先微信登录"), { status: 401 }));
   return new Promise((resolve, reject) => wx.request({
     url: buildUrl(`/api/mini/${path}`), method, data, timeout: 12000,
@@ -48,7 +50,7 @@ function request(path, method = "GET", data, authenticated = false) {
       // A delayed response for the previous login must not sign out a new one.
       if (status === 401 && session && savedSession()?.token === session.token) clearSession();
       if (shop) {
-        const message = typeof body.error === "string" ? body.error : "积分商城暂不可用，请稍后重试";
+        const message = typeof body.error === "string" ? body.error : wallet ? "券包暂不可用，请稍后重试" : "积分商城暂不可用，请稍后重试";
         return reject(Object.assign(new Error(message), { status }));
       }
       const unavailable = status === 404 || (path === "config" && status === 401);
@@ -88,7 +90,7 @@ async function login(privacyAccepted) {
     const value = { token: result.token, expiresAt: result.expiresAt, customer: result.customer };
     memorySession = value;
     memorySessionKey = key;
-    shopSession = null;
+    shopSession = walletSession = null;
     try { wx.setStorageSync(key, value); } catch (_) {}
     return result.customer;
   })();
@@ -131,13 +133,26 @@ async function currentPointsShop() {
   return result;
 }
 
-function redeemPoints({ itemId, revision, memberNo, bindingKey, mutationId, voucherAmount, variantName, quantity }) {
+async function currentVouchers() {
+  const scope = walletSession = { token: savedSession()?.token };
+  const result = await request("vouchers", "GET", undefined, true);
+  scope.bindingKey = result.bindingKey;
+  return result;
+}
+
+function redeemVoucher({ itemId, revision, memberNo, bindingKey, mutationId, voucherAmount }) {
+  if (!bindingKey || walletSession?.bindingKey !== bindingKey || walletSession.token !== savedSession()?.token) {
+    return Promise.reject(Object.assign(new Error("账号已变更，请重新确认兑换"), { status: 409 }));
+  }
+  return request("vouchers/redeem", "POST", { itemId, revision, memberNo, bindingKey, mutationId, voucherAmount }, true);
+}
+
+function redeemPoints({ itemId, revision, memberNo, bindingKey, mutationId, variantName, quantity }) {
   if (!bindingKey || shopSession?.bindingKey !== bindingKey || shopSession.token !== savedSession()?.token) {
     return Promise.reject(Object.assign(new Error("账号已变更，请重新确认兑换"), { status: 409 }));
   }
   return request("points-shop/redeem", "POST", {
     itemId, revision, memberNo, bindingKey, mutationId,
-    ...(voucherAmount !== undefined ? { voucherAmount } : {}),
     ...(variantName !== undefined ? { variantName } : {}),
     ...(quantity !== undefined ? { quantity } : {})
   }, true);
@@ -188,4 +203,4 @@ async function endSession(deleteAccount = false) {
 }
 
 module.exports = { PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership,
-  currentProfile, updateProfile, currentPointsShop, redeemPoints, endSession };
+  currentProfile, updateProfile, currentPointsShop, redeemPoints, currentVouchers, redeemVoucher, endSession };

@@ -45,6 +45,14 @@ test("a linked member can have zero points and an enabled stored-value account a
   assert.doesNotMatch(text, /未开通|无查看权限/);
 });
 
+test("customer wallet total and count are independent of stored funds and absent data cannot masquerade as zero", () => {
+  const view = vouchers => strip({ accountSummary: { ...account, vouchers } });
+  assert.match(view({ count: 3, total: 1138 }), /可用抵扣券3 张 · ¥1,138/);
+  assert.match(view({ count: 0, total: 0 }), /可用抵扣券0 张/);
+  assert.doesNotMatch(view(undefined), /可用抵扣券/);
+  for (const value of [null, { count: 3 }, { count: 1.5, total: 50 }, { count: -1, total: 0 }]) assert.throws(() => view(value));
+});
+
 test("unlinked and unopened differ from fields withheld by permissions", () => {
   const unlinked = strip({ miniProgramBound: false, accountSummary: {
     customerId, memberNo: null, points: null, storedValue: { enabled: false, balanceFen: null },

@@ -53,8 +53,8 @@
       <view wx:else class="shop-grid {{hasFilters ? '' : 'single'}}">
         <button wx:for="{{items}}" wx:key="id" class="shop-item" size="mini" data-id="{{item.id}}" bindtap="onItemTap"
           aria-label="{{item.name}}，{{item.cost}} 积分{{item.fromPrice ? '起' : ''}}，{{item.blocked || '查看兑换详情'}}">
-          <view class="shop-photo {{item.voucherAmount ? 'note-photo' : ''}}">
-            <image wx:if="{{item.image}}" class="shop-image" mode="{{item.voucherAmount ? 'aspectFit' : 'aspectFill'}}" src="{{item.image}}" data-id="{{item.id}}" data-src="{{item.image}}" binderror="onImageError" lazy-load="{{true}}" />
+          <view class="shop-photo">
+            <image wx:if="{{item.image}}" class="shop-image" mode="aspectFill" src="{{item.image}}" data-id="{{item.id}}" data-src="{{item.image}}" binderror="onImageError" lazy-load="{{true}}" />
             <view wx:else class="shop-position" aria-hidden="true">{{index < 9 ? '0' : ''}}{{index + 1}}</view>
           </view>
           <view class="card-copy">
@@ -62,7 +62,7 @@
             <view wx:if="{{item.caption}}" class="item-intro">{{item.caption}}</view>
             <view class="card-footer">
               <view class="price">{{item.cost}} <text class="unit">积分{{item.fromPrice ? '起' : ''}}</text></view>
-              <text class="availability {{item.blocked ? 'blocked' : ''}}">{{item.blocked || (item.retry ? '重试兑换' : '余 ' + item.stock + (item.voucherAmount ? ' 张' : ' 件'))}}</text>
+              <text class="availability {{item.blocked ? 'blocked' : ''}}">{{item.blocked || (item.retry ? '重试兑换' : '余 ' + item.stock + ' 件')}}</text>
             </view>
           </view>
         </button>
@@ -71,8 +71,7 @@
     <block wx:else>
       <view wx:if="{{!records.length}}" class="shop-state">还没有兑换记录</view>
       <view wx:for="{{records}}" wx:key="id" class="shop-record">
-        <view class="{{item.image ? 'voucher-record' : ''}}">
-          <image wx:if="{{item.image}}" class="voucher-photo" mode="aspectFit" src="{{item.image}}" data-id="{{item.id}}" data-record="{{true}}" data-src="{{item.image}}" binderror="onImageError" lazy-load="{{true}}" />
+        <view>
           <view class="item-copy">
             <view class="record-heading">
               <view class="item-name">{{item.itemName}}</view>
@@ -97,50 +96,36 @@
         <button class="sheet-close" size="mini" bindtap="onCloseItem" aria-label="关闭兑换详情">关闭</button>
       </view>
       <scroll-view scroll-y="{{true}}" class="sheet-scroll">
-        <image wx:if="{{selected.image}}" class="detail-image {{selected.voucherAmount ? 'voucher-detail' : ''}}" mode="aspectFit" src="{{selected.image}}" data-id="{{selected.id}}" data-src="{{selected.image}}" binderror="onImageError" />
-        <block wx:if="{{selected.voucherAmount}}">
-          <view class="voucher-row">
-            <text>{{selected.choose ? '选择面额' : selected.caption}}</text>
-            <text class="availability">100 积分兑 1 元</text>
+        <image wx:if="{{selected.image}}" class="detail-image" mode="aspectFit" src="{{selected.image}}" data-id="{{selected.id}}" data-src="{{selected.image}}" binderror="onImageError" />
+        <view wx:if="{{selected.choose}}" class="spec-options">
+          <button wx:for="{{selected.variants}}" wx:key="name" size="mini" data-name="{{item.name}}" bindtap="onVariantTap"
+            class="spec-option {{item.name === selected.variantName ? 'chosen' : ''}}" aria-pressed="{{item.name === selected.variantName}}"
+            disabled="{{submitting || !item.stock}}">
+            <text>{{item.name}}</text>
+            <text class="spec-price">{{item.stock ? item.cost + ' 积分' : '已兑完'}}</text>
+          </button>
+        </view>
+        <view wx:elif="{{selected.variantName}}" class="detail-copy">规格　{{selected.variantName}}</view>
+        <view class="quantity-row">
+          <view>
+            <view>兑换数量{{selected.retry ? '　' + selected.quantity + ' 件' : ''}}</view>
+            <view class="availability">每件 {{selected.unitCost}} 积分 · 余 {{selected.optionStock}} 件</view>
           </view>
-          <view wx:if="{{selected.choose}}" class="voucher-options">
-            <button wx:for="{{selected.voucherAmounts}}" wx:key="*this" size="mini" data-amount="{{item}}" bindtap="onVoucherTap"
-              class="voucher-option {{item === selected.voucherAmount ? 'chosen' : ''}}" aria-pressed="{{item === selected.voucherAmount}}"
-              disabled="{{submitting}}">{{item}} 元</button>
+          <view wx:if="{{!selected.retry}}" class="stepper">
+            <button class="step" size="mini" data-step="-1" aria-label="减少数量" bindtap="onQuantityStep" disabled="{{submitting || selected.quantity <= 1}}">−</button>
+            <input type="number" class="quantity" maxlength="2" value="{{selected.quantity || ''}}" bindinput="onQuantityInput" disabled="{{submitting || !selected.optionStock}}" aria-label="兑换数量" />
+            <button class="step" size="mini" data-step="1" aria-label="增加数量" bindtap="onQuantityStep" disabled="{{submitting || selected.quantity >= selected.maxQuantity}}">＋</button>
           </view>
-          <view class="detail-copy">{{selected.description || '确认后扣除积分，由客服发放。'}}</view>
-        </block>
-        <block wx:else>
-          <view wx:if="{{selected.choose}}" class="spec-options">
-            <button wx:for="{{selected.variants}}" wx:key="name" size="mini" data-name="{{item.name}}" bindtap="onVariantTap"
-              class="spec-option {{item.name === selected.variantName ? 'chosen' : ''}}" aria-pressed="{{item.name === selected.variantName}}"
-              disabled="{{submitting || !item.stock}}">
-              <text>{{item.name}}</text>
-              <text class="spec-price">{{item.stock ? item.cost + ' 积分' : '已兑完'}}</text>
-            </button>
-          </view>
-          <view wx:elif="{{selected.variantName}}" class="detail-copy">规格　{{selected.variantName}}</view>
-          <view class="quantity-row">
-            <view>
-              <view>兑换数量{{selected.retry ? '　' + selected.quantity + ' 件' : ''}}</view>
-              <view class="availability">每件 {{selected.unitCost}} 积分 · 余 {{selected.optionStock}} 件</view>
-            </view>
-            <view wx:if="{{!selected.retry}}" class="stepper">
-              <button class="step" size="mini" data-step="-1" aria-label="减少数量" bindtap="onQuantityStep" disabled="{{submitting || selected.quantity <= 1}}">−</button>
-              <input type="number" class="quantity" maxlength="2" value="{{selected.quantity || ''}}" bindinput="onQuantityInput" disabled="{{submitting || !selected.optionStock}}" aria-label="兑换数量" />
-              <button class="step" size="mini" data-step="1" aria-label="增加数量" bindtap="onQuantityStep" disabled="{{submitting || selected.quantity >= selected.maxQuantity}}">＋</button>
-            </view>
-          </view>
-          <view wx:if="{{selected.description}}" class="detail-copy">{{selected.description}}</view>
-          <view class="detail-copy">确认后扣除积分，客服将与你确认领取方式。</view>
-        </block>
+        </view>
+        <view wx:if="{{selected.description}}" class="detail-copy">{{selected.description}}</view>
+        <view class="detail-copy">确认后扣除积分，客服将与你确认领取方式。</view>
       </scroll-view>
       <view class="price-row total-price">
         <text class="price">{{selected.cost}} <text class="unit">积分</text></text>
         <text wx:if="{{!selected.blocked}}" class="availability">兑换后剩余 {{selected.after}} 积分</text>
       </view>
       <button class="primary-button" size="mini" disabled="{{submitting || !!selected.blocked}}" loading="{{submitting}}" bindtap="onRedeem">
-        {{submitting ? '正在提交' : selected.blocked || (selected.retry ? '重试上次兑换' : '确认兑换') + (selected.voucherAmount ? ' ' + selected.voucherAmount + ' 元' : ' ' + selected.quantity + ' 件')}}
+        {{submitting ? '正在提交' : selected.blocked || (selected.retry ? '重试上次兑换' : '确认兑换') + ' ' + selected.quantity + ' 件'}}
       </button>
     </view>
   </page-container>

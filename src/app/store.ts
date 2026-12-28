@@ -933,7 +933,9 @@ export type Order = {
   shippingSettlementVersion?: 1;
   shippingFee: number;
   packagingFee: number;
+  /** 合计优惠，已包含后端核定的抵扣券。 */
   discount: number;
+  voucher?: { id: string; amount: number };
   status: OrderStatus;
   notes: string;
   /** 历史获新标记，仅供追溯，不作为新规则提成依据。 */

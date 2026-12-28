@@ -24,6 +24,7 @@ import { createStoredValueHandler, hasStoredValueHistory, assertNoPendingStoredV
 import { createMiniMemberships, MembershipError, readMembershipBody } from "./mini-membership.mjs";
 import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
+import { useOrderVoucher, releaseOrderVoucher } from "./customer-vouchers.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { backfillCustomerApprovals, canReadCustomerApproval, customerApprovalDetail, isCustomerApproval,
   pendingCustomerApprovals, POINT_NOTICE, recordCustomerApproval } from "./customer-approval-notifications.mjs";
@@ -747,7 +748,7 @@ const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
 const miniIdentitySecret = process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret;
 const miniMemberships = createMiniMemberships({ pool, stateId, appId: miniProgramAppId, calculateOrderPoints });
 const pointsShop = createPointsShop({
-  pool, stateId, appId: miniProgramAppId, sendJson,
+  pool, stateId, appId: miniProgramAppId, sendJson, visibleSiteIdsForAccount,
   ensure: () => miniMemberships.ensureSchema(miniProgramAuth.ensureSchema),
   readPoints: miniMemberships.readPoints, readJson: (req, limit) => readMembershipBody(req, readBody, limit),
   refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
@@ -6427,6 +6428,14 @@ function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null,
   if (currentOrder?.payments?.some(isStoredValuePayment) && (customerId !== currentOrder.customerId || isPlatformOrder)) {
     throw httpError(409, "已抵扣储值的订单不能更换客户或改为平台结算", "STORED_VALUE_ORDER_LOCKED");
   }
+  if (currentOrder?.voucher && (customerId !== currentOrder.customerId || isPlatformOrder)) {
+    throw httpError(409, "已使用抵扣券的订单不能更换客户或改为平台结算", "ORDER_VOUCHER_LOCKED");
+  }
+  if ((body.voucherId !== undefined && (currentOrder || isPlatformOrder)) ||
+      (body.voucher !== undefined && (!currentOrder || stableJson(body.voucher) !== stableJson(currentOrder.voucher))) ||
+      ["voucherIds", "voucherAmount", "voucherDiscount", "vouchers"].some(key => Object.hasOwn(body, key))) {
+    throw httpError(409, "每单限一张，仅可在创建订单时选择抵扣券，金额由系统核定", "ORDER_VOUCHER_LOCKED");
+  }
   if (currentOrder) assertNewCustomerCustomerUnchanged(currentOrder, { customerId });
   assertOrderSalesMetadataUnchanged(currentOrder, body);
   assertOrderItemHistoryUnchanged(currentOrder, body, { partial: true });
@@ -6625,6 +6634,9 @@ function normalizeOrderMutationInput(state = {}, body = {}, currentOrder = null,
     ? normalizeMoney(currentOrder.packagingFee ?? configuredOrderPackagingFee(state.systemSettings), "Packaging fee")
     : configuredOrderPackagingFee(state.systemSettings);
   const discount = normalizeMoney(body.discount ?? currentOrder?.discount, "Discount");
+  if (currentOrder?.voucher && discount < currentOrder.voucher.amount) {
+    throw httpError(409, "订单优惠不能低于已用抵扣券面额", "ORDER_VOUCHER_LOCKED");
+  }
   const itemsTotal = items.reduce((sum, item) => sum + item.price, 0);
   const minimumReturnTotal = orderMinimumReturnFloorTotal(items);
   const goodsNetTotal = Number((itemsTotal - discount).toFixed(2));
@@ -7107,6 +7119,9 @@ function validateOrderStatePatch(req, current = {}, next = {}, changedKeys = [])
     assertPaymentClaimsUnchanged(currentOrder, nextOrder);
     assertPaymentCorrectionsUnchanged(currentOrder, nextOrder);
     if (stableJson(currentOrder.payments ?? []) !== stableJson(nextOrder.payments ?? [])) throw httpError(409, "资金记录请通过财务专用登记、撤销或更正入口操作", "PAYMENT_CORRECTION_DEDICATED_REQUIRED");
+    if (stableJson(currentOrder.voucher) !== stableJson(nextOrder.voucher)) {
+      throw httpError(409, "订单用券记录由服务器维护", "ORDER_VOUCHER_LOCKED");
+    }
     assertOrderSalesMetadataUnchanged(currentOrder, nextOrder, { partial: false });
     if (currentOrder.loyaltyCompletedAt !== nextOrder.loyaltyCompletedAt) {
       throw httpError(409, "订单积分完成记录由服务器生成", "ORDER_POINTS_COMPLETION_IMMUTABLE");
@@ -14183,6 +14198,7 @@ async function handleApi(req, res, url) {
       if (currentOrder.payments?.some(isStoredValuePayment)) {
         throw httpError(409, "已抵扣储值的订单不能更换客户", "STORED_VALUE_ORDER_LOCKED");
       }
+      if (currentOrder.voucher) throw httpError(409, "已使用抵扣券的订单不能更换客户", "ORDER_VOUCHER_LOCKED");
       const order = { ...currentOrder, customerId: customer.id };
       await ensureCustomerOrderOwner(client, stateId, { ...state, customers: [customer] }, order, body);
       const orders = target.orders.map((item) => item.id === currentOrder.id ? order : item);
@@ -14428,6 +14444,9 @@ async function handleApi(req, res, url) {
       };
       await ensureCustomerOrderOwner(client, stateId, state, draft, body, creator);
       await requireOrderMembership(client, state, draft);
+      if (body.voucherId !== undefined) {
+        await useOrderVoucher(client, stateId, draft, body.voucherId, creator.id, orderMinimumReturnFloorTotal(draft.items));
+      }
       const ownerPlan = planOrderOwnerAssignment(state, null, draft, creator, body,
         { requestId: uid("order-owner"), canUpdateOrder: orderPermissionAllowedForAccount });
       const classifiedOrder = initializeCreatedOrderWholesaleTag(ownerPlan.order, body, req.auth.account);
@@ -14440,7 +14459,7 @@ async function handleApi(req, res, url) {
         operator,
         module: "订单管理",
         action: "添加记录",
-        detail: `创建订单「${order.orderNo}」${order.isWholesaleOrder ? "，批发订单" : ""}${platformOrderNoForOrder(order) ? `，${platformOrderNoLabel(order.source)} ${platformOrderNoForOrder(order)}` : ""}，商品 ${order.items.length} 条${ownerPlan.requested ? `，申请转交负责人给 ${order.ownerAssignment.toName}，接受前由 ${order.contactPerson} 负责（申请 ${order.ownerAssignment.requestId}）` : ""}`,
+        detail: `创建订单「${order.orderNo}」${order.isWholesaleOrder ? "，批发订单" : ""}${platformOrderNoForOrder(order) ? `，${platformOrderNoLabel(order.source)} ${platformOrderNoForOrder(order)}` : ""}，商品 ${order.items.length} 条${order.voucher ? `，抵扣券 ¥${order.voucher.amount}` : ""}${ownerPlan.requested ? `，申请转交负责人给 ${order.ownerAssignment.toName}，接受前由 ${order.contactPerson} 负责（申请 ${order.ownerAssignment.requestId}）` : ""}`,
       };
       const nextState = {
         ...state,
@@ -15252,6 +15271,12 @@ async function handleApi(req, res, url) {
           ? [...(Array.isArray(currentOrder.payments) ? currentOrder.payments : []), refundRecord]
           : (Array.isArray(currentOrder.payments) ? currentOrder.payments : []),
       };
+      const returnVoucher = currentOrder.voucher && nextOrder.items.length === 0;
+      if (returnVoucher) {
+        await releaseOrderVoucher(client, stateId, currentOrder, req.auth.account.id, "return_all");
+        nextOrder.discount = Number((currentOrder.discount - currentOrder.voucher.amount).toFixed(2));
+        delete nextOrder.voucher;
+      }
       const nextOrders = orders.map((order) => String(order?.id ?? "") === orderId ? nextOrder : order);
       const nextStock = setStockSoldForOrders(state, nextOrders);
       const product = (Array.isArray(state.products) ? state.products : [])
@@ -15262,7 +15287,7 @@ async function handleApi(req, res, url) {
         operator,
         module: "订单管理",
         action: "修改记录",
-        detail: `订单「${currentOrder.orderNo}」退商品「${product?.name ?? returningItem.productId ?? stockItemId}」${refundRecord ? `，退款 ¥${refundRecord.amount.toFixed(2)}` : ""}`,
+        detail: `订单「${currentOrder.orderNo}」退商品「${product?.name ?? returningItem.productId ?? stockItemId}」${returnVoucher ? `，退回抵扣券 ¥${currentOrder.voucher.amount}` : ""}${refundRecord ? `，退款 ¥${refundRecord.amount.toFixed(2)}` : ""}`,
       };
       const nextState = {
         ...state,
@@ -15395,6 +15420,7 @@ async function handleApi(req, res, url) {
         throw httpError(409, "订单已有出库记录，请先通过取消出库核对实物回缸后再删除；已完成或已签收订单不能删除", "SHIPMENT_CANCEL_REVIEW_REQUIRED");
       }
 
+      await releaseOrderVoucher(client, stateId, order, req.auth.account.id, "delete");
       const nextOrders = orders.filter((item) => String(item?.id ?? "") !== orderId);
       const nextShipments = (Array.isArray(state.shipments) ? state.shipments : [])
         .filter((shipment) => String(shipment?.orderId ?? "") !== orderId);
@@ -15418,7 +15444,7 @@ async function handleApi(req, res, url) {
         operator,
         module: "订单管理",
         action: "删除记录",
-        detail: `删除订单「${order.orderNo}」`,
+        detail: `删除订单「${order.orderNo}」${order.voucher ? `，退回抵扣券 ¥${order.voucher.amount}` : ""}`,
       };
       const nextState = {
         ...state,

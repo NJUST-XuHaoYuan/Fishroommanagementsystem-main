@@ -112,7 +112,7 @@ function ItemEditor({ item, categories, viewer, save, back }: {
       const detail = fields.voucherAmounts
         ? "可选面额为 " + fields.voucherAmounts.join("、") + " 元，每元 " + pointsPerYuan + " 积分，共可兑换 " + fields.stock + " 张。"
         : "「" + fields.name + "」将以 " + priceLabel(fields) + " 展示，共可兑换 " + fields.stock + " 件。";
-      if (fields.enabled && !confirmWrite("保存并上架商品？", detail)) return;
+      if (fields.enabled && !confirmWrite(item?.voucherAmounts ? "保存并开放兑券？" : "保存并上架商品？", detail)) return;
       setError("");
       save({ kind: "item", body: { ...fields, mutationId: createOrderFollowupMutationId() } });
     } catch (cause) { setError(message(cause)); }
@@ -136,7 +136,11 @@ function ItemEditor({ item, categories, viewer, save, back }: {
         <p className="mt-1 text-xs leading-5 text-muted-foreground">选填，建议使用方图。上传时自动压缩。</p>
       </div>
     </div>}
-    <div className="grid gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    {item?.voucherAmounts ? <>
+      <input type="hidden" name="name" value={item.name} />
+      <input type="hidden" name="category" value={item.category} />
+      <input type="hidden" name="sortOrder" value={item.sortOrder} />
+    </> : <div className="grid gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <label className="grid gap-1.5">商品名称
         <Input name="name" required maxLength={60} defaultValue={item?.name} placeholder="在小程序中展示的名称" />
       </label>
@@ -144,12 +148,12 @@ function ItemEditor({ item, categories, viewer, save, back }: {
         <Input name="category" maxLength={20} list="points-shop-categories" defaultValue={item?.category} placeholder="选填，可选择已有分类或输入新分类" />
         <datalist id="points-shop-categories">{categories.map(category => <option key={category} value={category} />)}</datalist>
       </label>
-    </div>
+    </div>}
     {item?.voucherAmounts && <fieldset className="min-w-0">
       <legend>可兑换面额</legend>
       <p className="mt-1 text-xs leading-5 text-muted-foreground">每 1 元抵用金额需 {pointsPerYuan} 积分，所有面额共用库存。</p>
       <div className="mt-2 grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 md:grid-cols-4 md:gap-3">
-        {voucherOptions.map(amount => <label key={amount}
+        {[...voucherOptions].reverse().map(amount => <label key={amount}
           className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-md border p-2 tabular-nums has-checked:border-primary has-checked:bg-accent/40">
           <VoucherPicture amount={amount} />
           <span className="flex items-center gap-1">
@@ -183,22 +187,23 @@ function ItemEditor({ item, categories, viewer, save, back }: {
         </label>
       </div>
     </fieldset>
-    <label className="grid gap-1.5">商品说明
-      <Textarea className="min-h-24" name="description" maxLength={500} defaultValue={item?.description} placeholder="选填，可说明规格、领取方式和使用条件" />
+    <label className="grid gap-1.5">{item?.voucherAmounts ? "兑换补充说明" : "商品说明"}
+      <Textarea className="min-h-24" name="description" maxLength={500} defaultValue={item?.description}
+        placeholder={item?.voucherAmounts ? "选填，显示在确认兑换页" : "选填，可说明规格、领取方式和使用条件"} />
     </label>
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <label className="grid gap-1.5">排序（从小到大）
+      {!item?.voucherAmounts && <label className="grid gap-1.5">排序（从小到大）
         <Input className="max-w-32" type="text" inputMode="numeric" name="sortOrder" required defaultValue={item?.sortOrder ?? 0} />
-      </label>
+      </label>}
       <label className="flex min-h-11 cursor-pointer items-center gap-2">
         <input type="checkbox" name="enabled" className="size-4 accent-primary" defaultChecked={item?.enabled ?? false} />
-        在小程序上架
+        {item?.voucherAmounts ? "开放积分兑券，关闭不影响已到账的券" : "在小程序上架"}
       </label>
     </div>
     {error && <p role="alert" className="text-destructive">{error}</p>}
     <div className="flex justify-end gap-2 border-t pt-4">
       <Button type="button" variant="outline" onClick={back}>取消</Button>
-      <Button type="submit" disabled={processing}>保存商品</Button>
+      <Button type="submit" disabled={processing}>{item?.voucherAmounts ? "保存设置" : "保存商品"}</Button>
     </div>
   </form>;
 }
@@ -230,7 +235,7 @@ function Review({ order, action, customers, save, back }: {
     {!customer && <p role="alert" className="text-destructive">客户档案缺失或已变化，请刷新客户管理页面，联系专属客服核实后再发放。</p>}
     <p className="rounded-md bg-muted p-3 leading-6">{cancelling
       ? "取消后，系统会退还本次兑换的 " + number.format(order.points) + " 积分，并恢复 " + (order.quantity ?? 1) + (order.voucherAmount ? " 张库存。" : " 件库存。")
-      : order.voucherAmount ? "请先核对会员和券面金额，实际发放后再确认。确认时不会重复扣分。"
+      : order.voucherAmount ? "旧版待发放记录。核对后确认，抵扣券将直接进入客户券包，积分不会重复扣除。"
       : "交付前请刷新商城，核对兑换状态和客户收货信息。实际交付后再确认发放，系统不会再次扣分。"}</p>
     <label className="grid gap-1.5">{cancelling ? "取消原因（必填，客户可见）" : "发放备注（选填，客户可见）"}
       <Textarea maxLength={200} value={note} onChange={e => setNote(e.target.value)}
@@ -240,7 +245,7 @@ function Review({ order, action, customers, save, back }: {
       <Button variant="outline" onClick={back}>返回</Button>
       <Button variant={cancelling ? "destructive" : "default"} disabled={cancelling ? !note.trim() : !customer || !!order.blockReason}
         onClick={() => save({ kind: "review", id: order.id, body: { action, note: note.trim() } })}>
-        {cancelling ? "确认取消并退分" : "确认已发放"}
+        {cancelling ? "确认取消并退分" : order.voucherAmount ? "确认发到券包" : "确认已发放"}
       </Button>
     </div>
   </div>;
@@ -298,6 +303,30 @@ function ItemRow({ item, viewer, canManage, edit, save }: {
   </li>;
 }
 
+function VoucherOverview({ item, canManage, edit }: { item: ShopItem; canManage: boolean; edit: () => void }) {
+  const amounts = [...(item.voucherAmounts ?? [])].sort((a, b) => b - a);
+  return <section className="mb-1 space-y-4 border-b pb-5" aria-label="券包兑换设置">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 className="flex flex-wrap items-center gap-3 text-base font-semibold">积分兑券
+          <span className={item.enabled && item.stock ? "text-sm text-emerald-700 dark:text-emerald-300" : "text-sm text-muted-foreground"}>
+            {!item.enabled ? "暂停兑换" : item.stock ? "开放中" : "已兑完"}
+          </span>
+        </h3>
+        <p className="mt-1 text-sm text-muted-foreground">剩余 <strong className="text-foreground">{number.format(item.stock)}</strong> 张 · 全部面额共用库存，兑换后立即到账</p>
+      </div>
+      {canManage && <Button variant="outline" onClick={edit}><Pencil aria-hidden />兑换设置</Button>}
+    </div>
+    <ul className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-4 xl:grid-cols-7">
+      {amounts.map(amount => <li key={amount} className="min-w-0 tabular-nums">
+        <VoucherPicture amount={amount} />
+        <div className="mt-1.5 text-sm font-semibold">{number.format(amount)} 元</div>
+        <p className="text-xs text-muted-foreground">{number.format(amount * pointsPerYuan)} 积分</p>
+      </li>)}
+    </ul>
+  </section>;
+}
+
 function RedemptionRow({ order, review }: { order: Redemption; review: (action: ReviewAction) => void }) {
   return <li className="grid min-w-0 gap-3 py-4 text-sm [overflow-wrap:anywhere] sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
     <div className="flex min-w-0 items-center gap-3">
@@ -312,6 +341,7 @@ function RedemptionRow({ order, review }: { order: Redemption; review: (action: 
           <time>{date.format(new Date(order.createdAt))}</time>
         </div>
         {order.status === "pending" && order.blockReason && <p className="text-sm font-medium text-destructive">{order.blockReason}</p>}
+        {order.usedAt && <p className="text-xs tabular-nums">{order.orderNo && "订单 " + order.orderNo + " · "}{date.format(new Date(order.usedAt))} 抵扣</p>}
         {order.note && <p className="whitespace-pre-wrap leading-5">{order.note}</p>}
         {order.handledBy && <p className="text-xs text-muted-foreground">
           经办人 {order.handledBy} · {order.completedAt && date.format(new Date(order.completedAt))}
@@ -321,15 +351,15 @@ function RedemptionRow({ order, review }: { order: Redemption; review: (action: 
     {order.status === "pending" ? <div className="flex items-center justify-end gap-2">
       <Button size="sm" variant="ghost" className={buttonSize} onClick={() => review("cancelled")}>取消兑换</Button>
       <Button size="sm" className={buttonSize} onClick={() => review("fulfilled")}>核对发放</Button>
-    </div> : <span className="text-sm text-muted-foreground">{states[order.status]}</span>}
+    </div> : <span className="text-sm text-muted-foreground">{order.usedAt ? "已抵扣" : order.voucherAmount && order.status === "fulfilled" ? "可使用" : states[order.status]}</span>}
   </li>;
 }
 
-export function PointsShop({ customers }: { customers: Customer[] }) {
+export function PointsShop({ customers, wallet = false }: { customers: Customer[]; wallet?: boolean }) {
   const { state } = useStore();
   const permission = usePermission("customers");
-  const [viewer] = useState(() => ({ session: captureNewCustomerSession(), user: state.user }));
-  const [itemsTab, setItemsTab] = useState(permission.isAdmin);
+  const [viewer] = useState(() => ({ session: captureNewCustomerSession(), user: state.user, wallet }));
+  const [itemsTab, setItemsTab] = useState(!wallet && permission.isAdmin);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [data, setData] = useState<ShopData | null>(null);
   const [error, setError] = useState("");
@@ -337,7 +367,7 @@ export function PointsShop({ customers }: { customers: Customer[] }) {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
-  const [status, setStatus] = useState("pending");
+  const [status, setStatus] = useState(wallet ? "all" : "pending");
   const [limit, setLimit] = useState(pageSize);
   const current = useRef<AbortController | null>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -368,7 +398,7 @@ export function PointsShop({ customers }: { customers: Customer[] }) {
         await requestShop(viewer, controller.signal, change);
         if (current.current !== controller) return;
         posting = false;
-        toast.success(change.kind === "item" ? "商品已保存" : change.body.action === "fulfilled" ? "已登记发放" : "兑换已取消，积分和库存已退回");
+        toast.success(change.kind === "item" ? wallet ? "兑换设置已保存" : "商品已保存" : change.body.action === "fulfilled" ? "已登记发放" : "兑换已取消，积分和库存已退回");
         if (change.kind === "item") {
           if (!change.body.id) setQuery("");
           if (category && category !== change.body.category) setCategory("");
@@ -407,11 +437,11 @@ export function PointsShop({ customers }: { customers: Customer[] }) {
   const items = data?.items.filter(item => (!category || item.category === category) &&
     [item.name, item.description, item.category, ...(item.variants?.map(v => v.name) ?? []), ...(item.voucherAmounts ?? [])]
       .some(value => String(value ?? "").toLowerCase().includes(term))) ?? [];
-  const orders = data?.redemptions.filter(row => (status === "all" || status === row.status)
-    && [row.itemName, row.customerName, row.memberNo].some(value => value.toLowerCase().includes(term))) ?? [];
+  const orders = data?.redemptions.filter(row => (status === "all" || status === (row.usedAt ? "used" : row.status))
+    && [row.itemName, row.customerName, row.memberNo, row.orderNo ?? ""].some(value => value.toLowerCase().includes(term))) ?? [];
   const pending = data?.redemptions.filter(order => order.status === "pending").length ?? 0;
   const total = itemsTab ? items.length : orders.length;
-  const title = !panel ? "积分商城" : panel.kind === "item" ? panel.item ? "编辑商品" : "新增商品"
+  const title = !panel ? wallet ? "抵扣券管理" : "积分商城" : panel.kind === "item" ? wallet ? "兑换设置" : panel.item ? "编辑商品" : "新增商品"
     : panel.action === "fulfilled" ? "核对发放" : "取消兑换";
   function back() { setPanel(null); setError(""); }
   function switchTab(value: boolean) { setItemsTab(value); setQuery(""); setCategory(""); setLimit(pageSize); setError(""); }
@@ -420,12 +450,12 @@ export function PointsShop({ customers }: { customers: Customer[] }) {
   return <div ref={body} className="fr-stack max-sm:[&_button]:min-h-[44px] max-sm:[&_input:not([type=checkbox])]:min-h-[44px] max-sm:[&_select]:min-h-[44px]">
     <div className="fr-page-head">
       <div className="flex items-center gap-2">
-        {panel && <Button variant="ghost" size="icon" disabled={busy || !!uncertain} aria-label="返回商城列表" onClick={back}><ArrowLeft aria-hidden /></Button>}
+        {panel && <Button variant="ghost" size="icon" disabled={busy || !!uncertain} aria-label={wallet ? "返回抵扣券管理" : "返回商城列表"} onClick={back}><ArrowLeft aria-hidden /></Button>}
         <h2>{title}</h2>
       </div>
       {!panel && <div className="flex items-center gap-2">
-        <Button size="icon" variant="outline" disabled={busy || !!uncertain} aria-label="刷新商城" onClick={() => run()}><RefreshCw aria-hidden /></Button>
-        {itemsTab && canManage && <Button disabled={busy || !!uncertain} onClick={() => setPanel({ kind: "item" })}><Plus aria-hidden />新增商品</Button>}
+        <Button size="icon" variant="outline" disabled={busy || !!uncertain} aria-label={wallet ? "刷新抵扣券" : "刷新商城"} onClick={() => run()}><RefreshCw aria-hidden /></Button>
+        {!wallet && itemsTab && canManage && <Button disabled={busy || !!uncertain} onClick={() => setPanel({ kind: "item" })}><Plus aria-hidden />新增商品</Button>}
       </div>}
     </div>
     {error && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
@@ -439,20 +469,24 @@ export function PointsShop({ customers }: { customers: Customer[] }) {
       {panel?.kind === "item" && canManage ? <ItemEditor item={panel.item} categories={categories} viewer={viewer} save={save} back={back} />
         : panel?.kind === "review" ? <Review {...panel} customers={customers} save={save} back={back} />
         : <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+          {wallet && data.items[0] && <VoucherOverview item={data.items[0]} canManage={canManage}
+            edit={() => setPanel({ kind: "item", item: data.items[0] })} />}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-x-5 border-b text-sm max-md:w-full md:border-0">
+            {wallet ? <h3 className="text-base font-semibold">兑券与抵扣记录
+              {pending > 0 && <span className="ml-2 text-sm text-amber-800">待发放 {pending}</span>}
+            </h3> : <div className="flex flex-wrap items-center gap-x-5 border-b text-sm max-md:w-full md:border-0">
               <button type="button" className="min-h-11 border-b-2 border-transparent text-muted-foreground aria-pressed:border-primary aria-pressed:font-semibold aria-pressed:text-foreground"
                 aria-pressed={itemsTab} onClick={() => switchTab(true)}>兑换商品</button>
               <button type="button" className="flex min-h-11 items-center gap-1.5 border-b-2 border-transparent text-muted-foreground aria-pressed:border-primary aria-pressed:font-semibold aria-pressed:text-foreground"
                 aria-pressed={!itemsTab} onClick={() => switchTab(false)}>兑换记录
                 {pending > 0 && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">待发 {pending}</span>}
               </button>
-            </div>
+            </div>}
             <div className="flex w-full min-w-0 gap-2 md:w-96">
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
                 <Input type="search" className="h-11 pl-9" aria-label={itemsTab ? "搜索商品" : "搜索兑换记录"}
-                  value={query} placeholder={itemsTab ? "商品 / 分类 / 规格" : "客户 / 编号 / 商品"}
+                  value={query} placeholder={wallet ? "客户 / 编号 / 面额 / 订单号" : itemsTab ? "商品 / 分类 / 规格" : "客户 / 编号 / 商品"}
                   onChange={e => { setQuery(e.target.value); setLimit(pageSize); }} />
               </div>
               {itemsTab && categories.length > 0 && <select aria-label="筛选商品分类" className="h-11 max-w-[40%] rounded-md border bg-card px-2 text-sm" value={category}
@@ -462,13 +496,14 @@ export function PointsShop({ customers }: { customers: Customer[] }) {
               </select>}
               {!itemsTab && <select className="h-11 rounded-md border bg-card px-2 text-sm" aria-label="兑换状态" value={status}
                   onChange={e => { setStatus(e.target.value); setLimit(pageSize); }}>
-                  <option value="pending">待发放</option><option value="fulfilled">已发放</option>
+                  <option value="pending">待发放</option><option value="fulfilled">{wallet ? "可使用" : "已发放"}</option>
+                  {wallet && <option value="used">已抵扣</option>}
                   <option value="cancelled">已取消</option><option value="all">全部</option>
                 </select>}
             </div>
           </div>
           {itemsTab ? <p className="text-xs text-muted-foreground">共 {items.length} 件商品 · {canManage ? "按排序值从小到大展示" : "商品由管理员维护"}</p>
-            : <p className="text-xs text-muted-foreground">交付前请刷新核对。显示全部待发放和最近 200 条已处理记录。</p>}
+            : <p className="text-xs text-muted-foreground">{wallet ? "显示最近 200 条已处理记录和全部待发放记录。每笔订单限抵一张。" : "交付前请刷新核对。显示全部待发放和最近 200 条已处理记录。"}</p>}
           {total ? <ul className="divide-y border-t">
             {itemsTab ? items.slice(0, limit).map(item => <ItemRow key={item.id} item={item} viewer={viewer} canManage={canManage} save={save}
               edit={() => setPanel({ kind: "item", item })} />)

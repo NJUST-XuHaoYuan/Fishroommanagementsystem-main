@@ -12,6 +12,7 @@ export type Redemption = {
   id: string; itemId: string; itemName: string; points: number; customerId: string;
   customerName: string; memberNo: string; status: "pending" | "fulfilled" | "cancelled";
   createdAt: string; completedAt: string | null; note: string; handledBy: string; blockReason?: string; voucherAmount?: number; quantity?: number;
+  usedAt?: string; orderNo?: string;
 };
 export type ShopData = { items: ShopItem[]; redemptions: Redemption[]; canManage: boolean };
 export type ReviewAction = Exclude<Redemption["status"], "pending">;
@@ -20,7 +21,7 @@ export type ShopChange = {
 } | {
   kind: "review"; id: string; body: { action: ReviewAction; note: string };
 };
-export type ShopSession = { session: NewCustomerSession | null; user: User };
+export type ShopSession = { wallet?: boolean; session: NewCustomerSession | null; user: User };
 const base = "/api/customers/points-shop";
 const imagePath = /^\/api\/customers\/points-shop\/images\/[a-f\d-]{36}$/i;
 const imageLimit = 100 * 1024;
@@ -121,6 +122,8 @@ function validRedemption(entry: Redemption) {
     && (entry.completedAt === null || Number.isFinite(Date.parse(entry.completedAt)))
     && typeof entry.note === "string" && typeof entry.handledBy === "string"
     && (entry.blockReason === undefined || typeof entry.blockReason === "string")
+    && (entry.usedAt === undefined || (!!entry.voucherAmount && entry.status === "fulfilled"
+      && Number.isFinite(Date.parse(entry.usedAt)) && typeof entry.orderNo === "string"))
     && ["pending", "fulfilled", "cancelled"].includes(entry.status));
 }
 
@@ -139,7 +142,7 @@ export class ShopRequestError extends Error {
 export async function requestShop(viewer: ShopSession, signal: AbortSignal, change?: ShopChange): Promise<ShopData | null> {
   checkSession(viewer);
   const path = change?.kind === "item" ? "/items" : change ? "/redemptions/" + encodeURIComponent(change.id) + "/review" : "";
-  const response = await fetch(base + path, {
+  const response = await fetch((viewer.wallet ? "/api/customers/vouchers" : base) + path, {
     method: change ? "POST" : "GET", headers: change ? authJsonHeaders() : authHeaders(),
     body: change ? JSON.stringify(change.body) : undefined, cache: "no-store", signal, redirect: "error",
   });
@@ -150,8 +153,8 @@ export async function requestShop(viewer: ShopSession, signal: AbortSignal, chan
     throw new ShopRequestError(typeof body?.error === "string" ? body.error : "商城暂时不可用，请稍后重试。", response.status);
   }
   if (change) return null;
-  if (typeof body.canManage !== "boolean" || !Array.isArray(body.items) || !body.items.every(validItem)
-    || !Array.isArray(body.redemptions) || !body.redemptions.every(validRedemption)) {
+  if (typeof body.canManage !== "boolean" || !Array.isArray(body.items) || !body.items.every((item: ShopItem) => validItem(item) && !!item.voucherAmounts === !!viewer.wallet)
+    || !Array.isArray(body.redemptions) || !body.redemptions.every((r: Redemption) => validRedemption(r) && !!r.voucherAmount === !!viewer.wallet)) {
     throw new Error("商城数据不完整，请重新加载。");
   }
   return { items: body.items, redemptions: body.redemptions, canManage: body.canManage };

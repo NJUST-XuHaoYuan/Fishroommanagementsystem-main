@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { resolveNewCustomerOrderOwner } from "./new-customer-approval.mjs";
 import { selectCustomerServiceOwners } from "./customer-service-selection.mjs";
+import { orderVouchers, voucherBalances } from "./customer-vouchers.mjs";
 import { storedValueSummary } from "./customer-stored-value.mjs";
 
 // Finance adds verification duties without taking away an employee's sales
@@ -251,7 +252,9 @@ async function overview({ client, stateId, people, customers, actor, candidates,
       canTakeOver: !isMine && !waiting && linked.has(customerId),
     });
   }
-  return { actorId: actor.id, bindings, memberNumbers, candidates: [...candidates.values()], requests: requests.map(requestView), canReview };
+  const balances = canTakeOver || canManagePoints ? await voucherBalances(client, stateId) : null;
+  return { actorId: actor.id, bindings, memberNumbers,
+    ...(balances ? { voucherBalances: balances.filter(r => customers.get(r.customerId)) } : {}), candidates: [...candidates.values()], requests: requests.map(requestView), canReview };
 }
 
 async function submit({ client, stateId, customers, actor, people, candidates, serviceLinkKey }, body) {
@@ -405,6 +408,8 @@ async function customerAccountSummary({ client, stateId, actor, hasPermission, l
     const [member] = bound ? await linkedMembers(client, customerId) : [];
     if (bound && (member?.id !== customerId || !member.memberNo)) fail(409, "会员关联已变化，请重新查看");
     summary.memberNo = member?.memberNo ?? null;
+    const [balance] = await voucherBalances(client, stateId, customerId);
+    summary.vouchers = { count: balance?.count ?? 0, total: balance?.total ?? 0 };
   }
   if (canReadPoints) {
     summary.points = bound ? (await readPoints(client, [customerId])).get(customerId).points : null;
@@ -429,7 +434,8 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
       if (contacts && (url.search || !["GET", "POST"].includes(req.method))) fail(400, "请选择有效的客服操作");
       const listing = (personal || contacts || url.pathname === path) && req.method === "GET";
       const includeAccount = url.searchParams.get("include") === "account";
-      if (url.searchParams.has("include") && (!listing || !includeAccount ||
+      const includeVouchers = url.searchParams.get("include") === "vouchers";
+      if (url.searchParams.has("include") && (!listing || !(includeAccount || includeVouchers) ||
           url.searchParams.getAll("include").length !== 1 || url.searchParams.getAll("customerId").length !== 1)) {
         fail(400, "请选择一个客户档案查看账户信息");
       }
@@ -471,18 +477,21 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
         // include transfer reasons, candidates or unrelated customer records.
         const customerId = requiredId(url.searchParams.get("customerId"));
         const customer = customers.get(customerId);
-        if (!customer || (includeAccount && customer.id !== customerId)) fail(409, "客户档案不存在或不唯一，请重新选择");
+        if (!customer || ((includeAccount || includeVouchers) && customer.id !== customerId)) fail(409, "客户档案不存在或不唯一，请重新选择");
         const { rows } = await client.query(`SELECT owner_id, owner_name FROM customer_service_owners
           WHERE state_id=$1 AND customer_id=$2`, [stateId, customerId]);
         const bindings = rows.map(row => ({ customerId, ownerId: row.owner_id,
           ownerName: nameOf(people.get(row.owner_id)) || row.owner_name, isMine: row.owner_id === actor.id }));
         const miniProgramBound = await isBoundForOrder(client, customerId);
+        const vouchers = includeVouchers && canServeSalesCustomers(actor, hasPermission) && (!bindings.length || bindings[0].isMine)
+          ? await orderVouchers(client, stateId, customerId) : undefined;
         const accountSummary = includeAccount ? await customerAccountSummary(
           { client, stateId, actor, hasPermission, linkedMembers, readPoints }, customerId, miniProgramBound,
         ) : null;
         await client.query("COMMIT");
         reply(200, { ok: true, bindings, miniProgramBound,
           ...(accountSummary ? { accountSummary } : {}),
+          ...(vouchers ? { vouchers } : {}),
           ...(isWholesaleCustomer(customer) ? { isWholesaleCustomer: true } : {}) });
         return true;
       }

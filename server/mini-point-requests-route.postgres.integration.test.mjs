@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { stockPricingFixture, PRICING_TEST_PASSWORD } from "./test-support/stock-pricing-fixture.mjs";
+import { shippingSettlementSummary } from "./shipping-settlement.mjs";
+import { calculateOrderFeeBreakdown } from "./order-receivable.mjs";
 import { MINI_AUTH_SCHEMA } from "./miniprogram-auth.mjs";
 import { createMiniMemberships } from "./mini-membership.mjs";
 
@@ -379,8 +381,21 @@ test("points shop: real member, staff and administrator HTTP flows",
       await s.pool.query("DELETE FROM mini_customer_sessions WHERE customer_id=$1", [s.memberIds.automatic]);
       status(await redeem(request), 401);
     });
-    await t.test("one voucher product uses fixed artwork, prices in yuan, and the existing stock and points journal", async () => {
+    await t.test("wallet is independent of the store and issues the seven banknotes immediately and exactly once", async () => {
       const token = await tokenFor("automatic");
+      const staffPath = "/api/customers/vouchers", miniPath = "/api/mini/vouchers";
+      const wallet = async (who = token) => {
+        const response = await s.request(miniPath, { token: who }); ok(response); return response.body;
+      };
+      const ledger = async (who = admin) => {
+        const response = await s.request(staffPath, { token: who }); ok(response); return response.body;
+      };
+      const exchange = (body, who = token) => s.request(miniPath + "/redeem", { body, token: who });
+      const saveWallet = body => s.request(staffPath + "/items", { body, token: admin });
+      const decide = (id, action) => s.request(staffPath + "/redemptions/" + id + "/review",
+        { body: { action, note: "已核实" }, token: staff });
+      status(await s.request(staffPath, { token: viewer }), 403);
+      status(await s.request(miniPath, { token: admin }), 401);
       const publish = await readFile(new URL("../scripts/publish-points-voucher.sql", import.meta.url), "utf8");
       const values = [10, 50, 88, 100, 200, 500, 1000];
       for (const value of values) {
@@ -389,13 +404,18 @@ test("points shop: real member, staff and administrator HTTP flows",
       }
       await s.pool.query(publish);
       const details = async () => {
-        const data = await shop(token);
+        const data = await wallet();
         const vouchers = data.items.filter(i => i.voucherAmounts);
         assert.equal(vouchers.length, 1);
         return { item: vouchers[0], points: data.points, request: intent(data, data.items.indexOf(vouchers[0])) };
       };
       const { item, request } = await details();
       assert.equal(item.name, "抵扣券");
+      assert.equal(item.description, "");
+      await s.pool.query("UPDATE mini_points_shop_items SET description=$1 WHERE id=$2",
+        ["确认后扣除积分，客服将与你确认发放。", item.id]);
+      assert.equal((await ledger()).items.find(i => i.id === item.id).description, "");
+      assert.equal((await details()).item.description, "");
       assert.deepEqual(item.voucherAmounts, values);
       assert.equal(item.points, 1000);
       const update = { ...product, id: item.id, name: item.name, revision: item.revision, stock: 8, points: 1000,
@@ -403,33 +423,36 @@ test("points shop: real member, staff and administrator HTTP flows",
       for (const patch of [{ voucherAmounts: [10, 10] }, { voucherAmounts: [10, 99] }, { voucherAmounts: [] },
         { variants: [{ name: "套装", points: update.points, stock: update.stock }] },
         { points: 1 }, { imageData: photo }, { id: undefined, revision: undefined }]) {
-        status(await save({ ...update, ...patch }), 400);
+        status(await saveWallet({ ...update, ...patch }), 400);
       }
-      status(await save({ ...update, voucherAmounts: undefined }), 409);
-      const ordinary = (await shop(token)).items.findIndex(i => !i.voucherAmounts);
-      assert.ok(ordinary >= 0);
-      status(await redeem({ ...intent(await shop(token), ordinary), voucherAmount: 10 }, token), 409);
+      status(await saveWallet({ ...update, voucherAmounts: undefined }), 409);
+      assert.ok((await shop(token)).items.every(i => !i.voucherAmounts));
+      assert.ok((await list()).items.every(i => !i.voucherAmounts));
+      const other = intent(await shop(token));
+      status(await exchange({ ...other, voucherAmount: 10 }), 409);
+      status(await redeem({ ...request, voucherAmount: 10 }, token), 409);
+      status(await save(update), 409);
       for (const value of [0, 1, 1.5, "88", null, 999, 1001]) {
-        status(await redeem({ ...request, voucherAmount: value }, token), 400);
+        status(await exchange({ ...request, voucherAmount: value }, token), 400);
       }
-      status(await redeem(request, token), 409);
-      status(await redeem({ ...request, voucherAmount: 88, points: 1 }, token), 400);
-      status(await redeem({ ...request, voucherAmount: 88 }, token), 409);
+      status(await exchange(request, token), 409);
+      status(await exchange({ ...request, voucherAmount: 88, points: 1 }, token), 400);
+      status(await exchange({ ...request, voucherAmount: 88 }, token), 409);
       assert.equal((await details()).item.stock, item.stock);
       await s.pool.query(`INSERT INTO mini_customer_point_gifts
         (state_id,mutation_id,customer_id,points,reason,granted_by,granted_by_id)
         VALUES('main',$1,'automatic',200000,'测试兑换','fixture','fixture')`, [randomUUID()]);
-      ok(await save(update));
-      status(await redeem({ ...request, voucherAmount: 88 }, token), 409);
+      ok(await saveWallet(update));
+      status(await exchange({ ...request, voucherAmount: 88 }, token), 409);
       const start = await details();
-      status(await redeem({ ...start.request, voucherAmount: 10, quantity: 2 }, token), 400);
-      status(await redeem({ ...start.request, voucherAmount: 10, variantName: "套装" }, token), 400);
+      status(await exchange({ ...start.request, voucherAmount: 10, quantity: 2 }, token), 400);
+      status(await exchange({ ...start.request, voucherAmount: 10, variantName: "套装" }, token), 400);
       assert.equal((await details()).points, start.points);
       assert.equal((await details()).item.stock, start.item.stock);
       for (const amount of values) {
         const before = await details();
         const choice = { ...before.request, voucherAmount: amount };
-        const one = await redeem(choice, token); ok(one);
+        const one = await exchange(choice, token); ok(one);
         const r = one.body.redemption;
         assert.equal(r.voucherAmount, amount);
         assert.equal(r.points, amount * 100);
@@ -437,36 +460,153 @@ test("points shop: real member, staff and administrator HTTP flows",
         assert.equal(r.quantity, 1);
         assert.equal(r.variantName, undefined);
         assert.equal(one.body.points, before.points - amount * 100);
-        assert.equal((await redeem(choice, token)).body.redemption.id, r.id);
-        status(await redeem({ ...choice, voucherAmount: amount === 88 ? 10 : 88 }, token), 409);
+        assert.equal((await exchange(choice, token)).body.redemption.id, r.id);
+        status(await exchange({ ...choice, voucherAmount: amount === 88 ? 10 : 88 }, token), 409);
         assert.equal((await details()).item.stock, before.item.stock - 1);
-        assert.equal((await list(staff)).redemptions.find(entry => entry.id === r.id).voucherAmount, amount);
-        if (amount === 88) {
-          ok(await review(r.id, "fulfilled"));
-          status(await review(r.id, "cancelled"), 409);
-        } else {
-          ok(await review(r.id, "cancelled")); ok(await review(r.id, "cancelled"));
-          assert.equal((await details()).points, before.points);
-          assert.equal((await details()).item.stock, before.item.stock);
-        }
+        assert.equal((await ledger(staff)).redemptions.find(entry => entry.id === r.id).voucherAmount, amount);
+        assert.equal(r.status, "fulfilled");
+        assert.ok(r.completedAt);
+        status(await review(r.id, "fulfilled"), 404);
+        status(await decide(r.id, "cancelled"), 409);
+        status(await exchange(choice, poor), 409);
       }
       const end = await details();
-      assert.equal(end.item.stock, start.item.stock - 1);
-      assert.equal(end.points, start.points - 8800);
-      ok(await save({ ...update, voucherAmounts: [500, 50], points: 5000, stock: 1, revision: end.item.revision, mutationId: randomUUID() }));
+      assert.equal(end.item.stock, start.item.stock - values.length);
+      assert.equal(end.points, start.points - values.reduce((sum, value) => sum + value * 100, 0));
+      ok(await saveWallet({ ...update, voucherAmounts: [500, 50], points: 5000, stock: 1, revision: end.item.revision, mutationId: randomUUID() }));
       await s.pool.query(publish);
       const edited = await details();
       assert.deepEqual(edited.item.voucherAmounts, [50, 500]);
       assert.equal(edited.item.stock, 1);
       assert.equal(edited.item.points, 5000);
-      status(await redeem({ ...edited.request, voucherAmount: 88 }, token), 409);
-      const history = (await shop(token)).redemptions.find(entry => entry.voucherAmount === 88);
+      status(await exchange({ ...edited.request, voucherAmount: 88 }, token), 409);
+      const history = (await wallet()).redemptions.find(entry => entry.voucherAmount === 88);
       assert.equal(history.points, 8800);
       assert.equal(history.status, "fulfilled");
-      ok(await save({ ...update, revision: edited.item.revision, enabled: false, mutationId: randomUUID() }));
+      ok(await saveWallet({ ...update, revision: edited.item.revision, enabled: false, mutationId: randomUUID() }));
       await s.pool.query(publish);
-      assert.ok(!(await shop(token)).items.some(i => i.voucherAmounts));
-      assert.equal((await list()).items.find(i => i.id === item.id).enabled, false);
+      assert.ok(!(await wallet()).items.some(i => i.voucherAmounts));
+      assert.equal((await ledger()).items.find(i => i.id === item.id).enabled, false);
+      assert.equal((await wallet()).redemptions.length, 7);
+      assert.equal((await wallet(poor)).redemptions.length, 0);
+      assert.ok((await shop(token)).redemptions.every(r => !r.voucherAmount));
+      assert.ok((await list()).redemptions.every(r => !r.voucherAmount));
+      // Emulate pre-upgrade redemptions. Pending and cancelled rows are never spendable.
+      const old = (await wallet()).redemptions.find(r => r.voucherAmount === 50);
+      await s.pool.query("UPDATE mini_points_redemptions SET status='pending',completed_at=null,handled_by=null WHERE id=$1", [old.id]);
+      const count = async () => (await s.request("/api/mini/membership", { token })).body.membership.voucherCount;
+      assert.equal(await count(), 6);
+      ok(await decide(old.id, "fulfilled")); ok(await decide(old.id, "fulfilled"));
+      assert.equal(await count(), 7);
+      assert.equal((await wallet()).points, end.points);
+    });
+
+    await t.test("checkout uses the customer's issued voucher once under a real lock, survives edits and restores only on full return or deletion", async () => {
+      const token = await tokenFor("automatic");
+      const wallet = async () => {
+        const result = await s.request("/api/mini/vouchers", { token }); ok(result); return result.body;
+      };
+      const post = (action, body, who = staff) => s.request("/api/orders/" + action, { token: who, body });
+      const service = async (suffix = "", who = staff) => {
+        const result = await s.request("/api/customers/service-owners" + suffix, { token: who });
+        ok(result);
+        return result.body;
+      };
+      const picker = "?customerId=automatic&include=vouchers";
+      const account = async () => (await service("?customerId=automatic&include=account")).accountSummary;
+      const date = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+      await s.pool.query(`INSERT INTO customer_service_owners(state_id,customer_id,owner_id,owner_name,source,order_count,tied)
+        VALUES('main','automatic','pricing-editor','测试客服','created',0,false)
+        ON CONFLICT (state_id, customer_id) DO UPDATE SET owner_id='pricing-editor'`);
+      await s.mutate(state => ({ ...state, systemSettings: { ...state.systemSettings, orderPackagingFee: 5 },
+        stock: ["qa-a", "qa-b", "qa-c"].map(id => ({ ...stockPricingFixture.state.stock[0], id, code: id })) }));
+      const initial = await wallet();
+      const voucherId = initial.redemptions.find(r => r.voucherAmount === 88).id;
+      const available = (await service(picker)).vouchers;
+      assert.deepEqual(available.map(r => r.amount), [1000,500,200,100,88,50,10]);
+      assert.ok(available.every(r => Object.keys(r).sort().join(",") === "amount,id,issuedAt"));
+      assert.equal((await service(picker, admin)).vouchers, undefined);
+      assert.equal((await service(picker, viewer)).vouchers, undefined);
+      assert.deepEqual((await account()).vouchers, { count: 7, total: 1948 });
+      assert.deepEqual((await service()).voucherBalances, [{ customerId: "automatic", count: 7, total: 1948 }]);
+      const draft = stockItemId => ({
+        siteId: "nanjing", customerId: "automatic", date, plannedShipDate: date, source: "私域线上",
+        orderFormSchemaVersion: 4, shippingFeeMode: "prepaid", shippingFee: 30, discount: 12, voucherId,
+        items: [{ stockItemId, price: 350 }],
+      });
+      for (const change of [
+        { voucherId: [voucherId] }, { voucherAmount: 10 }, { voucher: { id: voucherId, amount: 8888 } },
+        { voucherIds: [voucherId, voucherId] }, { voucherId: randomUUID() }, { customerId: "legacy" },
+        { source: "平台下单", platformOrderNo: "QA-TEST" }, { items: [{ stockItemId: "qa-a", price: 99 }] },
+      ]) status(await post("create", { ...draft("qa-a"), ...change }), 409);
+      status(await post("create", draft("qa-a"), admin), 403);
+      assert.deepEqual((await service(picker)).vouchers, available);
+      // Reject the order state write after the voucher reservation succeeds.
+      // Neither inventory nor the redemption may be left locked by the failed order.
+      await s.pool.query(`CREATE FUNCTION qa_fail_after_reservation() RETURNS TRIGGER AS $$
+        BEGIN
+          IF EXISTS(SELECT FROM mini_voucher_usages WHERE released_at IS NULL) THEN
+            RAISE EXCEPTION 'qa simulated order write failure';
+          END IF;
+          RETURN NEW;
+        END; $$ LANGUAGE plpgsql;
+        CREATE TRIGGER qa_order_write BEFORE UPDATE ON app_state
+        FOR EACH ROW EXECUTE FUNCTION qa_fail_after_reservation()`);
+      try {
+        assert.ok((await post("create", draft("qa-a"))).status >= 400);
+        assert.equal((await s.pool.query("SELECT * FROM mini_voucher_usages")).rowCount, 0);
+        assert.deepEqual((await service(picker)).vouchers, available);
+      } finally {
+        await s.pool.query("DROP TRIGGER qa_order_write ON app_state; DROP FUNCTION qa_fail_after_reservation()");
+      }
+      const attempts = await s.whileLocked(["qa-a", "qa-b"].map(id => () => post("create", draft(id))));
+      assert.deepEqual(attempts.map(r => r.status).sort(), [200, 409], JSON.stringify(attempts.map(r => r.body.error)));
+      const order = attempts.find(r => r.status === 200).body.order;
+      assert.equal(order.discount, 100);
+      assert.deepEqual(order.voucher, { id: voucherId, amount: 88 });
+      assert.equal(order.salesAmountSnapshot.amount, 280 + order.packagingFee);
+      assert.equal(calculateOrderFeeBreakdown(order).calculatedReceivable, 280 + order.packagingFee);
+      assert.equal((await account()).vouchers.count, 6);
+      assert.equal((await account()).vouchers.total, 1860);
+      assert.equal((await service(picker)).vouchers.some(r => r.id === voucherId), false);
+      const spent = (await wallet()).redemptions.find(r => r.id === voucherId);
+      assert.equal(spent.orderNo, order.orderNo);
+      const orderNoFor = async who => {
+        const res = await s.request("/api/customers/vouchers", { token: who });
+        ok(res);
+        return res.body.redemptions.find(r => r.id === voucherId).orderNo;
+      };
+      assert.equal(await orderNoFor(staff), order.orderNo);
+      await s.pool.query("UPDATE mini_voucher_usages SET site_id='jiangyin' WHERE redemption_id=$1", [voucherId]);
+      assert.equal(await orderNoFor(staff), "");
+      assert.equal(await orderNoFor(admin), order.orderNo);
+      await s.pool.query("UPDATE mini_voucher_usages SET site_id='nanjing' WHERE redemption_id=$1", [voucherId]);
+      assert.ok(spent.usedAt);
+      assert.equal((await wallet()).points, initial.points);
+      const update = { orderId: order.id, items: order.items, orderFormSchemaVersion: 4, discount: order.discount };
+      for (const change of [{ customerId: "staff" }, { discount: 5 }, { voucherId }, { voucher: { id: voucherId, amount: 8 } }]) {
+        status(await post("update", { ...update, ...change }), 409);
+      }
+      const edited = await post("update", { ...update, discount: 98, notes: "保留原券" }); ok(edited);
+      assert.equal(edited.body.order.discount, 98);
+      assert.deepEqual(edited.body.order.voucher, order.voucher);
+      ok(await post("delete", { orderId: order.id }));
+      assert.equal((await account()).vouchers.count, 7);
+      assert.equal((await wallet()).redemptions.find(r => r.id === voucherId).usedAt, undefined);
+      const next = await post("create", { ...draft("qa-a"), items: [...draft("qa-a").items, { stockItemId: "qa-c", price: 60 }] });
+      ok(next);
+      const orderId = next.body.order.id;
+      const partial = await post("return-item", { orderId, stockItemId: "qa-a" }); ok(partial);
+      assert.equal((await account()).vouchers.count, 6);
+      assert.equal(calculateOrderFeeBreakdown(partial.body.order).calculatedReceivable, 30 + order.packagingFee);
+      assert.equal(shippingSettlementSummary(partial.body.order).goodsDue, order.packagingFee);
+      const done = await post("return-item", { orderId, stockItemId: "qa-c" }); ok(done);
+      assert.equal(done.body.order.discount, 12);
+      assert.equal(done.body.order.voucher, undefined);
+      assert.equal((await account()).vouchers.count, 7);
+      assert.equal((await wallet()).points, initial.points);
+      assert.deepEqual((await s.pool.query("SELECT release_reason FROM mini_voucher_usages ORDER BY used_at")).rows,
+        [{ release_reason: "delete" }, { release_reason: "return_all" }]);
     });
 
     const stockFields = variants => ({

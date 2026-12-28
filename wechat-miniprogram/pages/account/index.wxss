@@ -306,22 +306,38 @@
 
 .stored-balance { margin-bottom: 6px; }
 .stored-balance .points-total { margin-left: auto; }
-.points-with-shop { justify-content: flex-start; }
-.points-with-shop .shop-link {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  min-height: 44px;
-  width: auto;
-  gap: 5px;
-  margin: 0 0 0 auto;
-  padding: 0;
-  color: var(--brand);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 22px;
+.member-links {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 12px -8px -8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--brand-border);
 }
-.shop-link .row-arrow { color: inherit; }
+.member-links .shop-link {
+  display: flex; gap: 7px; position: relative;
+  align-items: center; justify-content: center; padding: 0;
+  margin: 0; width: 100%; min-height: 46px;
+  line-height: 22px; color: var(--brand-dark); font-weight: 600; font-size: 15px;
+}
+.member-links .shop-link + .shop-link::before {
+  content: ""; position: absolute; left: 0; width: 1px; height: 18px; background: var(--brand-border);
+}
+.shop-link .row-arrow { margin-left: 0; color: var(--brand); width: 7px; height: 7px; flex-basis: 7px; }
+.wallet-count { font-size: 13px; line-height: 18px; min-width: 18px; border-radius: 10px; background: var(--brand); color: white; padding: 0 4px; }
+.bag-symbol, .ticket-symbol {
+  position: relative; color: var(--brand); width: 17px; height: 14px;
+  border: 1.5px solid currentColor; border-radius: 3px;
+}
+.bag-symbol { margin-top: 3px; }
+.bag-symbol::before {
+  content: ""; position: absolute; width: 6px; height: 5px; left: 50%; transform: translateX(-50%);
+  top: -5px; border: 1.5px solid currentColor; border-bottom: none; border-radius: 5px 5px 0 0;
+}
+.ticket-symbol { width: 19px; height: 13px; }
+.ticket-symbol::before { content: ""; position: absolute; top: 1px; bottom: 1px; right: 4px; border-right: 1px dashed currentColor; }
+@media (max-width: 359px) {
+  .member-links .shop-link { gap: 5px; font-size: 14px; }
+}
 
 .points-heading {
   margin-top: 24px;

@@ -14,7 +14,7 @@ export function canAccessAdminDashboard(user: User): boolean {
 /** Daily management remains readable to staff under the existing menu policy. */
 export function resolveDashboardView(requestedView: ViewKey, user: User): ViewKey {
   // Gate both navigation and customer loading when the account changes.
-  if (requestedView === "pointsShop" && !permissionStateForUser(user).permissions.customers.update) {
+  if ((requestedView === "pointsShop" || requestedView === "voucherWallet") && !permissionStateForUser(user).permissions.customers.update) {
     return canAccessDashboard(user) ? "dashboard" : "daily";
   }
   return requestedView === "dashboard" && !canAccessDashboard(user)

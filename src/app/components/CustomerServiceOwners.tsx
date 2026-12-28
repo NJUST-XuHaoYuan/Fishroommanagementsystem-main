@@ -45,6 +45,7 @@ type OwnerData = {
   actorId: string;
   bindings: Binding[];
   memberNumbers?: { customerId: string; memberNo: string }[];
+  voucherBalances?: { customerId: string; count: number; total: number }[];
   candidates: { id: string; name: string }[];
   requests: Transfer[];
   canReview: boolean;
@@ -148,6 +149,16 @@ export function useCustomerServiceOwners() {
     }
     return result;
   }, [data, loading, error]);
+  const voucherBalances = useMemo(() => {
+    if (loading || error || !Array.isArray(data?.voucherBalances)) return null;
+    const result = new Map<string, { count: number; total: number }>();
+    for (const row of data.voucherBalances) {
+      if (!row?.customerId || !Number.isSafeInteger(row.count) || row.count < 1 ||
+          !Number.isSafeInteger(row.total) || row.total < 1 || result.has(row.customerId)) return null;
+      result.set(row.customerId, row);
+    }
+    return result;
+  }, [data, loading, error]);
   const owners = useMemo(() => new Map(data?.bindings.map(binding => [binding.customerId, binding])), [data]);
   const pending = useMemo(() => new Set(data?.requests.filter(r => r.status === "pending").map(r => r.customerId)), [data]);
   const canReview = user?.role === "admin" && data?.canReview === true;
@@ -188,7 +199,7 @@ export function useCustomerServiceOwners() {
         )}
     </div>;
   }
-  return { owners, memberNumbers, renderOwner, toolbar, refresh, loaded: Boolean(data && !error && !loading) };
+  return { owners, memberNumbers, voucherBalances, renderOwner, toolbar, refresh, loaded: Boolean(data && !error && !loading) };
 }
 
 function TransfersDialog({ view, data, canReview, loading, loadError, refresh, close }: {

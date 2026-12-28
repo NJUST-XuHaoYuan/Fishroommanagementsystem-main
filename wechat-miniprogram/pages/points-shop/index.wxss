@@ -133,11 +133,7 @@
   background: var(--surface-soft);
 }
 .single .shop-photo { height: min(62vw, 340px); }
-.note-photo { background: var(--brand-soft); padding: 8px; }
-.single .note-photo { height: min(calc(50vw - var(--gutter)), 284px); padding: 0; background: var(--surface); border-radius: 0; }
 .shop-image { display: block; width: 100%; height: 100%; }
-.voucher-photo { display: block; flex: 0 0 min(32vw, 160px); width: min(32vw, 160px); height: min(16vw, 80px); border: 0; border-radius: 0; }
-.voucher-record { display: flex; gap: 12px; align-items: center; }
 .shop-position {
   display: flex;
   gap: 10px;
@@ -181,24 +177,6 @@
 .shop-sheet .sheet-close { display: flex; align-items: center; justify-content: flex-end; min-height: 44px; min-width: 48px; margin: 0; padding: 0; color: var(--brand); font-weight: 500; font-size: 15px; line-height: 22px; }
 .sheet-scroll { max-height: 56vh; }
 .detail-image { display: block; width: 100%; height: min(28vh, 250px); margin-bottom: 12px; }
-.voucher-detail { height: min(23vh, 270px, calc(50vw - var(--gutter))); }
-.voucher-row { display: flex; justify-content: space-between; align-items: baseline; margin-top: 12px; font-weight: 600; }
-.voucher-options { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
-.shop .voucher-option {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1 0 22%;
-  min-width: 0;
-  min-height: 44px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--ink);
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 22px;
-}
 .spec-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .shop .spec-option {
   display: flex;
@@ -217,7 +195,7 @@
 }
 .spec-price { font-size: 13px; line-height: 19px; font-weight: 500; }
 .shop .spec-option[disabled], .shop .step[disabled] { color: var(--muted); background: var(--surface-soft); }
-.shop .voucher-option.chosen, .shop .spec-option.chosen {
+.shop .spec-option.chosen {
   background: var(--brand-soft);
   border-color: var(--brand);
   color: var(--brand-dark);
@@ -252,7 +230,6 @@
 
 @media (max-height: 580px) {
   .detail-image { height: 18vh; margin-bottom: 8px; }
-  .quantity-row, .detail-copy, .voucher-row { margin-top: 8px; }
-  .voucher-options { margin: 8px 0 10px; }
+  .quantity-row, .detail-copy { margin-top: 8px; }
   .shop .total-price + .primary-button { margin-top: 12px; }
 }

@@ -6,13 +6,15 @@ import { Button } from "./ui/button";
 import { isMemberNumber } from "./MemberNumber";
 
 type ServiceOwner = { ownerId: string; ownerName: string; isMine: boolean };
+export type OrderVoucher = { id: string; amount: number; issuedAt: string };
 type AccountSummary = {
   customerId: string;
   memberNo?: string | null;
   points?: number | null;
+  vouchers?: { count: number; total: number };
   storedValue?: { enabled: boolean; balanceFen: number | null };
 };
-type CustomerService = { accountSummary?: AccountSummary; owner: ServiceOwner | null; miniProgramBound?: boolean; isWholesaleCustomer?: boolean };
+type CustomerService = { vouchers?: OrderVoucher[]; accountSummary?: AccountSummary; owner: ServiceOwner | null; miniProgramBound?: boolean; isWholesaleCustomer?: boolean };
 type Snapshot = CustomerService & { key: string; error: string };
 type Lookup = CustomerService & { loading: boolean; error: string; retry: () => void };
 
@@ -38,6 +40,15 @@ export function readOrderCustomerLookup(result: unknown, customerId: string, inc
   const { miniProgramBound, isWholesaleCustomer } = result as { miniProgramBound?: unknown; isWholesaleCustomer?: unknown };
   const service: CustomerService = { owner, miniProgramBound: typeof miniProgramBound === "boolean" ? miniProgramBound : undefined,
     isWholesaleCustomer: isWholesaleCustomer === true };
+  const { vouchers } = result as { vouchers?: OrderVoucher[] };
+  if (vouchers !== undefined) {
+    if (!Array.isArray(vouchers) || vouchers.some(r => !r || typeof r.id !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(r.id) || ![10, 50, 88, 100, 200, 500, 1000].includes(r.amount) ||
+      !Number.isFinite(Date.parse(r.issuedAt))) || new Set(vouchers.map(r => r.id)).size !== vouchers.length) {
+      throw new Error("抵扣券信息不完整，请刷新重试。");
+    }
+    service.vouchers = vouchers;
+  }
   if (!includeAccount) return service;
 
   // A missing key is permission-restricted. A null value means a confirmed absence.
@@ -45,6 +56,8 @@ export function readOrderCustomerLookup(result: unknown, customerId: string, inc
   const invalid = "客户会员信息不完整，请重试。";
   if (typeof miniProgramBound !== "boolean" || !accountSummary || accountSummary.customerId !== customerId) throw new Error(invalid);
   const { memberNo, points, storedValue } = accountSummary;
+  if (accountSummary.vouchers !== undefined && (!isNonnegativeInteger(accountSummary.vouchers?.count)
+    || !isNonnegativeInteger(accountSummary.vouchers?.total))) throw new Error(invalid);
   if (memberNo !== undefined && (miniProgramBound ? !isMemberNumber(memberNo) : memberNo !== null)) throw new Error(invalid);
   if (points !== undefined && (miniProgramBound ? !isNonnegativeInteger(points) : points !== null)) throw new Error(invalid);
   if (storedValue !== undefined && (typeof storedValue?.enabled !== "boolean" ||
@@ -53,11 +66,11 @@ export function readOrderCustomerLookup(result: unknown, customerId: string, inc
 }
 
 /** Only fetch when selecting a customer. Unchanged historical links keep the order's original owner. */
-export function useOrderCustomerService(customerId: string, scope: string, includeAccount = false): Lookup {
+export function useOrderCustomerService(customerId: string, scope: string, includeAccount = false, includeVouchers = false): Lookup {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [revision, setRevision] = useState(0);
   const sessionKey = captureNewCustomerSession()?.key;
-  const key = JSON.stringify([customerId, scope, sessionKey, revision, includeAccount]);
+  const key = JSON.stringify([customerId, scope, sessionKey, revision, includeAccount, includeVouchers]);
   useEffect(() => {
     setSnapshot(null);
     if (!customerId || !sessionKey) return;
@@ -71,7 +84,7 @@ export function useOrderCustomerService(customerId: string, scope: string, inclu
     }, 15000);
     void (async () => {
       try {
-        const response = await fetch(`/api/customers/service-owners?customerId=${encodeURIComponent(customerId)}${includeAccount ? "&include=account" : ""}`, {
+        const response = await fetch(`/api/customers/service-owners?customerId=${encodeURIComponent(customerId)}${includeAccount ? "&include=account" : includeVouchers ? "&include=vouchers" : ""}`, {
           headers: authJsonHeaders(), cache: "no-store", signal: controller.signal,
         });
         const result = await response.json().catch(() => null);
@@ -84,13 +97,14 @@ export function useOrderCustomerService(customerId: string, scope: string, inclu
       } finally { window.clearTimeout(timeout); }
     })();
     return () => { window.clearTimeout(timeout); controller.abort(); };
-  }, [key, customerId, sessionKey, includeAccount]);
+  }, [key, customerId, sessionKey, includeAccount, includeVouchers]);
   const matching = snapshot?.key === key ? snapshot : null;
   return {
     loading: Boolean(customerId && sessionKey && !matching),
     error: customerId && !sessionKey ? "登录已过期，请重新登录。" : matching?.error || "",
     owner: matching?.owner ?? null,
     accountSummary: matching?.accountSummary,
+    vouchers: matching?.vouchers,
     miniProgramBound: matching?.miniProgramBound,
     isWholesaleCustomer: matching?.isWholesaleCustomer,
     retry: () => setRevision(value => value + 1),

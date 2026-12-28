@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "我的券包",
+  "navigationBarBackgroundColor": "#fcfdfc",
+  "navigationBarTextStyle": "black",
+  "enablePullDownRefresh": true
+}

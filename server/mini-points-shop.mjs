@@ -1,5 +1,8 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 
+import { VOUCHER_USAGE_SCHEMA } from "./customer-vouchers.mjs";
+
+const walletPath = "/api/customers/vouchers";
 const staffPath = "/api/customers/points-shop";
 const miniPath = "/api/mini/points-shop";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -63,6 +66,7 @@ export const POINTS_SHOP_SCHEMA = `
   ALTER TABLE mini_points_redemptions ADD COLUMN IF NOT EXISTS voucher_amount INTEGER
     CHECK (voucher_amount IS NULL OR (quantity=1 AND variant_name IS NULL AND voucher_amount IN (${VOUCHER_AMOUNTS.join(",")})
       AND points = voucher_amount * ${POINTS_PER_YUAN}));
+  ${VOUCHER_USAGE_SCHEMA}
 `;
 
 function fail(statusCode, message) {
@@ -148,7 +152,7 @@ export function normalizeShopItem(body) {
   let voucherAmounts;
   if (amounts !== undefined) {
     if (!body.id || !Array.isArray(amounts) || !amounts.length || amounts.length > VOUCHER_AMOUNTS.length
-      || body.imageData !== undefined) fail(400, "请在抵扣券商品内选择固定面额");
+      || body.imageData !== undefined) fail(400, "请在券包内选择固定面额");
     voucherAmounts = VOUCHER_AMOUNTS.filter(value => amounts.includes(value));
     if (amounts.length !== voucherAmounts.length || body.points !== voucherAmounts[0] * POINTS_PER_YUAN) {
       fail(400, "抵扣券仅支持固定面额，每元需 100 积分");
@@ -174,14 +178,21 @@ function normalizeRedemption(body) {
   return { ...body, quantity };
 }
 
+// Default instructions are part of the wallet UI. Preserve staff-authored notes only.
+const voucherBoilerplate = new Set([
+  "确认后扣除积分，客服将与你确认发放。",
+  "确认兑换后立即到账，每单限用一张，由客服建单时抵扣商品金额。",
+]);
+
 function redemption(row) {
   return { id: row.id, itemId: row.item_id, itemName: row.item_name, points: row.points,
     quantity: row.quantity, ...(row.variant_name ? { variantName: row.variant_name } : {}),
-    ...(row.voucher_amount != null ? { voucherAmount: row.voucher_amount } : {}),
+    ...(row.voucher_amount != null ? { voucherAmount: row.voucher_amount,
+      ...(row.used_at ? { usedAt: row.used_at, orderNo: row.order_no } : {}) } : {}),
     status: row.status, createdAt: row.created_at, completedAt: row.completed_at, note: row.note };
 }
 
-export function createPointsShop({ pool, stateId, appId, ensure, readPoints, readJson, sendJson, refreshAuth, hasPermission }) {
+export function createPointsShop({ pool, stateId, appId, ensure, readPoints, readJson, sendJson, refreshAuth, hasPermission, visibleSiteIdsForAccount }) {
   async function transaction({ write, staff }, action) {
     await ensure();
     const client = await pool.connect();
@@ -189,7 +200,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
       await client.query("BEGIN");
       // Share the same serialization boundary as order updates, refunds, gifts and relinks.
       const { rows: [state] } = await client.query(`SELECT data->'customers' AS customers
-        ${staff ? ", data->'personnel' AS personnel" : ""}
+        ${staff ? ", data->'personnel' AS personnel, data->'sites' AS sites" : ""}
         FROM app_state WHERE id=$1 ${write ? "FOR UPDATE" : "FOR SHARE"}`, [stateId]);
       if (!state) fail(409, "系统尚未初始化");
       const value = await action(client, state);
@@ -201,14 +212,15 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     } finally { client.release(); }
   }
 
-  async function items(client, staff) {
+  async function items(client, staff, wallet) {
     const { rows } = await client.query(`SELECT id, name, category, description, points, stock, enabled, sort_order, revision, image_id, voucher_amounts, variants
-      FROM mini_points_shop_items WHERE state_id=$1 AND ($2 OR enabled)
-      ORDER BY sort_order, updated_at DESC, id`, [stateId, staff]);
+      FROM mini_points_shop_items WHERE state_id=$1 AND ($2 OR enabled) AND (voucher_amounts IS NOT NULL)=$3
+      ORDER BY sort_order, updated_at DESC, id`, [stateId, staff, wallet]);
     return rows.map(({ image_id, enabled, sort_order, voucher_amounts, variants, ...item }) => ({
       ...item, imageUrl: image_id ? (staff ? staffPath : miniPath) + "/images/" + image_id : "",
       ...(variants ? { variants } : {}),
-      ...(voucher_amounts ? { voucherAmounts: voucher_amounts } : {}),
+      ...(voucher_amounts ? { voucherAmounts: voucher_amounts,
+        description: voucherBoilerplate.has(item.description.trim()) ? "" : item.description } : {}),
       ...(staff ? { enabled, sortOrder: sort_order } : {}),
     }));
   }
@@ -276,8 +288,11 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
       WHERE state_id=$1 AND id=$2`, [stateId, item.id, delta, item.variants ? JSON.stringify(item.variants) : null]);
   }
 
-  async function customer(current, body) {
+  async function customer(current, body, wallet = false) {
     const request = body === null ? null : normalizeRedemption(body);
+    if (request && (request.voucherAmount !== undefined) !== wallet) {
+      fail(409, wallet ? "请选择一种抵扣券面额" : "抵扣券已移至「我的券包」，请更新小程序后兑换");
+    }
     return transaction({ write: Boolean(request), staff: false }, async (client, state) => {
       const { customerId, memberNo, bindingKey, bindingRevision } = await member(client, state, current);
       if (request && (request.memberNo !== memberNo || request.bindingKey !== bindingKey)) {
@@ -285,11 +300,20 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
       }
       const { points } = (await readPoints(client, [customerId])).get(customerId);
       if (!request) {
-        const { rows } = await client.query(`SELECT * FROM mini_points_redemptions
-          WHERE state_id=$1 AND customer_id=$2 AND member_no=$3 ORDER BY created_at DESC, id LIMIT 100`,
-        [stateId, customerId, memberNo]);
-        return { points, memberNo, bindingKey, items: await items(client, false),
-          redemptions: rows.map(r => ({ ...redemption(r), mutationId: r.mutation_id })) };
+        // Never truncate a customer's unspent vouchers. A relink moves access
+        // to the new archive, never the points or vouchers of the old one.
+        const { rows } = wallet ? await client.query(`SELECT r.*,u.used_at,u.order_no
+          FROM mini_points_redemptions r LEFT JOIN mini_voucher_usages u
+            ON u.state_id=r.state_id AND u.redemption_id=r.id AND u.released_at IS NULL
+          WHERE r.state_id=$1 AND r.customer_id=$2 AND r.voucher_amount IS NOT NULL
+            AND (r.member_no=$3 OR (r.status='fulfilled' AND u.used_at IS NULL))
+          ORDER BY r.created_at DESC, r.id`, [stateId, customerId, memberNo])
+          : await client.query(`SELECT * FROM mini_points_redemptions
+          WHERE state_id=$1 AND customer_id=$2 AND member_no=$3 AND voucher_amount IS NULL
+          ORDER BY created_at DESC, id LIMIT 100`, [stateId, customerId, memberNo]);
+        return { points, memberNo, bindingKey, items: await items(client, false, wallet),
+          redemptions: rows.map(r => r.member_no === memberNo ? { ...redemption(r), mutationId: r.mutation_id }
+            : { ...redemption(r), note: "" }) };
       }
       const { rows: [previous] } = await client.query(`SELECT * FROM mini_points_redemptions
         WHERE state_id=$1 AND mutation_id=$2`, [stateId, request.mutationId]);
@@ -304,12 +328,12 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
       }
       const { rows: [item] } = await client.query(`SELECT id, name, points, revision, stock, voucher_amounts, variants FROM mini_points_shop_items
         WHERE state_id=$1 AND id=$2 AND enabled FOR UPDATE`, [stateId, request.itemId]);
-      if (!item) fail(409, "商品已下架，请刷新商城");
+      if (!item) fail(409, wallet ? "抵扣券暂未开放兑换" : "商品已下架，请刷新商城");
       if (!item.stock) fail(409, "商品已兑完");
       if (item.revision !== request.revision) fail(409, "商品信息或库存已更新，请重新确认");
       const { voucherAmount: amount, variantName, quantity } = request;
       if (item.voucher_amounts ? !item.voucher_amounts.includes(amount) : amount !== undefined) {
-        fail(409, "请刷新商城并重新选择商品面额");
+        fail(409, "请刷新后重新选择商品或抵扣券面额");
       }
       const variant = item.variants?.find(v => v.name === variantName);
       if (item.variants ? !variant : variantName !== undefined) fail(409, "请选择有效的商品规格");
@@ -321,10 +345,13 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
       const name = item.name + (option ? " · " + option : "") + (quantity > 1 ? " × " + quantity : "");
       await changeStock(client, item, variantName, -quantity);
       const { rows: [row] } = await client.query(`INSERT INTO mini_points_redemptions
-        (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision,voucher_amount,variant_name,quantity)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+        (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision,voucher_amount,variant_name,quantity,
+         status,completed_at,handled_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
+          CASE WHEN $14 THEN 'fulfilled' ELSE 'pending' END,
+          CASE WHEN $14 THEN clock_timestamp() END, CASE WHEN $14 THEN '系统自动发放' END) RETURNING *`,
       [stateId, randomUUID(), request.mutationId, customerId, memberNo, request.itemId, name, item.revision, cost, bindingRevision,
-        amount ?? null, variantName ?? null, quantity]);
+        amount ?? null, variantName ?? null, quantity, wallet]);
       return { redemption: redemption(row), points: points - row.points };
     });
   }
@@ -360,13 +387,13 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     return reasons;
   }
 
-  async function review(client, state, id, body, actor) {
+  async function review(client, state, id, body, actor, wallet) {
     fields(body, ["action", "note"]);
     if (!["fulfilled", "cancelled"].includes(body.action)) fail(400, "请选择发放或取消");
     const note = string(body.note, 200, "备注", body.action === "cancelled");
     const { rows: [row] } = await client.query(`SELECT * FROM mini_points_redemptions
       WHERE state_id=$1 AND id=$2 FOR UPDATE`, [stateId, id]);
-    if (!row) fail(404, "找不到兑换记录");
+    if (!row || (row.voucher_amount != null) !== wallet) fail(404, "找不到兑换记录");
     if (row.status !== "pending") {
       if (row.status === body.action && row.handled_by_id === String(actor.id) && row.note === note) return;
       fail(409, "兑换已处理，请刷新记录");
@@ -385,15 +412,20 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     [stateId, id, body.action, actor.name || actor.username, String(actor.id), note]);
   }
 
-  async function list(client, state, canManage) {
-    const { rows } = await client.query(`(SELECT * FROM mini_points_redemptions WHERE state_id=$1 AND status='pending'
-        ORDER BY created_at DESC)
-      UNION ALL (SELECT * FROM mini_points_redemptions WHERE state_id=$1 AND status<>'pending'
-        ORDER BY completed_at DESC LIMIT 200)`, [stateId]);
+  async function list(client, state, canManage, wallet, actor) {
+    const sites = wallet && (canManage || ["create", "update", "delete"].some(action => hasPermission(actor, "orders", action)))
+      ? visibleSiteIdsForAccount(actor, state) : [];
+    const { rows } = await client.query(`SELECT r.*,u.used_at,
+        CASE WHEN u.site_id=ANY($3::text[]) THEN u.order_no ELSE '' END AS order_no FROM (
+        (SELECT * FROM mini_points_redemptions WHERE state_id=$1 AND (voucher_amount IS NOT NULL)=$2 AND status='pending')
+        UNION ALL (SELECT * FROM mini_points_redemptions WHERE state_id=$1 AND (voucher_amount IS NOT NULL)=$2 AND status<>'pending'
+          ORDER BY completed_at DESC LIMIT 200)
+      ) r LEFT JOIN mini_voucher_usages u ON u.state_id=r.state_id AND u.redemption_id=r.id AND u.released_at IS NULL
+      ORDER BY (r.status='pending') DESC,COALESCE(r.completed_at,r.created_at) DESC,r.id`, [stateId, wallet, sites]);
     const names = new Map();
     const blocks = await fulfillmentBlocks(client, state, rows);
     for (const c of state.customers ?? []) if (c?.id) names.set(c.id, names.has(c.id) ? "" : c.name);
-    return { items: await items(client, true), canManage,
+    return { items: await items(client, true, wallet), canManage,
       redemptions: rows.map(r => ({
         ...redemption(r), memberNo: r.member_no, customerId: r.customer_id,
         customerName: names.get(r.customer_id) || "", handledBy: r.handled_by ?? "", blockReason: blocks.get(r.id) || "",
@@ -411,14 +443,15 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
   // Public images are limited to currently listed items. Staff previews use a
   // separate authenticated route. No arbitrary paths or third-party URLs.
   async function handle(req, res, url, staff) {
-    const prefix = staff ? staffPath : miniPath;
     const path = url.pathname;
-    const picture = path.startsWith(prefix + "/images/");
+    const wallet = staff && (path === walletPath || path.startsWith(walletPath + "/"));
+    const prefix = wallet ? walletPath : staff ? staffPath : miniPath;
+    const picture = !wallet && path.startsWith(prefix + "/images/");
     if (staff ? path !== prefix && !path.startsWith(prefix + "/") : !picture) return false;
     const reply = (status, data) => sendJson(req, res, status, data, { "Cache-Control": "no-store, private" });
     try {
       const saveItem = path === prefix + "/items" && req.method === "POST";
-      const decision = req.method === "POST" && /^\/api\/customers\/points-shop\/redemptions\/([^/]+)\/review$/.exec(path);
+      const decision = req.method === "POST" && /^\/redemptions\/([^/]+)\/review$/.exec(path.slice(prefix.length));
       if (url.search || !(req.method === "GET" && (picture || path === prefix) ||
         saveItem || (decision && valid(uuid, decision[1])))) fail(404, "接口不存在");
       const authorize = actor => {
@@ -434,14 +467,15 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
       } else {
         authorize(req.auth?.account);
         const input = saveItem ? normalizeShopItem(await readJson(req, 145000)) : decision ? await readJson(req, 2048) : null;
+        if (saveItem && !!input.voucherAmounts !== wallet) fail(409, "请在对应的商城或券包中管理");
         result = await transaction({ write: Boolean(input), staff: true }, async (client, state) => {
           refreshAuth(req, state);
           const actor = req.auth.account;
           const admin = authorize(actor);
           if (picture) return image(client, path.slice(prefix.length + "/images/".length), true);
-          if (!input) return list(client, state, admin);
+          if (!input) return list(client, state, admin, wallet, actor);
           if (saveItem) await save(client, input, actor);
-          else await review(client, state, decision[1], input, actor);
+          else await review(client, state, decision[1], input, actor, wallet);
           return {};
         });
       }
@@ -453,7 +487,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     } catch (error) {
       const expected = Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode < 500;
       if (!expected) console.error("[points-shop]", error.code || error.name);
-      reply(expected ? error.statusCode : 503, { ok: false, error: expected ? error.message : "积分商城暂不可用，请稍后重试" });
+      reply(expected ? error.statusCode : 503, { ok: false, error: expected ? error.message : wallet ? "券包暂不可用，请稍后重试" : "积分商城暂不可用，请稍后重试" });
     }
     return true;
   }

@@ -6,6 +6,7 @@
     "pages/detail/index",
     "pages/account/index",
     "pages/points-shop/index",
+    "pages/vouchers/index",
     "pages/privacy/index"
   ],
   "window": {

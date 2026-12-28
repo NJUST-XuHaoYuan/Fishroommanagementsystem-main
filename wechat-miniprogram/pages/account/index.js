@@ -204,13 +204,15 @@ Page({
   },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
-  onPointsShopTap() {
+  onPointsShopTap() { this.openMemberPage("points-shop", "积分商城"); },
+  onVouchersTap() { this.openMemberPage("vouchers", "我的券包"); },
+  openMemberPage(path, title) {
     const { customer, membership, checking, savingProfile } = this.data;
     if (!customer || checking || savingProfile || membership?.status !== "active" || this.openingShop) return;
     this.openingShop = true;
     wx.navigateTo({
-      url: "/pages/points-shop/index",
-      fail: () => wx.showToast({ title: "暂时无法打开积分商城", icon: "none" }),
+      url: "/pages/" + path + "/index",
+      fail: () => wx.showToast({ title: "暂时无法打开" + title, icon: "none" }),
       complete: () => { this.openingShop = false; }
     });
   },

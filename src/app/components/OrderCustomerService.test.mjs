@@ -17,6 +17,29 @@ const owner = { ownerId: "sales", ownerName: "销售甲", isMine: true };
 const binding = { customerId: "customer", ...owner };
 const lookup = (overrides = {}) => ({ owner, loading: false, error: "", retry() {}, ...overrides });
 
+test("voucher picker is optional, deduplicates face values and blocks invalid amounts and stale choices", async () => {
+  const { OrderVoucherPicker, voucherBlock } = await server.ssrLoadModule("/src/app/components/OrderVoucherPicker.tsx");
+  const rows = [200, 88, 50, 50, 10].map((amount, i) => ({
+    id: "12345678-1234-4567-abcd-123456789ab" + i, amount, issuedAt: "2026-12-28T01:00:00Z",
+  }));
+  const read = vouchers => service.readOrderCustomerLookup({ ok: true, bindings: [binding], vouchers }, "customer");
+  assert.deepEqual(read(rows).vouchers, rows);
+  for (const bad of [[...rows, rows[0]], null, [{ ...rows[0], amount: 25 }], [{ ...rows[0], id: "" }]]) {
+    assert.throws(() => read(bad), /抵扣券/);
+  }
+  assert.equal(voucherBlock(88, 100, 2, 10), "抵扣后须高于最低回厂价");
+  assert.equal(voucherBlock(88, 100.01, 2, 10), "");
+  const view = selected => renderToStaticMarkup(createElement(OrderVoucherPicker, {
+    vouchers: rows, subtotal: 100, discount: 2, floor: 10, loading: false, selected,
+  }));
+  assert.match(view(null), /不使用抵扣券/);
+  assert.match(view(null), /¥200 · 超过可抵商品金额/);
+  assert.match(view(null), /¥50 · 2 张/);
+  assert.equal(view(null).match(/¥50/g)?.length, 1);
+  assert.match(view({ ...rows[2], id: "stale" }), /原选抵扣券已不可用/);
+  assert.match(view(rows[1]), /role="alert"/);
+});
+
 test("a successful empty lookup is the only way to establish that no customer owner exists", () => {
   assert.equal(service.readCustomerService({ ok: true, bindings: [] }, "customer"), null);
   assert.deepEqual(service.readCustomerService({ ok: true, bindings: [binding] }, "customer"), owner);
