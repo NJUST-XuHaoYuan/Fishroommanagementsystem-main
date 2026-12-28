@@ -5,23 +5,15 @@
   overflow-wrap: anywhere;
 }
 
-/* The same 100:58 engraving as the account cover, printed at half scale. */
 .shop-balance {
-  position: relative;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  height: min(29vw, 174px);
+  height: min(33.333vw, 200px);
   color: var(--engraving);
 }
 
-.shoal { position: absolute; top: 0; width: 18%; height: 100%; overflow: hidden; }
-.shoal-left { left: 0; }
-.shoal-right { right: 0; }
-.print { position: absolute; top: 0; width: 277.778%; height: 100%; }
-.shoal-left .print { left: 0; }
-.shoal-right .print { right: 0; }
+.shop-fish { display: block; width: 50%; height: 100%; }
+.balance-copy { flex: 1; min-width: 0; text-align: center; }
 
 .balance-title {
   font-family: var(--display);
@@ -29,8 +21,15 @@
   letter-spacing: 0.14em;
   font-weight: 600;
 }
-.balance-total { max-width: 62%; margin-top: 2px; font-weight: 700; font-size: min(9vw, 40px); line-height: 1.2; text-align: center; }
-.balance-total.long-total { font-size: min(6vw, 28px); }
+.balance-total {
+  margin-top: 4px;
+  /* Fit the formatted balance, including thousands separators, in the right half. */
+  font-size: min(9vw, 42px, calc(76vw / var(--characters)), calc(456px / var(--characters)));
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 .shop-tabs {
   position: sticky;
   top: 48px;

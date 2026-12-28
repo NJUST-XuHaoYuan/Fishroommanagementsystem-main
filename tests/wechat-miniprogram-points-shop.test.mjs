@@ -76,6 +76,24 @@ test("active memberships, with or without a stored balance, get one live shop ro
   assert.deepEqual(navigated, ["/pages/points-shop/index"]);
 });
 
+test("the shop tabs are sufficient to return from empty history without a second product button", async () => {
+  const template = await read("pages/points-shop/index.wxml");
+  assert.match(template, /还没有兑换记录/);
+  assert.equal(template.match(/data-tab="items"/g)?.length, 1);
+  assert.match(template, /class="shop-tab [^>]*data-tab="items" bindtap="onTabTap"/);
+  assert.doesNotMatch(template, /查看兑换商品/);
+  const { page, open, requests } = harness();
+  await open();
+  const switchTo = tab => page.onTabTap({ currentTarget: { dataset: { tab } } });
+  switchTo("records");
+  assert.equal(page.data.tab, "records");
+  assert.equal(page.data.records.length, 0);
+  switchTo("items");
+  assert.equal(page.data.tab, "items");
+  assert.equal(page.data.items[0].id, product.id);
+  assert.equal(requests.length, 1);
+});
+
 test("the shop never silently logs in or displays an earlier session's response", async () => {
   const { page, requests, login, reply } = harness();
   await page.onShow();

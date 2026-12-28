@@ -3,10 +3,11 @@
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
   </view>
   <view class="shop-balance">
-    <view class="shoal shoal-left" aria-hidden="true"><image class="print" src="/assets/stored-engraving.jpg" mode="scaleToFill" /></view>
-    <view class="balance-title">可用积分</view>
-    <view class="balance-total {{points && points.length > 11 ? 'long-total' : ''}}">{{points === null ? '—' : points}}</view>
-    <view class="shoal shoal-right" aria-hidden="true"><image class="print" src="/assets/stored-engraving.jpg" mode="scaleToFill" /></view>
+    <image class="shop-fish" src="/assets/shop-017.jpg" mode="aspectFit" aria-hidden="true" />
+    <view class="balance-copy">
+      <view class="balance-title">可用积分</view>
+      <view class="balance-total" style="--characters: {{points ? points.length : 1}};">{{points === null ? '—' : points}}</view>
+    </view>
   </view>
   <view class="shop-tabs">
     <button class="shop-tab {{tab === 'items' ? 'current' : ''}}" size="mini" data-tab="items" bindtap="onTabTap"
@@ -43,10 +44,7 @@
       </button>
     </block>
     <block wx:else>
-      <view wx:if="{{!records.length}}" class="shop-state">
-        <view class="empty-title">还没有兑换记录</view>
-        <button class="primary-button" data-tab="items" bindtap="onTabTap" size="mini">查看兑换商品</button>
-      </view>
+      <view wx:if="{{!records.length}}" class="shop-state">还没有兑换记录</view>
       <view wx:for="{{records}}" wx:key="id" class="shop-record">
         <view class="record-heading">
           <view class="item-name">{{item.itemName}}</view>
