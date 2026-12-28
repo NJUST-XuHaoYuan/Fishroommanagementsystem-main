@@ -1875,7 +1875,7 @@ function OrderRefundDialog({
     if (selectRefundMethod && !selectedRefundMethod) return setError("请选择本笔退款的出账方式和账户");
     if (!refundChannel || !refundAccount) return setError("该订单的付款方式尚未配置收款账户，请联系管理员处理");
     const confirmed = confirmWrite(
-      "登记退款",
+      "确认已完成实际退款并登记这笔出账？",
       platformRefund
         ? `登记订单「${order.orderNo}」的平台退款 ¥${draft.amount.toFixed(2)}，后续由财务结合平台账单核销。`
         : `登记订单「${order.orderNo}」的账户退款 ¥${draft.amount.toFixed(2)}，后续由财务核对独立出账。`
@@ -4753,7 +4753,7 @@ function OrderDetailDialog({
     if (order.status === "completed") { toast.error("已完成订单不能退商品"); return false; }
     if (order.status === "cancelled") { toast.error("已取消订单不能退商品"); return false; }
     if (shippedItemIds.has(returnItem.stockItemId)) { toast.error("该商品已出库或已发货，不能从订单中移除"); return false; }
-    if (!confirmWrite("修改", "将从订单中移除该商品，并同步调整订单应收。")) return false;
+    if (!confirmWrite("确认退回这件商品？", "将从订单中移除该商品，并同步调整订单应收。")) return false;
     setReturnSaving(true);
     try {
       const result = await postOrderApi("orders/return-item", {
@@ -4830,7 +4830,7 @@ function OrderDetailDialog({
     if (!permission.requirePermission("update")) return;
     if (["completed", "cancelled"].includes(order.status)) return toast.error("已完成或已取消订单不能修改签收状态");
     if (shipmentFulfillmentState(shipment)?.pending) return toast.error("此单实际履约信息尚未核实，请由管理员在“更正发货与签收时间”中核对后再确认收货。");
-    if (!confirmWrite("修改", "将该发货单状态改为已签收。")) return;
+    if (!confirmWrite("确认客户已正常收到这批鱼？", "将本次发货标记为已签收。")) return;
     shipmentFeeRequestSequence.current += 1;
     try {
       const result = await postOrderApi("shipments/deliver", { shipmentId: shipment.id }, state);
@@ -4850,7 +4850,7 @@ function OrderDetailDialog({
     }
     const payload = actualShippingFeePayload(shipment, actualShippingFee, !!(order.shippingSettlementTiming || order.shippingSettlementVersion === 1));
     if (!payload) throw new Error(`实际运费必须在 ${(order.shippingSettlementTiming || order.shippingSettlementVersion === 1) ? "0" : "0.01"} 至 100000 元之间，且最多保留两位小数`);
-    if (!confirmWrite("修改", `将发货单实际运费更新为 ¥${payload.actualShippingFee.toFixed(2)}。`)) return false;
+    if (!confirmWrite("确认保存实际运费？", `将发货单实际运费更新为 ¥${payload.actualShippingFee.toFixed(2)}。`)) return false;
 
     const requestSequence = ++shipmentFeeRequestSequence.current;
     const result = await postOrderApi("shipments/actual-shipping-fee", payload);
@@ -4901,7 +4901,11 @@ function OrderDetailDialog({
     if (shipment.status !== "outbound") return toast.error("只有已出库的商品可以确认发货");
     if (shipmentFulfillmentState(shipment)?.shippingTimePending) return toast.error("实际发货时间尚未核实，请管理员先在“更正发货与签收时间”中核对。");
     if (shipment.shipMethod === "pickup" ? packingVideos.length < 1 : packingProof.length < 2) return toast.error(shipment.shipMethod === "pickup" ? "请至少上传 1 段打包前鱼只视频" : "请至少上传 2 张打包凭证");
-    if (!confirmWrite(shipment.shipMethod === "pickup" ? "确认自提" : "发货", shipment.shipMethod === "pickup" ? "将保存打包前视频，并确认客户已自提。" : "将保存打包照片，并把该出库单改为已发货。")) return;
+    const pickup = shipment.shipMethod === "pickup";
+    if (!confirmWrite(
+      pickup ? "确认客户已取走这批鱼？" : "确认这批鱼已交给承运方？",
+      pickup ? "将保存打包前视频，并将本次出库记为已自提。" : "将保存打包照片，并将本次出库记为已发货。"
+    )) return;
     shipmentFeeRequestSequence.current += 1;
     setShipmentConfirmSaving(true);
     try {
@@ -4936,7 +4940,7 @@ function OrderDetailDialog({
     if (!order) return false;
     if (!requireBusinessUpdate()) return false;
     if (shipment.shipMethod === "pickup") { toast.error("上门自取订单不可报损"); return false; }
-    if (!confirmWrite("修改", result.resolution === "refund" ? "将记录发货报损并调减应收。实际退钱需在收银台另行登记。" : "将发货单报损并选择库存鱼补发。")) return false;
+    if (!confirmWrite("确认提交本次报损处理？", result.resolution === "refund" ? "将记录发货报损并调减应收。实际退钱需在收银台另行登记。" : "将发货单报损并选择库存鱼补发。")) return false;
     try {
       const response = await postOrderApi("shipments/damage", {
         shipmentId: shipment.id,
@@ -4983,7 +4987,7 @@ function OrderDetailDialog({
       : proofSummary.pendingProofAmount > 0 ? "付款凭证尚待财务核验，允许发货；核验通过后才确认到账。" : "收款已核销。";
     const confirmDetail = standardConfirmDetail + proofNotice + (transferDispatch
       ? `其中 ${transferDispatch.items.length} 条移缸在途鱼将从${dispatchSiteName}直接出库，结束在途，不登记签收入缸。` : "");
-    if (!confirmWrite("出库", confirmDetail)) return false;
+    if (!confirmWrite("确认生成本次出库单？", confirmDetail)) return false;
     try {
       const result = await postOrderApi("shipments/outbound", {
         orderId: order.id,
@@ -7224,7 +7228,7 @@ function PaymentClaimDialog({
   const claimStatement = async (statement: OwnerPaymentCandidate, orderId: string) => {
     if (savingKey || !canClaimOrder(orderId)) return toast.error("只能认领自己负责的订单，或由管理员处理");
     const order = statement.candidates.find((candidate) => candidate.orderId === orderId);
-    if (!order || !confirmWrite("认领", `确认流水 ${statement.externalTransactionNo || "无编号"} 的 ¥${statement.amount.toFixed(2)} 属于订单 ${order.orderNo}。`)) return;
+    if (!order || !confirmWrite("确认认领这笔收款？", `请核对流水 ${statement.externalTransactionNo || "无编号"} 的 ¥${statement.amount.toFixed(2)} 属于订单 ${order.orderNo}。`)) return;
     const key = `${statement.id}-${orderId}`;
     setSavingKey(key);
     try {
