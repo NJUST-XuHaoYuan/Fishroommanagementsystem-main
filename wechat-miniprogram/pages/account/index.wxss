@@ -78,7 +78,7 @@
   .login-form .login-consent .login-privacy-link { font-size: 13px; }
 }
 
-/* Keep the lettering aligned with the divider on the 100:58 eight-fish print. */
+/* Center the brand and membership status between the two groups of fish. */
 .account-plate {
   position: relative;
   display: flex;
@@ -101,7 +101,7 @@
 
 .account-plate .account-brand-name {
   position: absolute;
-  top: 54.67%;
+  top: 56%;
   white-space: nowrap;
   font-size: min(6.43vw, 38.58px);
   line-height: 1.25;
@@ -111,7 +111,7 @@
 
 .account-status {
   position: absolute;
-  top: 78.08%;
+  top: 75.5%;
   color: var(--brand-dark);
   font-family: var(--display);
   white-space: nowrap;
