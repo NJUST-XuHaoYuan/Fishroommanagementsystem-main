@@ -59,17 +59,46 @@
         </view>
         <view class="points-summary">
           <text>当前积分</text>
-          <text class="points-total">{{membership.points}} 分</text>
+          <text class="points-total">{{membership.pointsText}} 分</text>
         </view>
         <view class="member-links">
-          <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{savingProfile}}">
-            <view class="bag-symbol" aria-hidden="true"></view>
-            <text>积分商城</text><text class="row-arrow" aria-hidden="true">›</text>
+          <button class="shop-link" size="mini" bindtap="onHistoryTap" disabled="{{savingProfile || checkingIn}}">
+            <view class="link-symbol"><view class="record-symbol" aria-hidden="true"></view></view>
+            <text>积分记录</text>
           </button>
-          <button class="shop-link" size="mini" bindtap="onVouchersTap" disabled="{{savingProfile}}">
-            <view class="ticket-symbol" aria-hidden="true"></view>
-            <text>我的券包</text><text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text><text class="row-arrow" aria-hidden="true">›</text>
+          <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{savingProfile || checkingIn}}">
+            <view class="link-symbol"><view class="bag-symbol" aria-hidden="true"></view></view>
+            <text>积分商城</text>
           </button>
+          <button class="shop-link" size="mini" bindtap="onVouchersTap" disabled="{{savingProfile || checkingIn}}">
+            <view class="link-symbol">
+              <view class="ticket-symbol" aria-hidden="true"></view>
+              <text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text>
+            </view>
+            <text>我的券包</text>
+          </button>
+        </view>
+      </view>
+      <view wx:if="{{membership.checkIn}}" class="daily">
+        <view class="daily-row">
+          <view class="daily-copy">
+            <view class="daily-title" role="heading">每日签到<text wx:if="{{membership.checkIn.days && !checkInError && !membership.checkIn.limited}}" class="streak">已连签 {{membership.checkIn.days}} 天</text></view>
+            <view class="daily-hint" role="status">{{checkInError || membership.checkIn.hint}}</view>
+          </view>
+          <button wx:if="{{checkingIn || checkInError || (!membership.checkIn.claimed && !membership.checkIn.limited)}}"
+            class="claim" size="mini" bindtap="onCheckInTap" disabled="{{checkingIn || savingProfile || busy}}">
+            {{checkingIn ? '确认中…' : checkInError ? '重新查询' : '签到领 ' + membership.checkIn.reward + ' 分'}}
+          </button>
+          <view wx:else class="claimed" role="status">
+            <text>今日已签</text><text wx:if="{{!membership.checkIn.limited}}"> +{{membership.checkIn.reward}} 分</text>
+          </view>
+        </view>
+        <view wx:if="{{!checkInError && !membership.checkIn.limited}}" class="reward-track">
+          <view wx:for="{{membership.checkIn.steps}}" wx:key="amount" class="reward-step {{item.done ? 'earned' : item.current ? 'today' : ''}}"
+            aria-label="{{item.label + '，' + item.amount + ' 积分' + (item.done ? '，已领取' : item.current ? '，今日可领' : '')}}">
+            <view class="reward-value">+{{item.amount}}</view>
+            <text class="reward-label">{{item.label}}</text>
+          </view>
         </view>
       </view>
       <view class="profile-section">
@@ -92,7 +121,7 @@
           </view>
           <view class="profile-note">保存后将同步到海洋森林客户档案。已有订单如需变更收货信息，请联系客服确认。</view>
           <view wx:if="{{profileError}}" class="account-error" role="alert">{{profileError}}</view>
-          <button class="account-primary {{savingProfile ? 'is-disabled' : ''}}" form-type="submit" loading="{{savingProfile}}" disabled="{{savingProfile}}">{{savingProfile ? '正在保存' : '保存修改'}}</button>
+          <button class="account-primary {{savingProfile ? 'is-disabled' : ''}}" form-type="submit" loading="{{savingProfile}}" disabled="{{savingProfile || checkingIn}}">{{savingProfile ? '正在保存' : '保存修改'}}</button>
         </form>
         <block wx:elif="{{profile}}">
           <view wx:for="{{profileFields}}" wx:key="key" class="profile-row">
@@ -102,17 +131,6 @@
         </block>
         <view wx:elif="{{profileError}}" class="account-error" role="alert">{{profileError}}</view>
         <view wx:else class="membership-copy" role="status">正在读取个人资料</view>
-      </view>
-      <view class="points-heading" role="heading">积分记录</view>
-      <view class="membership-copy">订单完成后按扣除运费的实付金额计分，每满 1 元得 1 分。退款核验通过或报损的订单不计积分。</view>
-      <view wx:if="{{!membership.entries.length}}" class="membership-copy">暂无积分记录。</view>
-      <view wx:for="{{membership.entries}}" wx:key="key" class="points-entry">
-        <view class="points-entry-copy">
-          <view class="points-entry-title">{{item.title}}</view>
-          <view wx:if="{{item.reason}}" class="points-reason">{{item.reason}}</view>
-          <text wx:if="{{item.date}}" class="points-date">{{item.date}}</text>
-        </view>
-        <text class="points-delta {{item.points < 0 ? 'points-spent' : ''}}">{{item.points > 0 ? '+' : ''}}{{item.points}} 分</text>
       </view>
     </block>
     <block wx:elif="{{membership && membership.status === 'pending'}}">

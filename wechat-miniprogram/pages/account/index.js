@@ -25,12 +25,24 @@ function validMobile(value) {
   return /^(?:\+86|0086)?1[3-9]\d{9}$/.test(phone) || /^\+(?!86)[1-9]\d{6,14}$/.test(phone);
 }
 
-function pointsEntryTitle({ kind, orderNo }) {
-  if (kind === "gift") return "赠送积分";
-  if (kind === "redeem") return "积分兑换";
-  if (kind === "return") return "兑换取消退回";
-  if (orderNo) return `订单 ${orderNo}`;
-  return kind === "order" ? "订单积分" : "积分调整";
+const rewards = [1, 2, 4, 8, 16, 32];
+const formatPoints = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+function checkInDisplay(value) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value.day) || !/^[a-f0-9]{64}$/.test(value.bindingKey)
+    || !Number.isInteger(value.resetAfterMs) || value.resetAfterMs < 1 || value.resetAfterMs > 86400000
+    || !Number.isSafeInteger(value.days) || value.days < 0 || typeof value.claimed !== "boolean"
+    || typeof value.limited !== "boolean" || (value.claimed && (!value.days || value.limited))
+    || !(value.limited ? value.reward === 0 : rewards.includes(value.reward)) || !rewards.includes(value.tomorrow)) return null;
+  const { claimed, limited, days, reward, tomorrow } = value;
+  const hint = limited ? "同一微信每天可签一次" : claimed ? "明天可领 " + tomorrow + " 分"
+    : days >= 5 ? "已达上限，连签每天领 32 分" : "连续翻倍，每天最高 32 分";
+  return {
+    claimed, limited, days, reward, hint,
+    steps: rewards.map((amount, i) => ({
+      amount, done: i < days, current: !limited && !claimed && amount === reward,
+      label: i === 5 ? "第6天起" : "第" + (i + 1) + "天"
+    }))
+  };
 }
 
 function storedBalanceText(fen) {
@@ -43,16 +55,13 @@ function storedBalanceText(fen) {
 
 function displayMembership(membership) {
   if (!membership) return null;
-  const { storedValue, ...details } = membership;
+  // Old servers still return entries. Only the standalone record page displays those.
+  const { storedValue, entries, checkIn, ...details } = membership;
   if (membership.status !== "active") return { ...details, storedBalanceText: "" };
   const memberNo = typeof membership.memberNo === "string" && /^MF[0-9]{8}$/.test(membership.memberNo) ? membership.memberNo : "";
-  const entries = (membership.entries || []).map((entry, index) => {
-    const timestamp = new Date(entry.createdAt).getTime();
-    const date = Number.isFinite(timestamp) ? new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) : "";
-    const reason = ["gift", "redeem", "return"].includes(entry.kind) && typeof entry.reason === "string" ? entry.reason.trim() : "";
-    return { title: pointsEntryTitle(entry), reason, points: entry.points, date, key: `${entry.orderNo}-${entry.createdAt}-${index}` };
-  });
-  return { ...details, memberNo, entries, storedBalanceText: storedBalanceText(storedValue?.balanceFen) };
+  return { ...details, memberNo, checkIn: checkInDisplay(checkIn),
+    pointsText: Number.isSafeInteger(details.points) && details.points >= 0 ? formatPoints(details.points) : "—",
+    storedBalanceText: storedBalanceText(storedValue?.balanceFen) };
 }
 
 function copyMembershipCode(page, value, label) {
@@ -71,7 +80,7 @@ Page({
     profileFields, ...emptyProfile,
     showCustomerTools, serviceWechatId, serviceName: "", personalService: false, copyingServiceWechat: false,
     customer: null, membership: null,
-    checking: true, busy: false, applying: false, accepted: false, error: "",
+    checking: true, checkingIn: false, checkInError: "", busy: false, applying: false, accepted: false, error: "",
     membershipError: "", ...emptyApplication(), copyingMembershipCode: false
   },
   onShow() { this._contactHidden = false; this.refreshAccount(); },
@@ -80,14 +89,14 @@ Page({
       if (this.data.customer && !this.data.profileDraft) await this.refreshAccount();
     } finally { wx.stopPullDownRefresh(); }
   },
-  onHide() { this._contactHidden = true; clearServiceContact(this); },
-  onUnload() { this._contactHidden = true; this._contactRequest = null; },
+  onHide() { this._contactHidden = true; this.stopCheckIn(); clearServiceContact(this); },
+  onUnload() { this._contactHidden = true; this.stopCheckIn(); this._contactRequest = null; },
   onBackTap() {
     if (this.data.savingProfile) return;
     this.confirmDiscard(() => returnToParent("pages/catalog/index"));
   },
   async refreshAccount() {
-    if (this.refreshingAccount || this.data.busy || this.data.applying || this.data.savingProfile || this.refreshingConflict) {
+    if (this.refreshingAccount || this._activityRequest || this.data.busy || this.data.applying || this.data.savingProfile || this.refreshingConflict) {
       if (this.data.customer) refreshServiceContact(this);
       return;
     }
@@ -113,12 +122,15 @@ Page({
     // Session or login checks can finish after navigation to another page.
     if (!this._contactHidden) refreshServiceContact(this);
     try {
-      const membership = displayMembership(await auth.currentMembership());
+      const result = await auth.currentMembership();
+      const membership = displayMembership(result);
+      this.stopCheckIn();
       const previous = this.data.profile;
       const draft = this.data.profileDraft;
       const resetApplication = membership && membership.status !== "rejected";
-      this.setData({ membership, membershipError: "", ...emptyProfile, ...(resetApplication ? emptyApplication() : {}) });
+      this.setData({ membership, membershipError: "", checkingIn: false, checkInError: "", ...emptyProfile, ...(resetApplication ? emptyApplication() : {}) });
       if (membership?.status === "active") {
+        if (membership.checkIn) this.watchCheckIn(result.checkIn);
         try {
           const profile = await auth.currentProfile();
           // 微信切回前台时先复核绑定，档案未变化才恢复未提交的输入。
@@ -130,20 +142,28 @@ Page({
         } catch (error) {
           if (error.status === 401) throw error;
           // A binding can change between the membership and profile reads.
-          if (error.status === 403 || error.status === 409) this.setData({ "membership.storedBalanceText": "" });
+          if (error.status === 403 || error.status === 409) {
+            this.stopCheckIn();
+            this.setData({ "membership.storedBalanceText": "", "membership.checkIn": null });
+          }
           this.setData({ profileError: error.message || "暂时无法读取个人资料" });
         }
       }
     } catch (error) {
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
-      else this.setData({ ...emptyProfile, membership: null, membershipError: error.message });
+      else {
+        this.stopCheckIn();
+        this.setData({ ...emptyProfile, membership: null, membershipError: error.message });
+      }
     }
   },
   clearAccount(error = "") {
     this._contactRequest = null;
+    this.stopCheckIn();
     this.setData({
       serviceWechatId, serviceName: "", personalService: false,
       ...emptyProfile, customer: null, membership: null, accepted: false, error, membershipError: "",
+      checkingIn: false, checkInError: "",
       ...emptyApplication()
     });
   },
@@ -172,7 +192,7 @@ Page({
   },
   async onProfileSubmit(event) {
     const { customer, membership, profile, profileDraft, savingProfile, busy, checking } = this.data;
-    if (!customer || membership?.status !== "active" || !profile || !profileDraft || savingProfile || busy || checking) return;
+    if (!customer || membership?.status !== "active" || !profile || !profileDraft || savingProfile || busy || checking || this._activityRequest) return;
     const values = event.detail.value;
     const changes = {};
     for (const { key, label, limit } of profileFields) {
@@ -204,11 +224,87 @@ Page({
   },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
+  onHistoryTap() { this.openMemberPage("points-history", "积分记录"); },
+  stopCheckIn() {
+    if (this._midnight) clearTimeout(this._midnight);
+    this._midnight = this._daily = this._activityRequest = null;
+  },
+  watchCheckIn(status) {
+    if (this._contactHidden) return;
+    if (this._midnight) clearTimeout(this._midnight);
+    this._daily = status;
+    // Use the server's time until midnight. Never send a write from a timer.
+    this._midnight = setTimeout(() => this.syncCheckIn(false), status.resetAfterMs + 250);
+  },
+  onCheckInTap() { return this.syncCheckIn(!this.data.checkInError); },
+  async syncCheckIn(submit) {
+    const { membership, customer, savingProfile, checking, busy } = this.data;
+    const daily = this._daily;
+    if (!daily || this._contactHidden || this._activityRequest || !customer || membership?.status !== "active") return;
+    if (savingProfile || checking || busy) {
+      if (!submit) this._midnight = setTimeout(() => this.syncCheckIn(false), 2000);
+      return;
+    }
+    if (submit && (daily.claimed || daily.limited)) return;
+    const request = this._activityRequest = {};
+    const alive = () => this._activityRequest === request && !this._contactHidden;
+    const update = result => {
+      const next = checkInDisplay(result?.checkIn);
+      if (!next || !Number.isSafeInteger(result.points) || result.points < 0) throw new Error("未能核实签到状态");
+      if (result.checkIn.bindingKey !== daily.bindingKey) throw Object.assign(new Error("会员关联已变化"), { status: 409 });
+      this.watchCheckIn(result.checkIn);
+      this.setData({ "membership.checkIn": next, "membership.points": result.points,
+        "membership.pointsText": formatPoints(result.points), checkInError: "" });
+    };
+    this.setData({ checkingIn: true, checkInError: "" });
+    try {
+      if (submit) {
+        try {
+          const result = await auth.checkIn(daily);
+          if (!alive()) return;
+          if (![0, ...rewards].includes(result.credited) ||
+              (result.checkIn?.day === daily.day && (!result.checkIn.claimed && !result.checkIn.limited ||
+                (result.credited && (result.credited !== daily.reward || result.credited !== result.checkIn.reward))))) {
+            throw new Error("未能确认签到结果");
+          }
+          update(result);
+          wx.showToast({ title: result.credited ? "签到成功，获得 " + result.credited + " 积分" : "今天已签到", icon: "none" });
+          return;
+        } catch (error) {
+          if (!alive() || error.status === 401 || error.status === 403) throw error;
+          // A timeout may have happened after COMMIT. Reconcile with a read first.
+        }
+      }
+      const result = await auth.currentMembership();
+      if (!alive()) return;
+      if (result?.status !== "active") throw Object.assign(new Error("会员关联已变化"), { status: 403 });
+      update(result);
+      if (submit) {
+        const status = result.checkIn;
+        const title = status.day !== daily.day ? "日期已更新，请重新签到"
+          : status.claimed || status.limited ? "已确认今天签到成功" : "还未签到成功，请重试";
+        wx.showToast({ title, icon: "none" });
+      }
+    } catch (error) {
+      if (!alive()) return;
+      if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
+      else if (error.status === 403 || error.status === 409) {
+        this.stopCheckIn();
+        this.setData({ checkingIn: false, membership: null, ...emptyProfile });
+        await this.refreshAccount();
+      } else this.setData({ checkInError: "暂时无法确认签到状态" });
+    } finally {
+      if (alive()) {
+        this._activityRequest = null;
+        this.setData({ checkingIn: false });
+      }
+    }
+  },
   onPointsShopTap() { this.openMemberPage("points-shop", "积分商城"); },
   onVouchersTap() { this.openMemberPage("vouchers", "我的券包"); },
   openMemberPage(path, title) {
     const { customer, membership, checking, savingProfile } = this.data;
-    if (!customer || checking || savingProfile || membership?.status !== "active" || this.openingShop) return;
+    if (!customer || checking || savingProfile || this._activityRequest || membership?.status !== "active" || this.openingShop) return;
     this.openingShop = true;
     wx.navigateTo({
       url: "/pages/" + path + "/index",

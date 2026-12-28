@@ -32,23 +32,30 @@ function savedSession() {
 
 function request(path, method = "GET", data, authenticated = false) {
   const session = authenticated ? savedSession() : null;
+  const activity = path === "check-in" || path === "points-history";
   const wallet = path === "vouchers" || path === "vouchers/redeem";
   const shop = wallet || path === "points-shop" || path === "points-shop/redeem";
   if (authenticated && !session) return Promise.reject(Object.assign(new Error("请先微信登录"), { status: 401 }));
   return new Promise((resolve, reject) => wx.request({
     url: buildUrl(`/api/mini/${path}`), method, data, timeout: 12000,
     header: { "Content-Type": "application/json", Accept: "application/json",
+      ...(path === "membership" && method === "GET" ? { "X-Fishroom-Membership": "summary-v1" } : {}),
       ...(session ? { Authorization: `Bearer ${session.token}` } : {}) },
     success(response) {
       const status = Number(response.statusCode);
       const body = response.data || {};
       // Never show another login's member number or profile after switching accounts.
-      if (session && (shop || ["session", "membership", "profile"].includes(path)) && savedSession()?.token !== session.token) {
+      if (session && (activity || shop || ["session", "membership", "profile"].includes(path)) && savedSession()?.token !== session.token) {
         return reject(Object.assign(new Error("登录状态已变更，请重新进入会员中心"), { status: 401 }));
       }
       if (status >= 200 && status < 300 && body.ok === true) return resolve(body);
       // A delayed response for the previous login must not sign out a new one.
       if (status === 401 && session && savedSession()?.token === session.token) clearSession();
+      if (activity) {
+        const message = status >= 400 && status < 500 && status !== 404 && typeof body.error === "string"
+          ? body.error : "积分服务暂不可用，请稍后重试";
+        return reject(Object.assign(new Error(message), { status }));
+      }
       if (shop) {
         const message = typeof body.error === "string" ? body.error : wallet ? "券包暂不可用，请稍后重试" : "积分商城暂不可用，请稍后重试";
         return reject(Object.assign(new Error(message), { status }));
@@ -57,7 +64,12 @@ function request(path, method = "GET", data, authenticated = false) {
       const unavailableMessage = path === "membership" || path === "profile" ? "会员服务暂不可用，请稍后重试" : "账号服务尚未上线，仍可浏览鱼单和咨询客服";
       reject(Object.assign(new Error(unavailable ? unavailableMessage : body.error || "账号服务暂时不可用"), { status }));
     },
-    fail() { reject(new Error("网络连接失败，请稍后重试")); }
+    fail() {
+      if (session && activity && savedSession()?.token !== session.token) {
+        return reject(Object.assign(new Error("登录状态已变更，请重新进入会员中心"), { status: 401 }));
+      }
+      reject(new Error("网络连接失败，请稍后重试"));
+    }
   }));
 }
 
@@ -124,6 +136,14 @@ function currentServiceWechat() {
 async function currentMembership() {
   const result = await request("membership", "GET", undefined, true);
   return result.membership;
+}
+
+function checkIn({ day, bindingKey }) {
+  return request("check-in", "POST", { day, bindingKey }, true);
+}
+
+function pointsHistory(direction, cursor) {
+  return request("points-history", "GET", { direction, ...(cursor ? { cursor } : {}) }, true);
 }
 
 async function currentPointsShop() {
@@ -203,4 +223,4 @@ async function endSession(deleteAccount = false) {
 }
 
 module.exports = { PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership,
-  currentProfile, updateProfile, currentPointsShop, redeemPoints, currentVouchers, redeemVoucher, endSession };
+  currentProfile, updateProfile, checkIn, pointsHistory, currentPointsShop, redeemPoints, currentVouchers, redeemVoucher, endSession };

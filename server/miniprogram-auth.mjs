@@ -56,7 +56,7 @@ export async function exchangeMiniProgramCode({ appId, appSecret, code, fetchImp
 // Customer identities and opaque sessions are separate from staff accounts,
 // staff cookies, app_state, orders and management permissions.
 export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identitySecret = "", readBody,
-  membership, readMembershipBody, profile, serviceContact, pointsShop, fetchImpl = fetch, now = Date.now }) {
+  membership, readMembershipBody, profile, serviceContact, pointsShop, pointActivity, fetchImpl = fetch, now = Date.now }) {
   const configured = /^wx[0-9a-f]{16}$/.test(appId) && Boolean(appSecret) && identitySecret.length >= 32;
   let schemaPromise;
   let rateWindow = 0;
@@ -184,8 +184,18 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
         await membership.ensureSchema(ensureSchema);
         const record = req.method === "POST"
           ? await membership.apply(current.id, await readMembershipBody(req, readBody, 8192))
-          : await membership.customerMembership(current.id, current.tokenHash);
+          : await membership.customerMembership(current.id, current.tokenHash, req.headers["x-fishroom-membership"] === "summary-v1");
         return reply(200, { ok: true, membership: record });
+      }
+      if (pointActivity && path === "/api/mini/check-in" && req.method === "POST") {
+        const current = await session(req);
+        if (url.search) throw new MiniAuthError(400, "签到请求格式不正确");
+        const input = await readMembershipBody(req, readBody, 1024);
+        return reply(200, { ok: true, ...await pointActivity.checkIn(current, input) });
+      }
+      if (pointActivity && path === "/api/mini/points-history" && req.method === "GET") {
+        const current = await session(req);
+        return reply(200, { ok: true, ...await pointActivity.history(current, url.searchParams) });
       }
       if (pointsShop && ((["/api/mini/points-shop", "/api/mini/vouchers"].includes(path) && req.method === "GET")
         || (["/api/mini/points-shop/redeem", "/api/mini/vouchers/redeem"].includes(path) && req.method === "POST"))) {
@@ -216,6 +226,7 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
       return reply(404, { ok: false, error: "接口不存在" });
     } catch (error) {
       const expected = error instanceof MiniAuthError || (["/api/mini/membership", "/api/mini/profile",
+        "/api/mini/check-in", "/api/mini/points-history",
         "/api/mini/points-shop", "/api/mini/points-shop/redeem", "/api/mini/vouchers", "/api/mini/vouchers/redeem"].includes(path)
         && Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500);
       return reply(expected ? (error.status || error.statusCode) : 503,

@@ -74,10 +74,14 @@ test("active memberships, with or without a stored balance, get one live shop ro
   assert.ok(JSON.parse(await read("app.json")).pages.includes("pages/points-shop/index"));
   const template = await read("pages/account/index.wxml");
   assert.match(template, /membership.status === 'active'[\s\S]+当前积分[\s\S]+bindtap="onPointsShopTap"[\s\S]+积分商城/);
-  assert.match(template, /item\.points > 0 \? '\+' : ''/);
+  assert.doesNotMatch(template, /membership\.entries/);
+  const history = harness(await read("pages/points-history/index.js")).account;
+  assert.match(await read("pages/points-history/index.wxml"), /item\.points > 0 \? '\+' : '−'/);
   const entries = ["redeem", "return"].map((kind, i) => ({ kind, reason: product.name, points: i ? 180 : -180, createdAt: exchanged.createdAt }));
   const membership = account.displayMembership({ status: "active", entries });
-  assert.deepEqual(Array.from(membership.entries, e => [e.title, e.reason, e.points]), [
+  assert.equal(membership.entries, undefined);
+  const rows = history.historyPage({ entries, points: 0, nextCursor: "" }).rows;
+  assert.deepEqual(Array.from(rows, e => [e.title, e.reason, e.points]), [
     ["积分兑换", product.name, -180], ["兑换取消退回", product.name, 180]
   ]);
   page.setData({ customer: {}, membership });

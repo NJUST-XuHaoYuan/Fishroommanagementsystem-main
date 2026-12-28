@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
+import { DAILY_CHECKIN_SCHEMA, checkInView, pointBindingKey } from "./mini-points-activity.mjs";
 import { availableVoucherSql } from "./customer-vouchers.mjs";
 import { POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { createMiniPointRequests, MINI_POINT_REQUESTS_SCHEMA } from "./mini-point-requests.mjs";
@@ -64,6 +65,7 @@ const schema = `
   CREATE INDEX IF NOT EXISTS mini_order_point_awards_customer_idx
     ON mini_order_point_awards (state_id, customer_id, created_at DESC);
   ${MINI_GIFT_POINTS_SCHEMA}
+  ${DAILY_CHECKIN_SCHEMA}
   ${POINTS_SHOP_SCHEMA}
   ${MINI_POINT_REQUESTS_SCHEMA}
   ${MINI_MEMBERSHIP_RELINKS_SCHEMA}
@@ -141,20 +143,23 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     return schemaReady;
   }
 
-  async function customerMembership(miniCustomerId, tokenHash) {
-    const { rows: [row] } = await pool.query(`SELECT name, status, reference, customer_id, 'MF' || member_serial::text AS "memberNo"
+  async function customerMembership(miniCustomerId, tokenHash, summaryOnly = false) {
+    const { rows: [row] } = await pool.query(`SELECT name, status, reference, customer_id,
+        COALESCE(extract(epoch FROM reviewed_at)::text, '') AS binding_revision, 'MF' || member_serial::text AS "memberNo"
       FROM mini_memberships WHERE state_id = $1 AND mini_customer_id = $2`, [stateId, miniCustomerId]);
     if (!row) return null;
     const { name, reference, status, customer_id: customerId } = row;
-    const { points, entries } = status === "active"
-      ? (await readPoints(pool, [customerId])).get(customerId)
+    const { points, entries, checkIn } = status === "active"
+      ? (await readPoints(pool, [customerId], summaryOnly ? { checkInFor: miniCustomerId } : { dailyEntries: true })).get(customerId)
       : { points: 0, entries: [] };
-    const membership = { name, reference, status, ...(status === "active" ? { memberNo: row.memberNo } : {}), points, entries };
+    const membership = { name, reference, status, ...(status === "active" ? { memberNo: row.memberNo } : {}),
+      points, ...(summaryOnly ? {} : { entries }) };
     if (status === "active" && tokenHash) {
       // Recheck the session and current binding after reading order points. A
       // concurrent relink must not return the previous archive's money or points.
       const { rows: [linked] } = await pool.query(`
-        SELECT m.customer_id, latest.enabled, latest.balance_fen,
+        SELECT m.customer_id, m.reference, COALESCE(extract(epoch FROM m.reviewed_at)::text, '') AS binding_revision,
+          latest.enabled, latest.balance_fen,
           (SELECT count(*)::int FROM mini_points_redemptions r
             WHERE r.state_id=m.state_id AND r.customer_id=m.customer_id AND ${availableVoucherSql}) AS voucher_count,
           CASE WHEN latest.enabled THEN (
@@ -172,7 +177,10 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
         WHERE c.id=$3 AND s.token_hash=$4 AND s.expires_at > clock_timestamp()`,
       [appId, stateId, miniCustomerId, tokenHash]);
       if (!linked) throw new MembershipError(401, "登录已过期，请重新登录");
-      if (linked.customer_id !== customerId) throw new MembershipError(409, "关联的客户档案已变化，请刷新重试");
+      if (linked.customer_id !== customerId || linked.reference !== row.reference || linked.binding_revision !== row.binding_revision) {
+        throw new MembershipError(409, "关联的客户档案已变化，请刷新重试");
+      }
+      if (summaryOnly) membership.checkIn = checkInView(checkIn, pointBindingKey(tokenHash, stateId, linked));
       if (!linked.unique_archive) throw new MembershipError(409, "客户档案异常，请联系客服核实");
       membership.voucherCount = linked.voucher_count;
       if (linked.enabled) membership.storedValue = { balanceFen: Number(linked.balance_fen) };
@@ -347,6 +355,7 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
     if (!customerIds.length) return false;
     const { rowCount } = await client.query(`SELECT 1 FROM (
       SELECT customer_id FROM mini_customer_point_gifts WHERE state_id = $1 AND customer_id = ANY($2::text[])
+      UNION ALL SELECT customer_id FROM mini_daily_checkins WHERE state_id = $1 AND customer_id = ANY($2::text[])
       UNION ALL SELECT customer_id FROM mini_customer_point_requests WHERE state_id = $1 AND customer_id = ANY($2::text[])
       UNION ALL SELECT customer_id FROM mini_points_redemptions WHERE state_id = $1 AND customer_id = ANY($2::text[])
     ) AS point_history LIMIT 1`, [stateId, customerIds]);

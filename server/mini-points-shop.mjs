@@ -1,4 +1,5 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createPointActivity, pointBindingKey } from "./mini-points-activity.mjs";
 
 import { VOUCHER_USAGE_SCHEMA } from "./customer-vouchers.mjs";
 
@@ -273,8 +274,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     const matches = state.customers?.filter(c => String(c?.id ?? "").trim() === record.customer_id) ?? [];
     if (matches.length !== 1 || matches[0].id !== record.customer_id) fail(409, "客户档案已变化，请联系客服核实");
     const memberNo = "MF" + record.member_serial;
-    const bindingKey = createHmac("sha256", current.tokenHash)
-      .update(JSON.stringify([stateId, record.customer_id, record.reference, record.binding_revision])).digest("hex");
+    const bindingKey = pointBindingKey(current.tokenHash, stateId, record);
     return { customerId: record.customer_id, memberNo, bindingKey, bindingRevision: record.binding_revision };
   }
 
@@ -492,5 +492,5 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     return true;
   }
 
-  return { customer, handle };
+  return { customer, handle, activity: createPointActivity({ stateId, transaction, member, readPoints }) };
 }

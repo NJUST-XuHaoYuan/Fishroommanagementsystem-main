@@ -25,6 +25,7 @@ import { createMiniMemberships, MembershipError, readMembershipBody } from "./mi
 import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembershipRelinkReview } from "./mini-membership-relinks.mjs";
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
 import { useOrderVoucher, releaseOrderVoucher } from "./customer-vouchers.mjs";
+import { DAILY_CHECKIN_SCHEMA } from "./mini-points-activity.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { backfillCustomerApprovals, canReadCustomerApproval, customerApprovalDetail, isCustomerApproval,
   pendingCustomerApprovals, POINT_NOTICE, recordCustomerApproval } from "./customer-approval-notifications.mjs";
@@ -766,6 +767,7 @@ const miniProgramAuth = createMiniProgramAuth({
   readBody,
   membership: miniMemberships,
   pointsShop: pointsShop.customer,
+  pointActivity: pointsShop.activity,
   readMembershipBody,
 });
 
@@ -775,7 +777,7 @@ const jsonHeaders = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "same-origin",
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fishroom-Order-Base, X-Fishroom-Order-Reply, X-Fishroom-Slice, X-Fishroom-Catalog",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fishroom-Order-Base, X-Fishroom-Order-Reply, X-Fishroom-Slice, X-Fishroom-Catalog, X-Fishroom-Membership",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
@@ -9390,7 +9392,7 @@ async function initializeSchema() {
     // Order creation and approval read the active binding while holding the
     // app_state lock. Initialize schemas before acquiring those connections.
     if (miniProgramAppId) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
-    else await pool.query(STORED_VALUE_SCHEMA + POINTS_SHOP_SCHEMA);
+    else await pool.query(STORED_VALUE_SCHEMA + POINTS_SHOP_SCHEMA + DAILY_CHECKIN_SCHEMA);
     await backfillCustomerApprovals(pool, stateId, Boolean(miniProgramAppId));
 }
 

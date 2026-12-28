@@ -86,12 +86,12 @@ async function startFixture(t) {
   child.stdout.on("data", data => { output += data; }); child.stderr.on("data", data => { output += data; });
   for (let attempt = 0; attempt < 100 && !output.includes("Local Fishroom API/static server:"); attempt++) { assert.equal(child.exitCode, null, output); await sleep(50); }
   assert.match(output, /Local Fishroom API\/static server:/);
-  const request = async (path, { token, body, method = body === undefined ? "GET" : "POST" } = {}) => {
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const request = async (path, { token, body, headers = {}, method = body === undefined ? "GET" : "POST" } = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (response.headers.get("content-type") === "image/jpeg") {
       return { status: response.status, image: Buffer.from(await response.arrayBuffer()) };
     }
-    return { status: response.status, body: await response.json() };
+    return { status: response.status, body: await response.json(), cache: response.headers.get("cache-control") };
   };
   const tokens = {};
   for (const role of ["pricing-admin", "pricing-editor", "pricing-viewer", "review-admin", "revocable-admin", "revocable-editor"]) {
@@ -119,12 +119,18 @@ async function startFixture(t) {
       assert.equal(waiting, operations.length, "HTTP routes must reach actual PostgreSQL lock contention"); observedLockWaits += waiting;
       if (transform) {
         const current = (await client.query("SELECT data FROM app_state WHERE id='main'")).rows[0].data;
-        await client.query("UPDATE app_state SET data=$1::jsonb WHERE id='main'", [JSON.stringify(transform(current))]);
+        await client.query("UPDATE app_state SET data=$1::jsonb WHERE id='main'", [JSON.stringify(await transform(current))]);
       }
       await client.query("COMMIT"); return await Promise.all(attempts);
     } finally { await client.query("ROLLBACK").catch(() => {}); await Promise.allSettled(attempts); client.release(); }
   };
-  return { pool, request, tokens, submit, review, detail, giftRows, requestRow, data, mutate, whileLocked, memberIds, legacyMutationId,
+  const tokenFor = async id => {
+    const token = "mfs_" + randomBytes(32).toString("base64url");
+    await pool.query("INSERT INTO mini_customer_sessions(token_hash, customer_id, expires_at) VALUES($1,$2,now()+interval '10 minutes')",
+      [createHash("sha256").update(token).digest("hex"), memberIds[id]]);
+    return token;
+  };
+  return { pool, request, tokens, tokenFor, submit, review, detail, giftRows, requestRow, data, mutate, whileLocked, memberIds, legacyMutationId,
     get observedLockWaits() { return observedLockWaits; }, get output() { return output; }, container: tag };
 }
 
@@ -234,12 +240,7 @@ test("points shop: real member, staff and administrator HTTP flows",
   { skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000 }, async t => {
     const s = await startFixture(t);
     const admin = s.tokens["pricing-admin"], staff = s.tokens["pricing-editor"], viewer = s.tokens["pricing-viewer"];
-    const tokenFor = async id => {
-      const token = "mfs_" + randomBytes(32).toString("base64url");
-      await s.pool.query("INSERT INTO mini_customer_sessions(token_hash, customer_id, expires_at) VALUES($1,$2,now()+interval '10 minutes')",
-        [createHash("sha256").update(token).digest("hex"), s.memberIds[id]]);
-      return token;
-    };
+    const { tokenFor } = s;
     const a = await tokenFor("automatic"), b = await tokenFor("legacy"), poor = await tokenFor("staff");
     const path = "/api/customers/points-shop", mini = "/api/mini/points-shop";
     const list = async (token = admin) => {
@@ -758,5 +759,253 @@ test("points shop: real member, staff and administrator HTTP flows",
       assert.equal(saved.variantName, large.name);
       ok(await editProduct(restored.item, stockFields([small, extra])));
       assert.deepEqual((await current()).item.variants, [small, extra]);
+    });
+  });
+
+test("daily check-in: verified membership and paginated history on real PostgreSQL",
+  { skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000 }, async t => {
+    const s = await startFixture(t);
+    const a = await s.tokenFor("automatic"), b = await s.tokenFor("legacy");
+    const mini = "/api/mini/", sign = mini + "check-in", records = mini + "points-history";
+    const get = async (path, token = a, headers) => {
+      const result = await s.request(path, { token, headers });
+      ok(result);
+      assert.match(result.cache, /no-store/);
+      return result.body;
+    };
+    const member = async (token = a) => (await get(mini + "membership", token, { "X-Fishroom-Membership": "summary-v1" })).membership;
+    const claim = (body, token = a) => s.request(sign, { token, body });
+    const payload = ({ checkIn: { day, bindingKey } }) => ({ day, bindingKey });
+    const count = async () => Number((await s.pool.query("SELECT count(*) FROM mini_daily_checkins")).rows[0].count);
+    const seed = async (id, days, gap = 0) => s.pool.query(`
+      INSERT INTO mini_daily_checkins(state_id,customer_id,mini_customer_id,business_day,streak,created_at)
+        SELECT 'main',$1,$2,d.day,d.n,(d.day + time '00:00:00.000501') AT TIME ZONE 'Asia/Shanghai'
+        FROM (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date - $3::int - $4::int + n - 1 AS day, n
+          FROM generate_series(1,$3::int) n) d`, [id, s.memberIds[id], days, gap]);
+    const before = await member(), input = payload(before);
+    await t.test("no rewards on reads, no forged credits, stale days, app staff, pending or cross-session claims", async () => {
+      assert.equal(before.points, 118);
+      assert.equal(before.entries, undefined);
+      assert.equal(before.checkIn.claimed, false);
+      assert.equal(before.checkIn.reward, 1);
+      assert.equal(before.checkIn.days, 0);
+      assert.equal(before.checkIn.tomorrow, 2);
+      assert.ok(before.checkIn.resetAfterMs > 0 && before.checkIn.resetAfterMs <= 86400000);
+      assert.equal(input.day, (await s.pool.query("SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS day")).rows[0].day);
+      for (const wrong of [undefined, s.tokens["pricing-admin"]]) {
+        status(await s.request(sign, { token: wrong, body: input }), 401);
+        status(await s.request(records, { token: wrong }), 401);
+      }
+      for (const bad of [null, [], {}, { ...input, day: 0 }, { ...input, bindingKey: null },
+        { ...input, points: 32 }, { ...input, customerId: "automatic" }, { ...input, streak: 20 }]) {
+        status(await claim(bad), 400);
+      }
+      status(await claim({ ...input, day: "2001-01-01" }), 409);
+      status(await claim({ ...input, day: "2099-01-01" }), 409);
+      status(await claim(input, b), 409);
+      status(await claim(input, await s.tokenFor("automatic")), 409);
+      status(await s.request(sign + "?day=today", { token: a, body: input }), 400);
+      for (const invalid of ["?direction=bad", "?cursor=abc", "?customerId=staff", "?direction=in&direction=out"]) {
+        status(await s.request(records + invalid, { token: a }), 400);
+      }
+      const pending = await s.tokenFor("invalid");
+      await s.pool.query("UPDATE mini_memberships SET status='pending', customer_id=NULL WHERE customer_id='invalid'");
+      assert.equal((await member(pending)).checkIn, undefined);
+      status(await claim(input, pending), 403);
+      status(await s.request(records, { token: pending }), 403);
+      assert.equal(await count(), 0);
+    });
+    await t.test("concurrent taps on different devices credit exactly once, immediately visible in all balances", async () => {
+      const other = await s.tokenFor("automatic"), second = payload(await member(other));
+      const results = await s.whileLocked([() => claim(input), () => claim(second, other), () => claim(input)]);
+      results.forEach(ok);
+      assert.deepEqual(results.map(r => r.body.credited).sort(), [0, 0, 1]);
+      for (const result of [...results, await claim(input)]) {
+        ok(result);
+        assert.equal(result.body.points, 119);
+        assert.equal(result.body.checkIn.claimed, true);
+        assert.equal(result.body.checkIn.days, 1);
+        assert.equal(result.body.checkIn.reward, 1);
+        assert.equal(result.body.checkIn.tomorrow, 2);
+        assert.match(result.cache, /no-store/);
+      }
+      assert.equal(await count(), 1);
+      assert.equal((await member()).points, 119);
+      const legacy = (await get(mini + "membership")).membership;
+      assert.equal(legacy.entries.filter(row => row.kind === "checkin").length, 1);
+      assert.equal(legacy.checkIn, undefined);
+      const admin = await s.detail("automatic"); ok(admin);
+      assert.equal(admin.body.member.points, 119);
+      assert.equal(admin.body.giftEntries.length, 1);
+      for (const path of ["points-shop", "vouchers", "points-history"]) assert.equal((await get(mini + path)).points, 119);
+      assert.equal((await member(b)).points, 7);
+      const income = (await get(records + "?direction=in")).entries;
+      assert.deepEqual(income.map(e => e.kind).sort(), ["checkin", "gift", "legacy", "order"]);
+      assert.equal((await get(records + "?direction=out")).entries.length, 0);
+      assert.doesNotMatch(JSON.stringify(income), /customer_id|member_serial|miniCustomer|identity_hash|token_hash|granted_by/);
+    });
+
+    await t.test("consecutive days double through 32, stay capped and reset after a missed Shanghai day", async () => {
+      for (const [id, days, gap, expected] of [
+        ["staff", 1, 0, 2], ["admin", 2, 0, 4], ["reject", 3, 0, 8], ["duplicate", 4, 0, 16],
+        ["race-approve", 5, 0, 32], ["race-decision", 6, 0, 32], ["disabled", 19, 1, 1],
+      ]) {
+        const token = await s.tokenFor(id);
+        await seed(id, days, gap);
+        const previous = await member(token);
+        assert.equal(previous.checkIn.days, gap ? 0 : days);
+        assert.equal(previous.checkIn.reward, expected);
+        assert.equal(previous.checkIn.tomorrow, Math.min(32, 2 * expected));
+        const result = await claim(payload(previous), token); ok(result);
+        assert.equal(result.body.credited, expected);
+        assert.equal(result.body.points, previous.points + expected);
+        assert.equal(result.body.checkIn.days, gap ? 1 : days + 1);
+        assert.equal(result.body.checkIn.tomorrow, Math.min(32, 2 * expected));
+      }
+      // UTC 16:00 is the next Shanghai day, including leap year boundaries.
+      await s.pool.query(`INSERT INTO mini_daily_checkins VALUES
+        ('isolated','automatic',$1,'2024-02-29',1,DEFAULT,'2024-02-28T16:00:00Z')`, [s.memberIds.automatic]);
+      await assert.rejects(s.pool.query(`INSERT INTO mini_daily_checkins VALUES
+        ('isolated','automatic',$1,'2024-03-01',2,DEFAULT,'2024-02-29T15:59:59.999Z')`, [s.memberIds.automatic]), { code: "23514" });
+      assert.equal((await member()).points, 119);
+    });
+
+    await t.test("check-in earnings alone can fund a voucher, do not inflate gifts, and preserve full paginated history", async () => {
+      await seed("legacy", 72);
+      const old = await member(b);
+      const result = await claim(payload(old), b); ok(result);
+      assert.equal(result.body.credited, 32);
+      assert.equal(result.body.points, 7 + 31 + 68 * 32);
+      await s.pool.query(await readFile(new URL("../scripts/publish-points-voucher.sql", import.meta.url), "utf8"));
+      const wallet = await get(mini + "vouchers", b), item = wallet.items[0];
+      assert.equal(wallet.points, result.body.points);
+      const spend = await s.request(mini + "vouchers/redeem", { token: b, body: {
+        memberNo: wallet.memberNo, bindingKey: wallet.bindingKey, itemId: item.id,
+        revision: item.revision, voucherAmount: 10, mutationId: randomUUID(),
+      } });
+      ok(spend);
+      assert.equal(spend.body.points, wallet.points - 1000);
+      assert.equal(spend.body.redemption.status, "fulfilled");
+      assert.equal((await member(b)).voucherCount, 1);
+      const history = await get(records + "?direction=out", b);
+      assert.deepEqual(history.entries.map(e => e.points), [-1000]);
+      assert.equal(history.nextCursor, "");
+      assert.equal((await get(mini + "membership", b)).membership.entries.length, 50);
+      const page = await get(records, b);
+      assert.equal(page.entries.length, 24);
+      assert.ok(page.nextCursor);
+      status(await s.request(records + "?cursor=" + page.nextCursor, { token: a }), 409);
+      status(await s.request(records + "?direction=in&cursor=" + page.nextCursor, { token: b }), 409);
+      const loadAll = async first => {
+        const rows = [...first.entries];
+        let next = first.nextCursor;
+        for (let i = 0; i < 8 && next; i++) {
+          const more = await get(records + "?cursor=" + next, b);
+          rows.push(...more.entries);
+          next = more.nextCursor;
+        }
+        assert.equal(next, "");
+        return rows;
+      };
+      const rows = await loadAll(page);
+      assert.equal(rows.length, 75);
+      assert.equal(rows.reduce((total, r) => total + r.points, 0), spend.body.points);
+      assert.deepEqual(rows.filter(r => r.kind === "checkin").map(r => r.days), Array.from({ length: 73 }, (_, i) => 73 - i));
+      assert.equal((await s.detail("legacy")).body.giftEntries.length, 1);
+      // Immutable page position even if a newer gift arrives mid-scroll.
+      await s.pool.query(`INSERT INTO mini_customer_point_gifts
+        (state_id,mutation_id,customer_id,points,reason,granted_by,granted_by_id,created_at)
+        SELECT 'main',gen_random_uuid(),'legacy',1,'礼物'||n,'qa','qa',now() FROM generate_series(1,53) n`);
+      assert.deepEqual(await loadAll(page), rows);
+      const more = await loadAll(await get(records, b));
+      assert.equal(more.length, 128);
+      assert.equal(new Set(more.filter(row => row.kind === "gift").map(row => row.reason)).size, 54);
+      await s.pool.query("UPDATE mini_memberships SET reviewed_at=clock_timestamp() WHERE customer_id='legacy'");
+      status(await s.request(records + "?cursor=" + page.nextCursor, { token: b }), 409);
+    });
+
+    await t.test("daily credit can pay for goods and any shortfall after a refund is carried forward exactly once", async () => {
+      const id = "revoked-permission", token = await s.tokenFor(id);
+      const order = { id: "refundable", orderNo: "QA-REFUND", customerId: id, siteId: "nanjing", status: "completed",
+        loyaltyCompletedAt: "2026-12-21T10:00:00Z", shippingFeeMode: "free", shippingFee: 0, items: [],
+        payments: [{ id: "credit", type: "receipt", amount: 100, verificationStatus: "verified" }] };
+      await s.mutate(state => ({ ...state, orders: [...state.orders, order] }));
+      await seed(id, 1);
+      const path = "/api/customers/points-shop", staff = s.tokens["pricing-admin"];
+      ok(await s.request(path + "/items", { token: staff, body: {
+        name: "海水鱼图册", description: "", points: 101, stock: 1, sortOrder: 1, enabled: true, mutationId: randomUUID(),
+      } }));
+      const shop = await get(mini + "points-shop", token), product = shop.items[0];
+      assert.equal(shop.points, 101);
+      const exchange = await s.request(mini + "points-shop/redeem", { token, body: {
+        memberNo: shop.memberNo, bindingKey: shop.bindingKey, itemId: product.id, revision: product.revision, mutationId: randomUUID(),
+      } });
+      ok(exchange);
+      assert.equal(exchange.body.points, 0);
+      await s.mutate(state => ({ ...state, orders: state.orders.map(item => item.id !== order.id ? item : {
+        ...item, payments: [...item.payments, { id: "refunded", type: "refund", amount: 1, verificationStatus: "verified" }],
+      }) }));
+      const result = await claim(payload(await member(token)), token); ok(result);
+      assert.equal(result.body.credited, 2);
+      assert.equal(result.body.points, 0);
+      const resource = path + "/redemptions/" + exchange.body.redemption.id + "/review";
+      status(await s.request(resource, { token: staff, body: { action: "fulfilled", note: "测试" } }), 409);
+      ok(await s.request(resource, { token: staff, body: { action: "cancelled", note: "退款后积分不足" } }));
+      const returned = await get(records, token);
+      assert.equal(returned.points, 3);
+      assert.deepEqual(returned.entries.map(r => r.kind).sort(), ["checkin", "checkin", "redeem", "return"]);
+    });
+
+    await t.test("a changed archive, revoked session and relink cannot leak history or duplicate a claim", async () => {
+      const stale = await s.tokenFor("binding-changed"), oldInput = payload(await member(stale));
+      const [refused] = await s.whileLocked([() => claim(oldInput, stale)], async state => {
+        await s.pool.query("UPDATE mini_memberships SET reviewed_at=clock_timestamp() WHERE customer_id='binding-changed'");
+        return state;
+      });
+      status(refused, 409);
+      const [revoked, hidden] = await s.whileLocked([() => claim(oldInput, stale), () => s.request(records, { token: stale })],
+        async state => {
+          await s.pool.query("DELETE FROM mini_customer_sessions WHERE customer_id=$1", [s.memberIds["binding-changed"]]);
+          return state;
+        });
+      status(revoked, 401); status(hidden, 401);
+      const gone = await s.tokenFor("customer-gone"), previous = payload(await member(gone));
+      const [missing] = await s.whileLocked([() => claim(previous, gone)], state => ({
+        ...state, customers: state.customers.filter(row => row.id !== "customer-gone"),
+      }));
+      status(missing, 409);
+      status(await s.request(mini + "membership", { token: gone, headers: { "X-Fishroom-Membership": "summary-v1" } }), 409);
+      const n = await count();
+      await s.pool.query("UPDATE mini_memberships SET customer_id='invalid', reviewed_at=clock_timestamp() WHERE customer_id='automatic'");
+      status(await claim(input), 409);
+      const moved = await member();
+      assert.equal(moved.points, 0);
+      assert.equal(moved.checkIn.limited, true);
+      assert.equal(moved.checkIn.reward, 0);
+      const retry = await claim(payload(moved)); ok(retry);
+      assert.equal(retry.body.credited, 0);
+      assert.deepEqual((await get(records)).entries, []);
+      const replacement = await s.tokenFor("member-gone");
+      await s.pool.query("UPDATE mini_memberships SET customer_id='automatic', reviewed_at=clock_timestamp() WHERE customer_id='member-gone'");
+      const rebound = await member(replacement);
+      assert.equal(rebound.points, 119);
+      assert.equal(rebound.checkIn.claimed, true);
+      assert.equal((await claim(payload(rebound), replacement)).body.credited, 0);
+      assert.equal(await count(), n);
+    });
+
+    await t.test("deferred commit failure leaves no check-in and no success response", async () => {
+      const token = await s.tokenFor("revoked-review"), current = await member(token);
+      await s.pool.query(`CREATE FUNCTION fail_checkin() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'fake SQL detail must not be returned'; END; $$;
+        CREATE CONSTRAINT TRIGGER fail_claim AFTER INSERT ON mini_daily_checkins
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_checkin()`);
+      const failed = await claim(payload(current), token);
+      status(failed, 503);
+      assert.doesNotMatch(JSON.stringify(failed.body), /fake SQL/);
+      assert.equal((await member(token)).points, current.points);
+      assert.equal((await member(token)).checkIn.claimed, false);
+      await s.pool.query("DROP TRIGGER fail_claim ON mini_daily_checkins");
+      assert.equal((await claim(payload(current), token)).body.credited, 1);
     });
   });
