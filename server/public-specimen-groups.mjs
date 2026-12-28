@@ -3,7 +3,9 @@ import { detachedHistory } from "./bio-storage.mjs";
 
 // Hash complete JSON history in Postgres so the compact catalog projection does
 // not start transferring every text-only maintenance record to the API process.
-export const PUBLIC_SPECIMEN_HISTORY_SQL = `COALESCE((
+export function specimenHistorySql(onlyCandidates = false) {
+  if (onlyCandidates && !detachedHistory) throw new Error("Candidate history requires detached records");
+  return `COALESCE((
   SELECT jsonb_object_agg(stock_item_id, CASE WHEN valid THEN digest ELSE NULL END)
   FROM (
     SELECT record_item ->> 'stockItemId' AS stock_item_id,
@@ -14,12 +16,16 @@ export const PUBLIC_SPECIMEN_HISTORY_SQL = `COALESCE((
         ORDER BY (record_item - 'id' - 'stockItemId')::text
       ), 'UTF8')), 'hex') AS digest
     FROM ${detachedHistory
-      ? "(SELECT record AS record_item FROM app_bio_records WHERE state_id=$1) AS records"
+      ? "(SELECT record AS record_item FROM app_bio_records WHERE state_id=$1" +
+        (onlyCandidates ? " AND record->>'stockItemId' = ANY($2::text[])" : "") + ") AS records"
       : "jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record_item)"}
     WHERE COALESCE(record_item ->> 'stockItemId', '') <> ''
     GROUP BY record_item ->> 'stockItemId'
   ) AS history
 ), '{}'::jsonb)`;
+}
+
+export const PUBLIC_SPECIMEN_HISTORY_SQL = specimenHistorySql();
 
 const text = (value) => String(value ?? "");
 

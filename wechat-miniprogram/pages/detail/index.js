@@ -1,4 +1,4 @@
-const { fetchCatalog, fetchBioRecords } = require("../../utils/api");
+const { fetchCatalog, fetchBioRecords, catalogScope } = require("../../utils/api");
 const { showCustomerTools } = require("../../utils/config");
 const { returnToParent } = require("../../utils/navigation");
 const { specimenContactCard } = require("../../utils/contact-card");
@@ -37,8 +37,10 @@ Page({
     videoErrorText: ""
   },
 
-  onLoad(options) {
-    const stockItemId = decodeURIComponent(options.stockItemId || "");
+  onLoad(options = {}) {
+    let stockItemId = "";
+    try { stockItemId = decodeURIComponent(options.stockItemId || ""); }
+    catch (_) { /* An incomplete shared link uses the normal missing-ID state. */ }
     this.setData({ stockItemId, groupMode: options.group === "1" });
     this.loadDetail(stockItemId);
   },
@@ -71,16 +73,14 @@ Page({
   async ensureViewModel(force, requestGeneration) {
     const app = getApp();
     const cacheTtl = 60 * 1000;
+    const scope = catalogScope?.();
+    const age = Date.now() - Number(app.globalData.loadedAt || 0);
     const cacheIsFresh = app.globalData.catalogViewModel
-      && Date.now() - Number(app.globalData.loadedAt || 0) < cacheTtl;
-    if (!force && cacheIsFresh) return app.globalData.catalogViewModel;
+      && app.globalData.catalogScope === scope && age >= 0 && age < cacheTtl;
+    if (!force && cacheIsFresh) return { viewModel: app.globalData.catalogViewModel, scope, cached: true };
     const catalog = await fetchCatalog();
-    const viewModel = buildViewModel(catalog);
     if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return null;
-    app.globalData.catalog = viewModel.catalog;
-    app.globalData.catalogViewModel = viewModel;
-    app.globalData.loadedAt = Date.now();
-    return viewModel;
+    return { viewModel: buildViewModel(catalog), scope, cached: false, loadedAt: Date.now() };
   },
 
   async loadDetail(stockItemId, options = {}) {
@@ -100,17 +100,29 @@ Page({
     });
 
     try {
-      const viewModel = await this.ensureViewModel(Boolean(options.force), requestGeneration);
-      if (!viewModel || !isCurrentPublicCatalogRequest(this, requestGeneration)) return;
+      // A background page may still have the previous video's signed URL.
+      // Resolve current visibility before requesting its fresh timeline.
+      const result = await this.ensureViewModel(Boolean(options.force), requestGeneration);
+      if (!result || !isCurrentPublicCatalogRequest(this, requestGeneration)) return;
+      const { viewModel, scope } = result;
+      if (scope !== catalogScope?.()) throw new Error("所在地加载失败，请重试");
       const specimen = findSpecimen(viewModel, stockItemId);
       if (!specimen) throw new Error("这个个体当前没有公开库存");
+      const records = await fetchBioRecords(stockItemId);
+      if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return;
+      if (scope !== catalogScope?.()) throw new Error("所在地加载失败，请重试");
+      if (!result.cached) {
+        const app = getApp();
+        app.globalData.catalog = viewModel.catalog;
+        app.globalData.catalogViewModel = viewModel;
+        app.globalData.catalogScope = scope;
+        app.globalData.loadedAt = result.loadedAt;
+      }
       const group = this.data.groupMode
         ? groupSpecimens(filterSpecimens(viewModel, { productId: specimen.productId }, "all"))
           .find((item) => item.members.some((member) => member.id === stockItemId))
         : null;
       const members = group ? group.members : [];
-      const records = await fetchBioRecords(stockItemId);
-      if (!isCurrentPublicCatalogRequest(this, requestGeneration)) return;
       const timeline = normalizeTimeline(records, specimen);
       // The hero is often the same photo as a timeline entry. The gallery
       // opens originals once each, while load/error events belong to previews.

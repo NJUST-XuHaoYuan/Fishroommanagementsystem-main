@@ -385,9 +385,10 @@ export async function miniServiceContact(pool, stateId, appId, session) {
     SELECT contact.wechat_id, person->'name' AS name, person->>'username' AS username, person->'accountEnabled' AS "accountEnabled",
       person->>'employmentStatus' AS "employmentStatus", person->>'resignedAt' AS "resignedAt"
     FROM contact JOIN app_state a ON a.id=$1
-    CROSS JOIN LATERAL jsonb_array_elements(a.data->'personnel') person
+    CROSS JOIN LATERAL jsonb_to_record(a.data) AS fields(personnel jsonb, customers jsonb)
+    CROSS JOIN LATERAL jsonb_array_elements(fields.personnel) person
     WHERE person->>'id'=contact.owner_id AND 1=(
-      SELECT count(*) FROM jsonb_array_elements(a.data->'customers') customer
+      SELECT count(*) FROM jsonb_array_elements(fields.customers) customer
       WHERE customer->>'id'=contact.customer_id
     ) LIMIT 2`, [stateId, appId, session.id, session.tokenHash]);
   const owner = rows.length === 1 && isPersonnelAccountEnabled(rows[0]) ? rows[0] : null;

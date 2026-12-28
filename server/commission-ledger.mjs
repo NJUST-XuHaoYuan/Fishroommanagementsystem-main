@@ -4,6 +4,7 @@ import { normalizeExternalOrderNo, normalizeShippingFeeMode } from "./finance-ut
 import { commissionOrderCreatedAtMs, isCommissionEligibleOrder, resolveNewCustomerOrderOwner, NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE } from "./new-customer-approval.mjs";
 import { isWholesaleOrder } from "./order-wholesale-tag.mjs";
 import { shipmentLookup, shipmentsHavePendingActualShippingFee } from "./shipment-rules.mjs";
+import { ORDER_SALES_METADATA_FIELDS } from "./order-sales-snapshots.mjs";
 
 export const COMMISSION_POLICY_EFFECTIVE_DATE = NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE;
 const START = Date.parse(`${COMMISSION_POLICY_EFFECTIVE_DATE}T00:00:00+08:00`);
@@ -433,7 +434,49 @@ export function invalidateCommissionAllocations(ledger, orderIds = []) {
   return Object.keys(previous).length === Object.keys(receiptSnapshots).length && Object.keys(previousRefunds).length === Object.keys(refundSnapshots).length ? ledger : { ...ledger, receiptSnapshots, refundSnapshots };
 }
 
-export function reconcileCommissionLedger(state = {}, platformSettlementRows = [], now = new Date()) {
+function byCustomer(items, field) {
+  const groups = new Map();
+  for (const item of items) {
+    const key = text(item?.[field]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  return groups;
+}
+
+// Only after reconciling the locked BEFORE state successfully. An unpaid new
+// order cannot accrue commission, but it can invalidate a prior "first order"
+// decision or match an imported settlement. A pending claim is not a receipt.
+// All uncertain cases (including a price change, a posted payment, a changed
+// counterparty, duplicate ID or different shipping basis) take the full path.
+export function sameCommissionInputs(before, after, settlements) {
+  if (settlements.length || before.shipments !== after.shipments || before.customers !== after.customers ||
+      before.personnel !== after.personnel || !Array.isArray(before.orders) || !Array.isArray(after.orders)) return false;
+  const size = before.orders.length;
+  if (after.orders.length < size || after.orders.length > size + 1) return false;
+  const added = after.orders[size];
+  if (after.orders.length > size &&
+      (!text(added?.id) || added.status !== "pending" || !Array.isArray(added.payments) || added.payments.length || added.newCustomerApproval)) return false;
+  let shipmentsFor;
+  for (let i = 0; i < size; i++) {
+    const prev = before.orders[i], next = after.orders[i];
+    if (added && (text(prev?.id) === text(added.id) ||
+        (prev?.newCustomerApproval?.status === "approved" && text(prev.customerId) === text(added.customerId)))) return false;
+    if (prev === next) continue;
+    if (!prev || !next) return false;
+    for (const key of new Set([...Object.keys(prev), ...Object.keys(next)])) {
+      if (prev[key] !== next[key] && key !== "paymentClaims" && !ORDER_SALES_METADATA_FIELDS.includes(key)) return false;
+    }
+    if (hasShippingSettlement(prev)) {
+      shipmentsFor ??= shipmentLookup(before.shipments);
+      const shipments = shipmentsFor(prev.id);
+      if (shippingSettlementSummary(prev, shipments).shippingDue !== shippingSettlementSummary(next, shipments).shippingDue) return false;
+    }
+  }
+  return true;
+}
+
+export function reconcileCommissionLedger(state = {}, platformSettlementRows = [], now = new Date(), { ledgerOnly = false } = {}) {
   const nowMs = new Date(now).getTime();
   if (!Number.isFinite(nowMs)) throw new Error("Invalid commission reconciliation time");
   const currentMonth = commissionMonth(nowMs);
@@ -448,6 +491,9 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
   const orders = list(state.orders);
   const wholesaleStamps = new Map();
   const shipmentsFor = shipmentLookup(state.shipments);
+  const hasApprovals = orders.some(order => order?.newCustomerApproval?.status === "approved");
+  const ordersByCustomer = hasApprovals && byCustomer(orders, "customerId");
+  const customersById = hasApprovals && byCustomer(list(state.customers), "id");
   const idCounts = new Map();
   orders.forEach((order) => idCounts.set(text(order?.id), (idCounts.get(text(order?.id)) || 0) + 1));
   for (const order of orders) {
@@ -458,7 +504,10 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
       wholesaleStamps.set(text(order.id), text(order.wholesaleOrderUpdatedAt));
       continue;
     }
-    const orderState = { ...state, shipments: shipmentsFor(order.id) };
+    const customerId = text(order.customerId);
+    const orderState = { personnel: state.personnel, shipments: shipmentsFor(order.id),
+      customers: hasApprovals ? customersById.get(customerId) : undefined,
+      orders: hasApprovals ? ordersByCustomer.get(customerId) : undefined };
     Object.assign(targets, desiredOrderTargets(orderState, order, platformByOrder.get(text(order.id)), nowMs, diagnostics, receiptSnapshots, refundSnapshots));
   }
   // An absent map means this is the first reconciliation under the new policy.
@@ -493,6 +542,7 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
   })) changed = true;
   if (Object.keys(refundSnapshots).length !== Object.keys(previous.refundSnapshots || {}).length) changed = true;
   const ledger = changed ? { version: 1, initializedAt: previous.initializedAt, targets, entries, receiptSnapshots, refundSnapshots, wholesaleCarryovers: Object.fromEntries(wholesaleCarryovers) } : previous;
+  if (ledgerOnly) return { ledger, changed };
   const totals = new Map();
   for (const entry of ledger.entries) {
     const total = totals.get(entry.orderId) || empty();
@@ -500,13 +550,14 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
     totals.set(entry.orderId, total);
   }
   const acquisitionOrders = new Set(Object.values(targets).filter((target) => target.newCustomerCents !== 0).map((target) => target.orderId));
+  const freightReview = new Set(diagnostics.filter(item => item.code === "PLATFORM_FREIGHT_REFUND_CLASSIFICATION_REQUIRED").map(item => item.orderId));
   const byOrder = new Map(orders.map((order) => {
     const total = totals.get(text(order.id)) || empty();
     const wholesale = isWholesaleOrder(order);
     const eligible = !wholesale && isCommissionEligibleOrder(order, nowMs);
     const hasNewCustomer = acquisitionOrders.has(text(order.id));
     const carriedForward = wholesaleCarryovers.has(text(order.id));
-    const reviewRequired = diagnostics.some(item => item.orderId === text(order.id) && item.code === "PLATFORM_FREIGHT_REFUND_CLASSIFICATION_REQUIRED");
+    const reviewRequired = freightReview.has(text(order.id));
     return [text(order.id), {
       commissionBase: money(total.baseCents),
       personalCommissionAmount: money(total.regularPersonalCents + total.newCustomerCents),

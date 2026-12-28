@@ -1,4 +1,4 @@
-const { fetchCatalog } = require("../../utils/api");
+const { fetchCatalog, catalogScope } = require("../../utils/api");
 const { returnToParent } = require("../../utils/navigation");
 const { getSiteSelection } = require("../../utils/site-filter");
 const {
@@ -97,8 +97,11 @@ Page({
     const requestGeneration = beginPublicCatalogRequest(this);
     const now = Date.now();
     const cacheTtl = 60 * 1000;
+    const scope = catalogScope?.();
     const cachedViewModel = app.globalData.catalogViewModel;
     const useCache = !options.force
+      && app.globalData.catalogScope === scope
+      && now >= Number(app.globalData.loadedAt || 0)
       && cachedViewModel
       && Array.isArray(cachedViewModel.productCards)
       && now - Number(app.globalData.loadedAt || 0) < cacheTtl;
@@ -130,6 +133,7 @@ Page({
 
       app.globalData.catalog = viewModel.catalog;
       app.globalData.catalogViewModel = viewModel;
+      app.globalData.catalogScope = scope;
       if (!useCache) app.globalData.loadedAt = Date.now();
       this.viewModel = viewModel;
 

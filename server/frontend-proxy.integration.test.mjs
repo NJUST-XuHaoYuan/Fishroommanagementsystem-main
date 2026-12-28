@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import test from "node:test";
 import { createPublicCosStreamHandler } from "./public-cos-stream.mjs";
 
@@ -27,7 +31,7 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function fixture(t, upstreamHandler, apiHandler = null) {
+async function fixture(t, upstreamHandler, apiHandler = null, cwd) {
   const upstream = createServer(upstreamHandler);
   const upstreamUrl = await listen(upstream);
   const streamMedia = createPublicCosStreamHandler({
@@ -39,6 +43,7 @@ async function fixture(t, upstreamHandler, apiHandler = null) {
   });
   const backend = createServer((req, res) => {
     if (req.url.startsWith("/api/media/")) {
+      assert.equal(req.headers["accept-encoding"], "identity");
       void streamMedia(req, res, req.url.slice("/api/media/".length), "public, max-age=60");
     } else if (apiHandler) apiHandler(req, res);
     else { res.writeHead(200, { "Content-Type": "application/json" }); res.end('{"ok":true}'); }
@@ -47,6 +52,7 @@ async function fixture(t, upstreamHandler, apiHandler = null) {
   // Run the real deployed entrypoint in a separate process so an unhandled
   // response-stream error is observable as a process crash, not hidden by a mock.
   const child = spawn(process.execPath, [fileURLToPath(new URL("../deploy/frontend-server.mjs", import.meta.url))], {
+    cwd,
     env: { ...process.env, HOST: "127.0.0.1", PORT: "0", BACKEND_URL: backendUrl },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -74,6 +80,41 @@ async function fixture(t, upstreamHandler, apiHandler = null) {
   });
   return { url: await within(ready), child, errors: () => errors };
 }
+
+test("frontend selects the correct immutable representation without serving HTML for absent chunks", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "fishroom-proxy-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const assets = join(cwd, "dist", "assets");
+  await mkdir(assets, { recursive: true });
+  const js = 'console.log("海森");'.repeat(200);
+  const file = "Orders-abc123DE.js";
+  const br = brotliCompressSync(js), gz = gzipSync(js);
+  await Promise.all([
+    writeFile(join(cwd, "dist", "index.html"), "<html>app</html>"),
+    writeFile(join(assets, file), js), writeFile(join(assets, file + ".br"), br),
+    writeFile(join(assets, file + ".gz"), gz),
+  ]);
+  const { url } = await fixture(t, (_req, res) => res.end(), null, cwd);
+  for (const [accepted, encoding, bytes] of [
+    ["gzip, br", "br", br.length], ["br;q=0, gzip", "gzip", gz.length], ["gzip; q=0.0", null, Buffer.byteLength(js)],
+  ]) {
+    const response = await fetch(url + "/assets/" + file, { headers: { "accept-encoding": accepted } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-length"), String(bytes));
+    assert.equal(response.headers.get("content-encoding"), encoding);
+    assert.equal(response.headers.get("vary"), "Accept-Encoding");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.match(response.headers.get("cache-control"), /immutable/);
+    assert.equal(await response.text(), js);
+  }
+  const stale = await fetch(url + "/assets/Orders-old12345.js");
+  assert.equal(stale.status, 404);
+  assert.equal(stale.headers.get("cache-control"), "no-store");
+  assert.equal((await fetch(url + "/%ff")).status, 400);
+  const page = await fetch(url + "/orders");
+  assert.equal(page.headers.get("cache-control"), "no-cache");
+  assert.equal(await page.text(), "<html>app</html>");
+});
 
 test("viewer cancellation crosses the live frontend and backend and stops COS", { timeout: 5000 }, async (t) => {
   const closed = deferred();
@@ -133,6 +174,29 @@ test("normal API bodies, gzip, error statuses and pre-header backend failure rem
   const again = await fetch(`${f.url}/api/echo`);
   assert.equal(again.status, 200);
   await again.text();
+});
+
+test("proxy passes accepted encodings once for state JSON and leaves small backend packets alone", async (t) => {
+  const message = JSON.stringify({ value: "测试".repeat(65536) });
+  const bytes = brotliCompressSync(message);
+  const f = await fixture(t, () => {}, (req, res) => {
+    assert.equal(req.headers["accept-encoding"], "gzip, br");
+    if (req.url === "/api/state/slice") {
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": bytes.length, "Content-Encoding": "br", Vary: "Accept-Encoding" });
+      res.end(bytes);
+    } else {
+      res.writeHead(200, { "Content-Type": "application/json", "X-Response-Bytes": "2" });
+      res.end("{}");
+    }
+  });
+  const headers = { "Accept-Encoding": "gzip, br" };
+  const response = await fetch(f.url + "/api/state/slice", { headers });
+  assert.equal(response.headers.get("content-encoding"), "br");
+  assert.equal(response.headers.get("vary"), "Accept-Encoding");
+  assert.equal(await response.text(), message);
+  const small = await fetch(f.url + "/api/state/version", { headers });
+  assert.equal(small.headers.get("content-encoding"), null);
+  assert.deepEqual(await small.json(), {});
 });
 
 test("an open media response continues delivering later chunks and preserves Range headers", { timeout: 5000 }, async (t) => {

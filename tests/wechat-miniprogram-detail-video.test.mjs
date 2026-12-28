@@ -281,6 +281,15 @@ test("a button reads the refreshed timeline URL instead of retaining an earlier 
   page.onUnload();
 });
 
+test("an incomplete percent-encoded shared ID cannot crash detail or request a timeline", async () => {
+  const { page, calls } = await harness();
+  const count = calls.records;
+  assert.doesNotThrow(() => page.onLoad({ stockItemId: "%E0%A4%" }));
+  assert.equal(page.data.error, "缺少个体编号");
+  assert.equal(calls.records, count);
+  page.onUnload();
+});
+
 test("returning from background cannot open stale media while the foreground refresh is pending", async () => {
   const { page, calls, deferNextCatalog, setRecords } = await harness();
   let resolveCatalog;

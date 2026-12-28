@@ -7,6 +7,7 @@ import { Badge } from "./ui/badge";
 import {
   Sheet,
   SheetContent,
+  SheetDescription,
   SheetTitle,
 } from "./ui/sheet";
 import {
@@ -173,7 +174,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
   const isMobile = useIsMobile();
   const user = state.user!;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const notificationUnreadCount = useNotificationUnreadCount();
+  const notificationUnreadCount = useNotificationUnreadCount(user.username);
   const sites = visibleSitesForUser(user, state);
   const activeSiteName = sites.find((site) => site.id === normalizeSiteId(activeSiteId))?.name ?? siteName(state, activeSiteId);
   const currentAccount = (state.personnel ?? []).find((person) => person.username === user.username);
@@ -442,6 +443,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
       <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
         <SheetContent side="left" className="w-[84vw] max-w-[320px] gap-0 p-0">
           <SheetTitle className="sr-only">移动端菜单</SheetTitle>
+          <SheetDescription className="sr-only">选择要打开的工作台或管理页面</SheetDescription>
           <div className="fishroom-sidebar flex h-full min-h-0 flex-col">
             {renderNav()}
           </div>

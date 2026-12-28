@@ -1,5 +1,6 @@
 import { detachedHistory, appendHistory, deleteHistory, updateHistory, historyRead, loadHistory, splitHistory, replaceHistory } from "./bio-storage.mjs";
 import { orderMutationResponse } from "./order-mutation-delta.mjs";
+import { clientErrorText, createRuntimeMetrics, diagnosticCode, metricPath } from "./runtime-metrics.mjs";
 import { preserveLegacyStockCondition, stockFeeding, stockFeedingType, stockDiseaseNote, applyStockCondition } from "./stock-condition.mjs";
 import { assertBucketRecordMembers, createTreatmentBucketsHandler } from "./treatment-bucket-records.mjs";
 import { createOffTankTreatmentHandler, hasOffTankTreatment, preserveServerOwnedOffTankTreatment, reconcileOffTankTreatmentLifecycle, fishRecordLocation } from "./off-tank-treatment.mjs";
@@ -7,13 +8,13 @@ import { constants as fsConstants, createReadStream, createWriteStream, existsSy
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { pipeline } from "node:stream/promises";
-import { createGzip } from "node:zlib";
+import { createBrotliCompress, createGzip, constants as zlibConstants } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
 import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer, miniServiceContact } from "./customer-service.mjs";
@@ -41,7 +42,10 @@ import { normalizeLegacyDouyinOrderRequest } from "./order-source-compat.mjs";
 import { assertOrderBusinessMutationOwner, isOrderBusinessMutationOwner } from "./order-mutation-ownership.mjs";
 import { createPurchaseBatchHandler, assertPurchaseBatchCostingPatch } from "./purchase-batch-api.mjs";
 import { BATCH_RECEIVED_IDS_SQL, batchEditLocksForResponse } from "./purchase-batch-access-projection.mjs";
-import { configureStateConnection, lockOrderEdit, readOrderPanel, saveOrderEdit, stateProjection } from "./state-projection.mjs";
+import { configureStateConnection, lockOrderEdit, lockPersonnelEdit, readInboxCounts, readOrderPanel, readShippingPanel, saveFulfillmentEdit, saveOrderEdit, stateProjection } from "./state-projection.mjs";
+import { planLockedPatch } from "./locked-state-patch.mjs";
+import { createSliceManifests } from "./state-slice-blocks.mjs";
+import { joinInFlight, readDetachedCatalog } from "./public-catalog-read.mjs";
 import { createBatchReceivingHandler } from "./purchase-batch-receiving-api.mjs";
 import { preserveReceivingStockIdentity, assertGenericReceivingStockPatch } from "./purchase-batch-receiving-rules.mjs";
 import { refreshBatchStockCounts as calculateBatchStockCounts, batchStockCounts } from "./batch-stock-counts.mjs";
@@ -54,7 +58,7 @@ import {
   evidenceIsBound, evidenceIsExpired, encryptNewCustomerEvidence, decryptNewCustomerEvidence, normalizeNewCustomerEvidenceImage,
 } from "./new-customer-evidence.mjs";
 import { buildNewCustomerLinkedDetail, buildMembershipCustomerDetail } from "./new-customer-linked-detail.mjs";
-import { reconcileCommissionLedger, personalCommissionSummary, monthlyCommissionSummary, invalidateCommissionAllocations } from "./commission-ledger.mjs";
+import { reconcileCommissionLedger, sameCommissionInputs, personalCommissionSummary, monthlyCommissionSummary, invalidateCommissionAllocations } from "./commission-ledger.mjs";
 import { lossPricingSnapshot, lossStockPricingUpdate, planLossPriceUpdate } from "./stock-loss-price.mjs";
 import { expectedOrderFulfillmentLocation, resolveOrderFulfillmentStock } from "./order-fulfillment-stock.mjs";
 import {
@@ -238,8 +242,10 @@ import { resolveCreateRecordId } from "./record-id-rules.mjs";
 import {
   resolveUniqueOrderMutationTarget,
   resolveUniqueShipmentMutationTarget,
+  workbenchOrderLookup,
 } from "./order-shipment-mutation-targets.mjs";
 import { assertDailyLogSyncIdentity, planDailyLogSave } from "./daily-log-save-rules.mjs";
+import { readDailyTarget, saveDailyCore } from "./daily-log-storage.mjs";
 import { createPublicRedis } from "./public-redis.mjs";
 import { planMaintenancePublicVisibility } from "./maintenance-public-visibility.mjs";
 import { comparableMaintenanceLocation, isSharedWaterAction } from "./maintenance-scope-rules.mjs";
@@ -390,6 +396,9 @@ import {
 } from "./personnel-private-attachments.mjs";
 
 const execFileAsync = promisify(execFile);
+const scryptAsync = promisify(scrypt);
+const loginLimiter = createConcurrencyLimiter({ concurrency: 2, maxPending: 24, queueFullMessage: "登录请求较多，请稍后重试" });
+const maxJsonBytes = 96 * 1024 * 1024;
 const cloudTestEnabled = validateCloudTestEnvironment(process.env);
 const resolveCloudTestMedia = createCloudTestMediaResolver({ path: process.env.FISHROOM_CLOUD_TEST_MEDIA_MAP || "/run/cloud-test-media/media-map.json" });
 
@@ -498,6 +507,8 @@ const PUBLIC_REDIS_CHECK_MS = 30_000;
 const PUBLIC_BIO_CACHE_MAX_ENTRIES = 2_000;
 const publicCatalogCache = new Map();
 const publicBioRecordsCache = new Map();
+const joinCatalog = joinInFlight(), joinTimeline = joinInFlight();
+const catalogTags = new WeakMap();
 const videoDerivativeJobs = new Map();
 const videoDerivativeFailures = new Map();
 const videoPlaybackJobs = new Map();
@@ -725,7 +736,11 @@ const { Pool } = pg;
 const pool = new Pool({
   ...(process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : pgConfig),
   onConnect: configureStateConnection,
+  connectionTimeoutMillis: Math.max(1000, numberFromEnv(process.env.FISHROOM_POOL_WAIT_MS, 15000)),
 });
+// Idle clients are removed by pg. A transient disconnect must not kill the
+// process or put database details into the response or the container log.
+pool.on("error", error => console.error("[db-pool]", diagnosticCode(error)));
 let schemaReady;
 const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
 const miniIdentitySecret = process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret;
@@ -752,10 +767,13 @@ const miniProgramAuth = createMiniProgramAuth({
   readMembershipBody,
 });
 
+const negotiateSlice = createSliceManifests();
 const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "same-origin",
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fishroom-Order-Base, X-Fishroom-Order-Reply, X-Fishroom-Slice, X-Fishroom-Catalog",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
@@ -771,17 +789,40 @@ const mimeTypes = {
   ".ico": "image/x-icon",
 };
 
-function acceptsGzip(req) {
-  return /\bgzip\b/i.test(req.headers["accept-encoding"] || "");
+function jsonEncoding(req, bytes) {
+  if (bytes <= 1024 || req.headers.range) return null;
+  let br = 0, gzip = 0;
+  for (const entry of String(req.headers["accept-encoding"] || "").toLowerCase().split(",")) {
+    const match = /^\s*(br|gzip)\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/.exec(entry);
+    if (match?.[1] === "gzip") gzip = Number(match[2] ?? 1);
+    if (match?.[1] === "br") br = Number(match[2] ?? 1);
+  }
+  if (br > 0 && br >= gzip && bytes >= 65536 && req.url?.split("?", 1)[0] === "/api/state/slice") return "br";
+  return gzip > 0 ? "gzip" : null;
 }
 
-function sendJson(req, res, status, body, extraHeaders = {}) {
+function authorizedJsonReplacer(req) {
   // A cross-site order may retain an immutable physical-location snapshot.
   // Apply the same site redaction to every response path, including bootstrap,
   // mutation echoes and historical audits, without changing stored evidence.
   const siteIds = normalizeVisibleSiteIds(req?.auth?.account?.visibleSiteIds);
   const redact = req?.auth?.account && req.auth.account.accessRole !== "admin";
-  const payload = Buffer.from(JSON.stringify(body, redact ? (key, value) => key === "pickingSlip" ? sanitizePickingSlipForVisibleSites(value, siteIds) : value : undefined));
+  return redact ? (key, value) => key === "pickingSlip" ? sanitizePickingSlipForVisibleSites(value, siteIds) : value : undefined;
+}
+
+function sendJson(req, res, status, body, extraHeaders = {}) {
+  sendJsonPayload(req, res, status, () => JSON.stringify(body, authorizedJsonReplacer(req)), extraHeaders);
+}
+
+function sendJsonPayload(req, res, status, serialize, extraHeaders = {}) {
+  if (res.destroyed || res.writableEnded) return;
+  if (res.headersSent) { res.destroy(); return; }
+  if (req?._bodyLimitExceeded) {
+    status = 413;
+    serialize = () => JSON.stringify({ ok: false, error: "提交的数据过大，请分批提交" });
+  }
+  if (!res.hasHeader?.("Cache-Control")) res.setHeader?.("Cache-Control", "no-store, private");
+  const payload = Buffer.from(serialize());
   res._logicalResponseBytes = payload.length;
   const startedAt = req?._requestStartedAt;
   const elapsedMs = typeof startedAt === "bigint"
@@ -791,17 +832,20 @@ function sendJson(req, res, status, body, extraHeaders = {}) {
     "Server-Timing": `app;dur=${elapsedMs.toFixed(1)}`,
     "X-Response-Bytes": String(payload.length),
   } : {};
-  if (acceptsGzip(req) && payload.length > 1024) {
+  const encoding = jsonEncoding(req, payload.length);
+  if (encoding) {
     res.writeHead(status, {
       ...jsonHeaders,
       ...timingHeaders,
       ...extraHeaders,
-      "Content-Encoding": "gzip",
+      "Content-Encoding": encoding,
       "Vary": "Accept-Encoding",
     });
-    const gzip = createGzip();
-    gzip.pipe(res);
-    gzip.end(payload);
+    const stream = encoding === "br"
+      ? createBrotliCompress({ params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 2 } })
+      : createGzip();
+    void pipeline(stream, res).catch(() => { if (!res.destroyed) res.destroy(); });
+    stream.end(payload);
     return;
   }
 
@@ -962,7 +1006,8 @@ function siteFilteredState(state = {}, siteId = ALL_SITE_ID) {
 
 function sendOrderMutation(req, res, state, visible, base, version, payload) {
   const response = orderMutationResponse(req.headers["x-fishroom-order-base"], base, version,
-    () => siteVisibilityFilteredState(state, req.auth?.account), visible, payload);
+    () => siteVisibilityFilteredState(state, req.auth?.account), visible, payload,
+    req.headers["x-fishroom-order-reply"] === "changes-v1");
   sendJson(req, res, 200, response);
 }
 
@@ -1273,14 +1318,17 @@ function applyObjectDiff(currentItem = {}, baseItem = {}, incomingItem = {}) {
   if (!baseItem || typeof baseItem !== "object") return incomingItem;
   if (!incomingItem || typeof incomingItem !== "object") return currentItem;
 
-  const next = { ...currentItem };
+  let next = currentItem;
   const keys = new Set([...Object.keys(baseItem), ...Object.keys(incomingItem)]);
   for (const key of keys) {
     if (key === "id") continue;
     const baseValue = baseItem[key];
     const incomingValue = incomingItem[key];
-    if (stableJson(baseValue) !== stableJson(incomingValue)) {
-      if (Object.prototype.hasOwnProperty.call(incomingItem, key)) next[key] = incomingValue;
+    if (baseValue !== incomingValue && stableJson(baseValue) !== stableJson(incomingValue)) {
+      if (next === currentItem) next = { ...currentItem };
+      if (Object.prototype.hasOwnProperty.call(incomingItem, key)) {
+        Object.defineProperty(next, key, { value: incomingValue, writable: true, enumerable: true, configurable: true });
+      }
       else delete next[key];
     }
   }
@@ -1700,6 +1748,71 @@ function publicCatalogProjectionFromRow(row = {}) {
     specimenHistoryDigests: row.specimen_history_digests,
     batches: Array.isArray(row.public_batch_arrivals) ? row.public_batch_arrivals : [],
   };
+}
+
+function sendCatalog(req, res, catalog) {
+  const previous = req.headers?.["x-fishroom-catalog"];
+  if (!previous) return sendJson(req, res, 200, { ok: true, catalog });
+  // Compare only the public JSON (including current media URLs), never expose
+  // the private application's revision, change frequency or identity.
+  let tag = catalogTags.get(catalog);
+  if (!tag) {
+    tag = createHash("sha256").update(JSON.stringify(catalog)).digest("base64url");
+    catalogTags.set(catalog, tag);
+  }
+  sendJson(req, res, 200, previous === tag ? { ok: true, catalogTag: tag, unchanged: true } : { ok: true, catalogTag: tag, catalog });
+}
+
+async function detachedCatalogForSite(siteId, observedRevision) {
+  return joinCatalog(JSON.stringify([siteId, observedRevision]), async () => {
+    const release = await publicProjectionLimiter.acquire();
+    try {
+      const cached = cachedPublicProjection(publicCatalogCache, siteId, observedRevision);
+      if (cached.hit) return { catalog: cached.value, revision: observedRevision };
+      const row = await readDetachedCatalog(pool, stateId);
+      const projection = publicCatalogProjectionFromRow(row);
+      const catalog = buildPublicCatalog(projection, siteId);
+      storePublicProjection(publicCatalogCache, siteId, row.version, catalog,
+        Math.max(8, getSitesFromState(projection).length * 2));
+      return { catalog, revision: row.version };
+    } finally {
+      release();
+    }
+  });
+}
+
+async function detachedPublicTimeline(siteId, stockItemId, revision, cacheKey) {
+  return joinTimeline(JSON.stringify([cacheKey, revision]), async () => {
+    // Cold detail requests share the global visibility calculation with the
+    // catalog page. Always fence the indexed timeline to that exact snapshot.
+    const cached = await readPublicProjection(publicCatalogCache, siteId, revision);
+    let snapshot = cached.hit ? { catalog: cached.value, revision } : await detachedCatalogForSite(siteId, revision);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!snapshot.catalog.stock.some(item => item.id === stockItemId)) return null;
+      const release = await publicProjectionLimiter.acquire();
+      try {
+        const { rows: [row] } = await pool.query(
+          `SELECT (SELECT COALESCE(json_agg(record ORDER BY position), '[]'::json)
+             FROM app_bio_records WHERE state_id=$1 AND record->>'stockItemId'=$2
+             AND record->'publicHidden' IS DISTINCT FROM 'true'::jsonb) AS timeline
+           FROM app_state WHERE id=$1 AND revision=$3::bigint`, [stateId, stockItemId, snapshot.revision]);
+        if (row) {
+          const records = publicBioRecordTimeline(row.timeline, stockItemId);
+          storePublicProjection(publicBioRecordsCache, cacheKey, snapshot.revision, records, PUBLIC_BIO_CACHE_MAX_ENTRIES);
+          return records;
+        }
+      } finally {
+        release();
+      }
+      if (!attempt) {
+        const latest = await pool.query("SELECT revision::text AS version FROM app_state WHERE id = $1", [stateId]);
+        snapshot = await detachedCatalogForSite(siteId, latest.rows[0]?.version);
+      }
+    }
+    // Sustained concurrent writes: let the caller use its original
+    // single-statement consistent read instead of mixing revisions.
+    return undefined;
+  });
 }
 
 function uniqueNonEmptyEntityIds(items = []) {
@@ -2388,9 +2501,9 @@ function normalizeLegacyPermissionsForStorage(permissions) {
   ]));
 }
 
-function hashPassword(password) {
+async function hashPassword(password) {
   const salt = randomBytes(16).toString("base64url");
-  const hash = scryptSync(String(password), salt, 32).toString("base64url");
+  const hash = (await scryptAsync(String(password), salt, 32)).toString("base64url");
   return `${PASSWORD_HASH_PREFIX}${salt}$${hash}`;
 }
 
@@ -2400,7 +2513,7 @@ function constantTimeStringEqual(a = "", b = "") {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function verifyPassword(storedPassword, candidatePassword) {
+async function verifyPassword(storedPassword, candidatePassword) {
   const stored = String(storedPassword ?? "");
   const candidate = String(candidatePassword ?? "");
   if (!stored || !candidate) return false;
@@ -2409,7 +2522,7 @@ function verifyPassword(storedPassword, candidatePassword) {
     if (parts.length !== 4) return false;
     const [, version, salt, expectedHash] = parts;
     if (version !== "1" || !salt || !expectedHash) return false;
-    const actualHash = scryptSync(candidate, salt, 32).toString("base64url");
+    const actualHash = (await scryptAsync(candidate, salt, 32)).toString("base64url");
     return constantTimeStringEqual(actualHash, expectedHash);
   }
   return constantTimeStringEqual(stored, candidate);
@@ -2741,7 +2854,7 @@ function storedPersonnelSelfProfile(person = {}) {
   return personnelSelfProfileSnapshot({ ...person, ...sensitive });
 }
 
-function normalizePersonnelInput(input = {}, existing = null, state = {}) {
+async function normalizePersonnelInput(input = {}, existing = null, state = {}) {
   const source = input && typeof input === "object" ? input : {};
   const id = String(source.id || existing?.id || uid("person"));
   const personnel = Array.isArray(state.personnel) ? state.personnel : [];
@@ -2814,7 +2927,7 @@ function normalizePersonnelInput(input = {}, existing = null, state = {}) {
     personnelNo,
     name,
     username,
-    password: hasAccount ? (plainPassword ? hashPassword(plainPassword) : existing?.password) : undefined,
+    password: hasAccount ? (plainPassword ? await hashPassword(plainPassword) : existing?.password) : undefined,
     sessionVersion: sessionVersionForAccount(existing) + (securityStateChanged ? 1 : 0),
     accountEnabled,
     accessRole,
@@ -3126,7 +3239,7 @@ function terminalPersonnelAttachmentIds(before = [], after = []) {
 async function removePersonnelAttachmentFiles(attachmentIds = []) {
   await Promise.all([...new Set(attachmentIds.map((id) => String(id ?? "")).filter(Boolean))]
     .map((attachmentId) => rm(privatePersonnelAttachmentPath(uploadDir, attachmentId), { force: true })
-      .catch((error) => console.warn(`Failed to delete retired personnel attachment ${attachmentId}: ${error.message}`))));
+      .catch((error) => console.warn("Failed to delete retired personnel attachment", diagnosticCode(error)))));
 }
 
 function profileRevisionForPersonnel(person = {}) {
@@ -3384,6 +3497,12 @@ const stationNotificationStateProjection = `jsonb_build_object(
 )`;
 
 async function readStationNotificationState(queryable = pool, { forUpdate = false } = {}) {
+  if (detachedHistory) {
+    const fields = ["notifications", "approvalRequests", "personnelProfileRequests", "orders", "personnel", "customers", "sites"];
+    const { rows } = await queryable.query(
+      `SELECT fields.* ${stateProjection(fields)}${forUpdate ? " FOR UPDATE OF app_state" : ""}`, [stateId]);
+    return rows[0] ?? {};
+  }
   const lockClause = forUpdate ? " FOR UPDATE" : "";
   const { rows } = await queryable.query(
     `SELECT ${stationNotificationStateProjection} AS data FROM app_state WHERE id = $1${lockClause}`,
@@ -3443,6 +3562,9 @@ function stationNotificationForAuth(state = {}, req, notification = {}, options 
     ...(includeStockDetails && detail && matchesRequest ? { ownerAssignmentReview: detail } : {}) };
   }
   if (notification?.type === "new_customer_approval") {
+    if (!includeStockDetails && (notification.notificationRole !== "approver" || notification.status !== "pending")) {
+      return { ...safeNotification, canApprove: false };
+    }
     const order = visibleOrdersForNotificationAuth(state, req.auth?.account)
       .find((item) => String(item?.id ?? "") === String(notification?.orderId ?? ""));
     const detail = order ? newCustomerDetailForAccount(state, order, req.auth?.account, options.orderMembership) : null;
@@ -3537,6 +3659,8 @@ function stationNotificationPayloadForAuth(state = {}, req, requestedLimit = 100
   const notificationVisibility = stationNotificationVisibilityContext(state, req);
   const allNotifications = notificationsForRecipient(currentStationNotifications(state), username)
     .filter(notification => stationNotificationVisibleForAuth(state, req, notification, notificationVisibility));
+  const counts = { totalCount: allNotifications.length, unreadCount: allNotifications.filter(item => !item?.readAt).length };
+  if (options.countOnly) return counts;
   const limit = Math.min(500, Math.max(1, Number(requestedLimit) || 100));
   const ordersById = new Map(visibleOrdersForNotificationAuth(state, req.auth?.account)
     .map((order) => [String(order?.id ?? ""), order]));
@@ -3553,11 +3677,7 @@ function stationNotificationPayloadForAuth(state = {}, req, requestedLimit = 100
       approvalRequestsById,
       profileRequestsById,
     }));
-  return {
-    notifications,
-    totalCount: allNotifications.length,
-    unreadCount: allNotifications.filter((notification) => !notification?.readAt).length,
-  };
+  return { notifications, ...counts };
 }
 
 function pendingCreditSaleRecipients(state = {}, orderId = "") {
@@ -3708,24 +3828,22 @@ async function readAuthAccounts() {
 }
 
 async function rehashStoredPasswordIfNeeded(username, plainPassword) {
+  const upgraded = await hashPassword(plainPassword);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-    const state = rows[0]?.data ?? {};
+    const { state, save } = await lockPersonnelEdit(client, stateId, { audit: false });
     const personnel = Array.isArray(state.personnel) ? state.personnel : [];
     const targetIndex = personnel.findIndex((person) => String(person?.username ?? "") === String(username ?? ""));
-    if (targetIndex < 0 || !passwordNeedsRehash(personnel[targetIndex]?.password)) {
+    if (targetIndex < 0 || !passwordNeedsRehash(personnel[targetIndex]?.password) ||
+        !constantTimeStringEqual(personnel[targetIndex]?.password, plainPassword)) {
       await client.query("ROLLBACK");
       return;
     }
     const nextPersonnel = personnel.map((person, index) =>
-      index === targetIndex ? { ...person, password: hashPassword(plainPassword) } : person
+      index === targetIndex ? { ...person, password: upgraded } : person
     );
-    await client.query(
-      "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
-      [stateId, JSON.stringify({ ...state, personnel: nextPersonnel })]
-    );
+    await save({ ...state, personnel: nextPersonnel });
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -3739,22 +3857,19 @@ async function rehashPlaintextPersonnelPasswords() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-    const state = rows[0]?.data ?? {};
+    const { state, save } = await lockPersonnelEdit(client, stateId, { audit: false });
     const personnel = Array.isArray(state.personnel) ? state.personnel : [];
     let rehashedCount = 0;
-    const nextPersonnel = personnel.map((person) => {
+    const nextPersonnel = [...personnel];
+    for (const [index, person] of personnel.entries()) {
       if (!person || typeof person !== "object" || !person.password || !passwordNeedsRehash(person.password)) {
-        return person;
+        continue;
       }
       rehashedCount += 1;
-      return { ...person, password: hashPassword(person.password) };
-    });
+      nextPersonnel[index] = { ...person, password: await hashPassword(person.password) };
+    }
     if (rehashedCount > 0) {
-      await client.query(
-        "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
-        [stateId, JSON.stringify({ ...state, personnel: nextPersonnel })]
-      );
+      await save({ ...state, personnel: nextPersonnel });
     }
     await client.query("COMMIT");
     if (rehashedCount > 0) {
@@ -3772,7 +3887,8 @@ async function authenticateApiRequest(req) {
   const payload = verifyAuthToken(bearerTokenFromRequest(req));
   if (!payload) return null;
   const accounts = await readAuthAccounts();
-  const account = accounts.find((person) => String(person?.username ?? "") === payload.username);
+  const matching = accounts.filter((person) => String(person?.username ?? "") === payload.username);
+  const account = matching.length === 1 ? matching[0] : null;
   const user = account ? publicUserFromAccount(account) : null;
   if (!user || user.role !== payload.role ||
       sessionVersionForAccount(account) !== sessionVersionForAccount(payload)) return null;
@@ -6172,13 +6288,14 @@ async function commissionJournalForOrders(client, before, after) {
      WHERE state_id = $1 ORDER BY settlement_time, created_at`, [stateId]
   );
   const now = new Date();
-  const initial = reconcileCommissionLedger(before, rows, now);
+  const initial = reconcileCommissionLedger(before, rows, now, { ledgerOnly: true });
+  if (!initial.changed && sameCommissionInputs(before, after, rows)) return initial.ledger;
   const previousShipments = shipmentLookup(before.shipments);
   const nextShipments = after.shipments === before.shipments ? previousShipments : shipmentLookup(after.shipments);
   const previousOrders = new Map((before.orders ?? []).map((order) => [order.id, order]));
   const repricedOrders = (after.orders ?? []).filter((order) => {
     const previous = previousOrders.get(order.id);
-    if (!previous) return false;
+    if (!previous || (previous === order && previousShipments === nextShipments)) return false;
     const prices = new Map((previous.items ?? []).map((item) => [item.stockItemId, Number(item.price)]));
     // Removing a returned item is NOT a price correction: its pending refund
     // must wait for verification. Explicit price/fee corrections are different.
@@ -6187,7 +6304,7 @@ async function commissionJournalForOrders(client, before, after) {
       getBillableShippingFeeForOrder(previous, previousShipments(previous.id)) !== getBillableShippingFeeForOrder(order, nextShipments(order.id));
   }).map((order) => order.id);
   const journal = repricedOrders.length ? invalidateCommissionAllocations(initial.ledger, repricedOrders) : initial.ledger;
-  const updated = reconcileCommissionLedger({ ...after, commissionLedgerV1: journal }, rows, now);
+  const updated = reconcileCommissionLedger({ ...after, commissionLedgerV1: journal }, rows, now, { ledgerOnly: true });
   return updated.ledger;
 }
 
@@ -6562,8 +6679,8 @@ function setStockSoldForOrders(state = {}, orders = [], previousState = state) {
   }
   const stock = (Array.isArray(state.stock) ? state.stock : []).map((stockItem) =>
     activeOrderIds.has(String(stockItem?.id ?? ""))
-      ? { ...stockItem, sold: true }
-      : previousOrderIds.has(String(stockItem?.id ?? "")) ? { ...stockItem, sold: false } : stockItem
+      ? stockItem.sold === true ? stockItem : { ...stockItem, sold: true }
+      : previousOrderIds.has(String(stockItem?.id ?? "")) && stockItem.sold !== false ? { ...stockItem, sold: false } : stockItem
   );
   return reconcileReleasedStockPricing(previousState, { ...state, orders, stock }).stock;
 }
@@ -6673,7 +6790,7 @@ function applyAutomaticOrderTransitions(state = {}) {
             nextNotifications = ensured.notifications;
             if (ensured.changed) notificationCount += 1;
           } catch (error) {
-            console.warn(`[auto-orders] failed to notify order ${order?.orderNo ?? order?.id}: ${error.message}`);
+            console.warn("[auto-orders] notify failed", diagnosticCode(error));
           }
           return shipment;
         }
@@ -7283,7 +7400,7 @@ async function sendCosObject(req, res, key, cacheControl = "private, max-age=360
     releaseSlots();
     if (error?.name === "AbortError" || req.aborted || res.destroyed) return;
     sendJson(req, res, error?.statusCode || 503, {
-      error: error.message || "视频处理中，请稍后重试",
+      error: clientErrorText(error) || "视频处理中，请稍后重试",
     });
     return;
   }
@@ -7339,7 +7456,7 @@ async function sendCosObject(req, res, key, cacheControl = "private, max-age=360
         })
         .catch((transcodeError) => {
           if (mediaOperationExpired || req.aborted || res.destroyed) return;
-          console.warn(`Failed to transcode COS video ${key}: ${transcodeError.message}`);
+          console.warn("Failed to transcode COS video", diagnosticCode(transcodeError));
           sendJson(req, res, 502, { error: "视频转码失败，请稍后重试" });
         })
         .finally(() => {
@@ -7585,7 +7702,7 @@ async function prepareWechatVideoFile(inputPath, outputPath) {
     selectedAudio = selectWechatAudioStream(probe);
     fastRemux = canFastRemuxWechatVideo(probe, VIDEO_TRANSCODE_MAX_EDGE);
   } catch (error) {
-    console.warn(`Video probe failed; falling back to transcoding: ${error.message}`);
+    console.warn("Video probe failed; falling back to transcoding", diagnosticCode(error));
   }
 
   const audioMapArgs = ({ withoutAudio = false } = {}) => {
@@ -7620,7 +7737,7 @@ async function prepareWechatVideoFile(inputPath, outputPath) {
       });
       return { outputPath, mode: "remux" };
     } catch (error) {
-      console.warn(`Fast video remux failed; falling back to transcoding: ${error.message}`);
+      console.warn("Fast video remux failed; falling back to transcoding", diagnosticCode(error));
       await rm(outputPath, { force: true }).catch(() => undefined);
     }
   }
@@ -7672,7 +7789,7 @@ async function prepareWechatVideoFile(inputPath, outputPath) {
   } catch (error) {
     const attemptedAudio = Boolean(selectedAudio) || !probeSucceeded;
     if (!attemptedAudio) throw error;
-    console.warn(`Video audio transcode failed; retrying without audio: ${error.message}`);
+    console.warn("Video audio transcode failed; retrying without audio", diagnosticCode(error));
     await rm(outputPath, { force: true }).catch(() => undefined);
     await execFileAsync(FFMPEG_PATH, transcodeArgs({ withoutAudio: true }), execOptions);
     return { outputPath, mode: "transcode-no-audio" };
@@ -7979,7 +8096,7 @@ async function generateVideoDerivatives(descriptor, paths, options = {}) {
         maxBuffer: 1024 * 1024,
       });
     } catch (cause) {
-      console.warn(`Video derivative ffmpeg failed for cache ${paths.cacheId}: ${cause.message}`);
+      console.warn("Video derivative ffmpeg failed for cache ", diagnosticCode(cause));
       const error = new Error("视频预览生成失败");
       error.statusCode = 502;
       throw error;
@@ -8086,7 +8203,7 @@ async function generateVideoPlayback(descriptor, paths, options = {}) {
       audioStreamIndex = selectedAudio ? selectedAudio.index : null;
     } catch (error) {
       // A failed probe can still be encoded with ffmpeg's optional first audio.
-      console.warn(`Video playback probe failed for cache ${paths.cacheId}: ${error.message}`);
+      console.warn("Video playback probe failed for cache ", diagnosticCode(error));
     }
     try {
       await execFileAsync(FFMPEG_PATH, videoPlaybackFfmpegArgs(inputPath, tempPlaybackPath, {
@@ -8097,7 +8214,7 @@ async function generateVideoPlayback(descriptor, paths, options = {}) {
         maxBuffer: 1024 * 1024,
       });
     } catch (cause) {
-      console.warn(`Video playback ffmpeg failed for cache ${paths.cacheId}: ${cause.message}`);
+      console.warn("Video playback ffmpeg failed for cache ", diagnosticCode(cause));
       const error = new Error("视频播放副本生成失败");
       error.statusCode = 502;
       throw error;
@@ -8175,7 +8292,7 @@ function scheduleVideoDerivativeGeneration(source, sourcePath, cleanupDir = "") 
           try {
             await generate(source, { sourcePath });
           } catch (error) {
-            console.warn(`Video derivative generation deferred: ${error.message}`);
+            console.warn("Video derivative generation deferred", diagnosticCode(error));
           }
         }
       } finally {
@@ -8299,7 +8416,7 @@ async function externalizeLocalUploadUrl(value) {
       prefixedCosKey("migrated", typeFolder, `${hash}${ext.toLowerCase()}`)
     ) || value;
   } catch (error) {
-    console.warn(`Failed to migrate local upload to COS: ${value} (${error.message})`);
+    console.warn("Failed to migrate local upload to COS", diagnosticCode(error));
     return value;
   }
 }
@@ -8471,13 +8588,17 @@ async function backfillDailyLogBioRecords() {
     console.log(`Backfilled daily logs into bio records: ${nextBioRecords.length - bioRecords.length} records added`);
   } catch (error) {
     await client.query("ROLLBACK");
-    console.error("Failed to backfill daily log bio records:", error);
+    console.error("Failed to backfill daily log bio records:", diagnosticCode(error));
   } finally {
     client.release();
   }
 }
 
 async function readRawBody(req, maxBytes = Number.POSITIVE_INFINITY) {
+  if (Number(req.headers?.["content-length"]) > maxBytes) {
+    req.resume?.();
+    throw httpError(413, "上传文件过大");
+  }
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
@@ -8528,9 +8649,14 @@ async function readRawBodyToFile(req, filePath, maxBytes = Number.POSITIVE_INFIN
   }
 }
 
-async function readBody(req, maxBytes = Number.POSITIVE_INFINITY) {
-  const buffer = await readRawBody(req, maxBytes);
-  return buffer.toString("utf8");
+async function readBody(req, maxBytes = maxJsonBytes) {
+  try {
+    const buffer = await readRawBody(req, maxBytes);
+    return buffer.toString("utf8");
+  } catch (error) {
+    if (error?.statusCode === 413) req._bodyLimitExceeded = true;
+    throw error;
+  }
 }
 
 async function importLegacyStateIfPresent() {
@@ -8567,7 +8693,7 @@ async function migrateLegacyPublicCatalogVisibility() {
     console.log(`Migrated legacy public product visibility into fish-list policy: ${migration.migratedProductIds.length}`);
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
-    console.error("Failed to migrate legacy public product visibility:", error);
+    console.error("Failed to migrate legacy public product visibility:", diagnosticCode(error));
     throw error;
   } finally {
     client.release();
@@ -8690,7 +8816,7 @@ async function backfillDefaultSites() {
     console.log(`Backfilled default sites and legacy site ownership: ${nextSites.map((site) => site.name).join(", ")}`);
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
-    console.error("Failed to backfill default sites:", error);
+    console.error("Failed to backfill default sites:", diagnosticCode(error));
     throw error;
   } finally {
     client.release();
@@ -9414,7 +9540,7 @@ async function handleMembershipCustomerDetail(req, res, url) {
   } catch (error) {
     await client?.query("ROLLBACK").catch(() => undefined);
     const statusCode = Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500 ? Number(error.statusCode) : 503;
-    sendJson(req, res, statusCode, { ok: false, error: statusCode >= 500 ? "客户资料暂时无法加载，请稍后重试" : error.message,
+    sendJson(req, res, statusCode, { ok: false, error: statusCode >= 500 ? "客户资料暂时无法加载，请稍后重试" : clientErrorText(error),
       ...(error?.code ? { code: error.code } : {}) }, headers);
   } finally { client?.release(); }
   return true;
@@ -9551,7 +9677,7 @@ async function handleMiniMembershipManagement(req, res, url) {
   } catch (error) {
     if (client) await client.query("ROLLBACK").catch(() => {});
     const expected = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500;
-    reply(expected ? error.statusCode : 503, { ok: false, error: expected ? error.message : "会员或积分服务暂时不可用，请稍后重试",
+    reply(expected ? error.statusCode : 503, { ok: false, error: expected ? clientErrorText(error) : "会员或积分服务暂时不可用，请稍后重试",
       ...(expected && error.code ? { code: error.code } : {}) });
   } finally { client?.release(); }
   return true;
@@ -9616,7 +9742,7 @@ async function handleApi(req, res, url) {
           await replyFeishuMessage(event.messageId, result.answer);
           replied = true;
         } catch (error) {
-          replyError = error.message || "Failed to reply Feishu message";
+          replyError = clientErrorText(error) || "Failed to reply Feishu message";
         }
       } else if (!feishuAppReady()) {
         replyError = "FEISHU_APP_ID and FEISHU_APP_SECRET are not configured";
@@ -9629,7 +9755,7 @@ async function handleApi(req, res, url) {
         aiConfigured: result.aiConfigured,
       });
     } catch (error) {
-      sendJson(req, res, 400, { ok: false, error: error.message || "Failed to handle Feishu event" });
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "Failed to handle Feishu event" });
     }
     return;
   }
@@ -9685,19 +9811,27 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/auth/login" && req.method === "POST") {
+    let release;
     try {
-      const body = JSON.parse(await readBody(req) || "{}");
+      const body = JSON.parse(await readBody(req, 64 * 1024) || "{}");
       const username = String(body.username ?? "").trim();
       const password = String(body.password ?? "");
       if (!username || !password) {
         sendJson(req, res, 400, { ok: false, error: "用户名和密码不能为空" });
         return;
       }
-      const accounts = await readAuthAccounts();
-      const account = accounts.find((person) =>
-        String(person?.username ?? "") === username &&
-        verifyPassword(person?.password, password)
-      );
+      release = await loginLimiter.acquire();
+      if (res.destroyed) return;
+      const matching = async () => (await readAuthAccounts()).filter(person => String(person?.username ?? "") === username);
+      const candidates = await matching();
+      const verified = candidates.length === 1 && await verifyPassword(candidates[0].password, password);
+      if (candidates.length !== 1 || passwordNeedsRehash(candidates[0]?.password)) {
+        await scryptAsync(password, randomBytes(16), 32);
+      }
+      // The async password check must not revive a disabled or reset login.
+      const latest = verified ? await matching() : [];
+      const account = latest.length === 1 && constantTimeStringEqual(latest[0].password, candidates[0].password) &&
+        sessionVersionForAccount(latest[0]) === sessionVersionForAccount(candidates[0]) ? latest[0] : null;
       const user = account ? publicUserFromAccount(account) : null;
 	      if (!user || (process.env.NODE_ENV === "production" && !allowDefaultCredentials && isDefaultCredential(username, password))) {
 	        sendJson(req, res, 401, { ok: false, error: "用户名或密码错误" });
@@ -9714,8 +9848,12 @@ async function handleApi(req, res, url) {
         expiresAt: session.expiresAt,
       }, { "Set-Cookie": authCookieHeader(session.token, session.expiresAt) });
     } catch (error) {
-      sendJson(req, res, 400, { ok: false, error: error.message || "登录失败" });
-    }
+      if (error instanceof SyntaxError) sendJson(req, res, 400, { ok: false, error: "登录请求格式错误" });
+      else {
+        console.warn("[login]", diagnosticCode(error));
+        sendJson(req, res, 503, { ok: false, error: "登录服务繁忙，请稍后重试" });
+      }
+    } finally { release?.(); }
     return;
   }
 
@@ -9740,7 +9878,7 @@ async function handleApi(req, res, url) {
       const forecast = await weatherForecastForAddress(address);
       sendJson(req, res, 200, { ok: true, ...forecast });
     } catch (error) {
-      sendJson(req, res, 502, { ok: false, error: error.message || "天气预报获取失败" });
+      sendJson(req, res, 502, { ok: false, error: "天气预报获取失败" });
     }
     return;
   }
@@ -9771,7 +9909,7 @@ async function handleApi(req, res, url) {
           await servePublicPhotoPreview(req, res, key, `public, max-age=${maxAge}`)) return;
       await streamPublicCosObject(req, res, key, `public, max-age=${maxAge}`);
     } catch (error) {
-      sendJson(req, res, 500, { ok: false, error: error.message || "Failed to load public media" });
+      sendJson(req, res, 500, { ok: false, error: "Failed to load public media" });
     }
     return;
   }
@@ -9985,7 +10123,7 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 200, { ok: true, items, total: filteredMatches.length, page, pageSize: input.pageSize,
         sites, tanks: [...tankCounts.values()] });
     } catch (error) {
-      sendJson(req, res, error?.statusCode || 400, { ok: false, error: error.message || "鱼只列表加载失败" });
+      sendJson(req, res, error?.statusCode || 400, { ok: false, error: clientErrorText(error) || "鱼只列表加载失败" });
     }
     return;
   }
@@ -10003,14 +10141,19 @@ async function handleApi(req, res, url) {
       const cacheKey = requestedSiteId;
       const cached = await readPublicProjection(publicCatalogCache, cacheKey, observedRevision, res);
       if (cached.hit) {
-        sendJson(req, res, 200, { ok: true, catalog: cached.value });
+        sendCatalog(req, res, cached.value);
+        return;
+      }
+      if (detachedHistory) {
+        const { catalog } = await detachedCatalogForSite(requestedSiteId, observedRevision);
+        sendCatalog(req, res, catalog);
         return;
       }
 
       releaseProjectionSlot = await publicProjectionLimiter.acquire();
       const cachedAfterWait = cachedPublicProjection(publicCatalogCache, cacheKey, observedRevision);
       if (cachedAfterWait.hit) {
-        sendJson(req, res, 200, { ok: true, catalog: cachedAfterWait.value });
+        sendCatalog(req, res, cachedAfterWait.value);
         return;
       }
 
@@ -10064,14 +10207,11 @@ async function handleApi(req, res, url) {
         catalog,
         Math.max(8, getSitesFromState(publicCatalogProjectionFromRow(row)).length * 2)
       );
-      sendJson(req, res, 200, {
-        ok: true,
-        catalog,
-      });
+      sendCatalog(req, res, catalog);
     } catch (error) {
       sendJson(req, res, Number(error?.statusCode ?? 500), {
         ok: false,
-        error: error.message || "Failed to load public catalog",
+        error: "公开鱼单暂时无法加载，请稍后重试",
       });
     } finally {
       releaseProjectionSlot?.();
@@ -10102,6 +10242,10 @@ async function handleApi(req, res, url) {
       if (cached.hit) {
         replyTimeline(cached.value);
         return;
+      }
+      if (detachedHistory) {
+        const records = await detachedPublicTimeline(requestedSiteId, stockItemId, observedRevision, cacheKey);
+        if (records !== undefined) { replyTimeline(records); return; }
       }
 
       releaseProjectionSlot = await publicProjectionLimiter.acquire();
@@ -10293,7 +10437,7 @@ async function handleApi(req, res, url) {
     } catch (error) {
       sendJson(req, res, Number(error?.statusCode ?? 500), {
         ok: false,
-        error: error.message || "Failed to load public bio records",
+        error: "鱼只记录暂时无法加载，请稍后重试",
       });
     } finally {
       releaseProjectionSlot?.();
@@ -10312,8 +10456,11 @@ async function handleApi(req, res, url) {
 
   if (url.pathname === "/api/personnel/self-profile" && req.method === "GET") {
     try {
-      const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
-      const state = rows[0]?.data ?? {};
+      const { rows } = await pool.query(detachedHistory
+        ? `SELECT fields.* ${stateProjection(["personnel", "personnelProfileRequests"])}`
+        : "SELECT data FROM app_state WHERE id = $1", [stateId]);
+      const state = (detachedHistory ? rows[0] : rows[0]?.data) ?? {};
+      refreshLockedMutationAuth(req, state);
       const person = personnelForAuthenticatedAccount(state, req);
       sendJson(req, res, 200, {
         ok: true,
@@ -10322,7 +10469,7 @@ async function handleApi(req, res, url) {
     } catch (error) {
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
-        error: error.message || "本人资料加载失败",
+        error: clientErrorText(error) || "本人资料加载失败",
       }, { "Cache-Control": "no-store, private" });
     }
     return;
@@ -10364,6 +10511,7 @@ async function handleApi(req, res, url) {
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
+      refreshLockedMutationAuth(req, state);
       const target = (Array.isArray(state.personnel) ? state.personnel : [])
         .find((person) => String(person?.id ?? "") === targetPersonnelId);
       if (!target || isPersonnelResigned(target)) throw new Error("目标人员不存在或已离职");
@@ -10425,7 +10573,7 @@ async function handleApi(req, res, url) {
       if (filePath && !persisted) await rm(filePath, { force: true }).catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
-        error: error.message || "人员资料附件上传失败",
+        error: clientErrorText(error) || "人员资料附件上传失败",
       }, { "Cache-Control": "no-store, private" });
     } finally {
       client.release();
@@ -10449,6 +10597,7 @@ async function handleApi(req, res, url) {
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
+      refreshLockedMutationAuth(req, state);
       const reference = findPersonnelAttachmentReference(state, attachmentId);
       assertPersonnelAttachmentReferenceAccess(reference, {
         requesterPersonnelId,
@@ -10493,7 +10642,7 @@ async function handleApi(req, res, url) {
       const status = Number(error?.statusCode ?? (error?.code === "ENOENT" ? 404 : 400));
       sendJson(req, res, status, {
         ok: false,
-        error: status === 404 ? "人员资料附件不存在" : (error.message || "人员资料附件读取失败"),
+        error: status === 404 ? "人员资料附件不存在" : (clientErrorText(error) || "人员资料附件读取失败"),
       }, { "Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff" });
     } finally {
       client.release();
@@ -10502,7 +10651,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/personnel/self-profile/submit" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const input = body.profile && typeof body.profile === "object" && !Array.isArray(body.profile)
@@ -10516,9 +10665,11 @@ async function handleApi(req, res, url) {
       if (!Number.isSafeInteger(baseProfileRevision) || baseProfileRevision < 0) {
         throw new Error("人员资料版本不正确，请刷新后重试");
       }
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
+      refreshLockedMutationAuth(req, state);
       const person = personnelForAuthenticatedAccount(state, req);
       const currentRevision = profileRevisionForPersonnel(person);
       if (baseProfileRevision !== currentRevision) {
@@ -10603,13 +10754,13 @@ async function handleApi(req, res, url) {
         message: "人员资料修改申请已提交，等待管理员审批",
       }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
-        error: error.message || "人员资料申请提交失败",
+        error: clientErrorText(error) || "人员资料申请提交失败",
       }, { "Cache-Control": "no-store, private" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -10623,15 +10774,16 @@ async function handleApi(req, res, url) {
         draft: inventoryAdjustmentDraftForUser(state, authenticatedOperator(req)),
       });
     } catch (error) {
-      sendJson(req, res, 500, { ok: false, error: error.message || "盘库草稿加载失败" });
+      sendJson(req, res, 500, { ok: false, error: "盘库草稿加载失败" });
     }
     return;
   }
 
   if (url.pathname === "/api/stock/adjustment-draft" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -10653,10 +10805,10 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, draft });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "盘库草稿保存失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "盘库草稿保存失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -10666,17 +10818,21 @@ async function handleApi(req, res, url) {
   }
   if (url.pathname === "/api/notifications" && req.method === "GET") {
     try {
-      const state = await readStationNotificationState();
+      const countOnly = url.searchParams.get("countOnly") === "1";
+      const state = countOnly && detachedHistory
+        ? await readInboxCounts(pool, stateId, req.auth.user.username)
+        : await readStationNotificationState();
+      refreshLockedMutationAuth(req, state);
       const requestedLimit = Number.parseInt(String(url.searchParams.get("limit") ?? "100"), 10);
       const limit = Number.isFinite(requestedLimit)
         ? Math.min(500, Math.max(1, requestedLimit))
         : 100;
       sendJson(req, res, 200, {
         ok: true,
-        ...stationNotificationPayloadForAuth(state, req, limit),
+        ...stationNotificationPayloadForAuth(state, req, limit, { countOnly }),
       });
     } catch (error) {
-      sendJson(req, res, 500, { ok: false, error: error.message || "站内信加载失败" });
+      sendJson(req, res, error.statusCode === 403 ? 403 : 500, { ok: false, error: "站内信加载失败" });
     }
     return;
   }
@@ -10807,7 +10963,7 @@ async function handleApi(req, res, url) {
       if (auditTransactionOpen) await auditClient.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
-        error: error.message || "站内信明细加载失败",
+        error: clientErrorText(error) || "站内信明细加载失败",
       }, { "Cache-Control": "no-store, private" });
     } finally {
       auditClient?.release();
@@ -10816,7 +10972,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/notifications/read" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const ids = body.all === true
@@ -10827,8 +10983,10 @@ async function handleApi(req, res, url) {
             ? [body.id]
             : [];
       if (body.all !== true && ids.length === 0) throw new Error("请选择要标记的站内信");
+      client = await pool.connect();
       await client.query("BEGIN");
       const state = await readStationNotificationState(client, { forUpdate: true });
+      refreshLockedMutationAuth(req, state);
       const notificationVisibility = stationNotificationVisibilityContext(state, req);
       const requestedIds = new Set(ids.map(String));
       const visibleIds = notificationsForRecipient(currentStationNotifications(state), req.auth?.user?.username)
@@ -10838,7 +10996,10 @@ async function handleApi(req, res, url) {
       const marked = visibleIds.length ? markNotificationsRead(
         currentStationNotifications(state), req.auth?.user?.username, visibleIds
       ) : { changed: false, notifications: currentStationNotifications(state) };
-      if (marked.changed) {
+      if (marked.changed && detachedHistory) {
+        const { sql, params } = planLockedPatch(state, { notifications: marked.notifications }, new Set(["notifications"]));
+        await client.query("UPDATE app_state SET data = data || " + sql + ", updated_at = now() WHERE id = $1", [stateId, ...params]);
+      } else if (marked.changed) {
         await client.query("UPDATE app_state SET data = jsonb_set(data, '{notifications}', $2::jsonb, true), updated_at = now() WHERE id = $1", [
           stateId,
           JSON.stringify(marked.notifications),
@@ -10852,10 +11013,10 @@ async function handleApi(req, res, url) {
         unreadCount: visibleNotifications.filter((notification) => !notification?.readAt).length,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "站内信状态更新失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "站内信状态更新失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -10868,7 +11029,7 @@ async function handleApi(req, res, url) {
         ...personalCommissionSummary(result.ledger, String(req.auth.account.id), result.month),
       }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      sendJson(req, res, error?.statusCode || 500, { ok: false, error: error.message || "个人提成加载失败" }, { "Cache-Control": "no-store, private" });
+      sendJson(req, res, error?.statusCode || 500, { ok: false, error: clientErrorText(error) || "个人提成加载失败" }, { "Cache-Control": "no-store, private" });
     }
     return;
   }
@@ -10891,7 +11052,7 @@ async function handleApi(req, res, url) {
         ).map((item) => item.orderId)).size,
       }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      sendJson(req, res, error?.statusCode || 500, { ok: false, error: error.message || "提成汇总加载失败" }, { "Cache-Control": "no-store, private" });
+      sendJson(req, res, error?.statusCode || 500, { ok: false, error: clientErrorText(error) || "提成汇总加载失败" }, { "Cache-Control": "no-store, private" });
     }
     return;
   }
@@ -10970,7 +11131,7 @@ async function handleApi(req, res, url) {
       }
       sendJson(req, res, 200, { ok: true, siteId: scope.requested, ...overview }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      sendJson(req, res, 403, { ok: false, error: error.message || "财务数据加载失败" });
+      sendJson(req, res, 403, { ok: false, error: clientErrorText(error) || "财务数据加载失败" });
     }
     return;
   }
@@ -11027,17 +11188,18 @@ async function handleApi(req, res, url) {
         rows: previewRows.slice(0, 200),
       });
     } catch (error) {
-      sendJson(req, res, 400, { ok: false, error: error.message || "收款账单解析失败" });
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "收款账单解析失败" });
     }
     return;
   }
 
   if (url.pathname === "/api/finance/statements/import" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireModulePermissionForAuth(req, "finance", "create");
       const body = JSON.parse(await readBody(req) || "{}");
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -11058,7 +11220,7 @@ async function handleApi(req, res, url) {
         [stateId, scope.requested, paymentMethod.id, parsed.fileHash]
       );
       if (duplicateBatch.rowCount > 0) {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
         const batch = duplicateBatch.rows[0];
         sendJson(req, res, 200, {
           ok: true,
@@ -11172,21 +11334,22 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "收款账单导入失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "收款账单导入失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/finance/statements/link" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const action = String(body.action ?? "link");
       if (!['link', 'unlink'].includes(action)) throw new Error("不支持的账单关联操作");
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -11298,16 +11461,16 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, order: linkedOrder, orders: nextState.orders, operationLog });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "账单关联失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "账单关联失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/finance/transfers" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req) || "{}"));
       const action = String(body.action ?? "").trim();
@@ -11322,6 +11485,7 @@ async function handleApi(req, res, url) {
       requireModulePermissionForAuth(req, "finance", permissionAction);
       const operator = authenticatedOperator(req);
 
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -11451,10 +11615,10 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, transfer: savedTransfer, operationLog });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "到账批次保存失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "到账批次保存失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -11468,7 +11632,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/finance/douyin/link" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireModulePermissionForAuth(req, "finance", "update");
       const body = JSON.parse(await readBody(req) || "{}");
@@ -11476,6 +11640,7 @@ async function handleApi(req, res, url) {
       const orderId = String(body.orderId ?? "").trim();
       if (!externalOrderNo || !orderId) throw new Error("缺少抖音订单或系统订单信息");
 
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -11552,10 +11717,10 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, order: nextOrder, operationLog });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "订单关联失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "订单关联失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -11619,18 +11784,19 @@ async function handleApi(req, res, url) {
         rows: previewRows.slice(0, 500),
       });
     } catch (error) {
-      sendJson(req, res, 400, { ok: false, error: error.message || "抖店账单解析失败" });
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "抖店账单解析失败" });
     }
     return;
   }
 
   if (url.pathname === "/api/finance/douyin/import" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireModulePermissionForAuth(req, "finance", "create");
       const body = JSON.parse(await readBody(req) || "{}");
       const fileName = String(body.fileName ?? "抖店结算.csv").trim() || "抖店结算.csv";
       const parsed = parseDouyinSettlementCsv(body.csvText);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -11646,7 +11812,7 @@ async function handleApi(req, res, url) {
         [stateId, scope.requested, parsed.fileHash]
       );
       if (duplicateBatch.rowCount > 0) {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
         const batch = duplicateBatch.rows[0];
         sendJson(req, res, 200, {
           ok: true,
@@ -11741,16 +11907,16 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "抖店账单导入失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "抖店账单导入失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/personnel/profile-requests/decision" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireAdminForAuth(req, "仅管理员可以审批人员资料");
       const body = JSON.parse(await readBody(req) || "{}");
@@ -11760,9 +11926,11 @@ async function handleApi(req, res, url) {
       if (!requestId) throw new Error("缺少人员资料申请编号");
       if (!['approve', 'reject'].includes(decision)) throw new Error("人员资料审批决定不正确");
       if (decision === "reject" && !note) throw new Error("驳回人员资料时请填写处理说明");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
+      refreshLockedMutationAuth(req, state);
       const requests = currentPersonnelProfileRequests(state);
       const request = requests.find((item) => String(item?.id ?? "") === requestId);
       if (!request) {
@@ -11929,27 +12097,28 @@ async function handleApi(req, res, url) {
         message: decision === "approve" ? "人员资料已批准并生效" : "人员资料申请已驳回",
       }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
-        error: error.message || "人员资料审批处理失败",
+        error: clientErrorText(error) || "人员资料审批处理失败",
       }, { "Cache-Control": "no-store, private" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/personnel/sensitive" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireAdminForAuth(req, "仅管理员可以查看证件与工资账户信息");
       const body = JSON.parse(await readBody(req) || "{}");
       const personnelId = String(body.id ?? body.personnelId ?? "").trim();
       if (!personnelId) throw new Error("缺少人员 ID");
+      client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-      const state = rows[0]?.data ?? {};
+      const { state, save } = await lockPersonnelEdit(client, stateId);
+      refreshLockedMutationAuth(req, state);
       const personnel = Array.isArray(state.personnel) ? state.personnel : [];
       const target = personnel.find((person) => String(person?.id ?? "") === personnelId);
       if (!target) throw new Error("人员不存在或已被删除");
@@ -11969,10 +12138,7 @@ async function handleApi(req, res, url) {
         ...state,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query(
-        "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
-        [stateId, JSON.stringify(nextState)]
-      );
+      await save(nextState);
       await client.query("COMMIT");
       sendJson(req, res, 200, {
         ok: true,
@@ -11982,26 +12148,28 @@ async function handleApi(req, res, url) {
         operationLog,
       }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "读取人员敏感档案失败" }, {
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error?.statusCode || 400, { ok: false, error: clientErrorText(error) || "读取人员敏感档案失败" }, {
         "Cache-Control": "no-store, private",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/personnel/save" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const incoming = body.personnel && typeof body.personnel === "object" ? body.personnel : body;
       const incomingId = String(incoming?.id ?? "").trim();
       requireAdminForAuth(req, "仅管理员可以维护人员档案和登录账号");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
+      refreshLockedMutationAuth(req, state);
       const personnel = Array.isArray(state.personnel) ? state.personnel : [];
       const orders = Array.isArray(state.orders) ? state.orders : [];
       const existing = incomingId
@@ -12011,7 +12179,7 @@ async function handleApi(req, res, url) {
       if (existing && String(incoming?.sensitiveRevision ?? "").trim() !== personnelSensitiveRevision(existing)) {
         throw new Error("敏感档案已发生变化或尚未完整加载，请重新打开人员档案后再保存");
       }
-      const nextPerson = normalizePersonnelInput(incoming, existing, state);
+      const nextPerson = await normalizePersonnelInput(incoming, existing, state);
       const retiredPersonnelUsernames = Array.isArray(state.retiredPersonnelUsernames)
         ? state.retiredPersonnelUsernames.map((value) => String(value ?? "").trim()).filter(Boolean)
         : [];
@@ -12139,26 +12307,28 @@ async function handleApi(req, res, url) {
           token: replacementSession.token,
           expiresAt: replacementSession.expiresAt,
         } : {}),
-      });
+      }, replacementSession ? { "Set-Cookie": authCookieHeader(replacementSession.token, replacementSession.expiresAt) } : {});
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "保存人员失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "保存人员失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/personnel/delete" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireAdminForAuth(req, "仅管理员可以删除误录的人员档案");
       const body = JSON.parse(await readBody(req) || "{}");
       const deleteId = String(body.id ?? body.deleteId ?? "").trim();
       if (!deleteId) throw new Error("缺少人员 ID");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
+      refreshLockedMutationAuth(req, state);
       const personnel = Array.isArray(state.personnel) ? state.personnel : [];
       const target = personnel.find((person) => String(person?.id ?? "") === deleteId);
       if (!target) throw new Error("人员不存在或已被删除");
@@ -12197,24 +12367,26 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "删除人员失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "删除人员失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/personnel/resign" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireAdminForAuth(req, "仅管理员可以办理人员离职");
       const body = JSON.parse(await readBody(req) || "{}");
       const targetId = String(body.id ?? body.personnelId ?? "").trim();
       if (!targetId) throw new Error("缺少人员 ID");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
+      refreshLockedMutationAuth(req, state);
       const personnel = Array.isArray(state.personnel) ? state.personnel : [];
       const target = personnel.find((person) => String(person?.id ?? "") === targetId);
       if (!target) throw new Error("人员不存在或已被删除");
@@ -12260,24 +12432,25 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "离职操作失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "离职操作失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/personnel/permissions" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireAdminForAuth(req, "仅管理员可以配置账号权限");
       const body = JSON.parse(await readBody(req) || "{}");
       const targetId = String(body.id ?? body.personnelId ?? "").trim();
       if (!targetId) throw new Error("缺少人员 ID");
+      client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-      const state = rows[0]?.data ?? {};
+      const { state, save } = await lockPersonnelEdit(client, stateId);
+      refreshLockedMutationAuth(req, state);
       const personnel = Array.isArray(state.personnel) ? state.personnel : [];
       const target = personnel.find((person) => String(person?.id ?? "") === targetId);
       if (!target) throw new Error("人员不存在或已被删除");
@@ -12300,13 +12473,7 @@ async function handleApi(req, res, url) {
         personnel: nextPersonnel,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query(
-        `INSERT INTO app_state (id, data, updated_at)
-         VALUES ($1, $2::jsonb, now())
-         ON CONFLICT (id)
-         DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
-        [stateId, JSON.stringify(nextState)]
-      );
+      await save(nextState);
       await client.query("COMMIT");
       sendJson(req, res, 200, {
         ok: true,
@@ -12314,25 +12481,26 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "保存权限失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error?.statusCode || 400, { ok: false, error: clientErrorText(error) || "保存权限失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/personnel/password" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const targetId = String(body.targetId ?? body.id ?? "").trim();
       const newPassword = String(body.newPassword ?? "");
       if (!newPassword) throw new Error("请输入新密码");
       if (newPassword.length < 6) throw new Error("新密码至少 6 位");
+      client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-      const state = rows[0]?.data ?? {};
+      const { state, save } = await lockPersonnelEdit(client, stateId);
+      refreshLockedMutationAuth(req, state);
       const personnel = Array.isArray(state.personnel) ? state.personnel : [];
       const target = targetId
         ? personnel.find((person) => String(person?.id ?? "") === targetId)
@@ -12346,13 +12514,14 @@ async function handleApi(req, res, url) {
         requireAdminForAuth(req, "仅管理员可以重置其他账号的密码");
       } else {
         if (target.username !== req.auth.user.username) throw new Error("只能修改自己的密码");
-        if (!verifyPassword(target.password, String(body.oldPassword ?? ""))) throw new Error("原密码不正确");
+        if (!await verifyPassword(target.password, String(body.oldPassword ?? ""))) throw new Error("原密码不正确");
       }
+      const upgradedPassword = await hashPassword(newPassword);
       const nextPersonnel = personnel.map((person) =>
         String(person?.id ?? "") === String(target.id ?? "")
           ? {
               ...person,
-              password: hashPassword(newPassword),
+              password: upgradedPassword,
               sessionVersion: sessionVersionForAccount(person) + 1,
             }
           : person
@@ -12370,13 +12539,7 @@ async function handleApi(req, res, url) {
         personnel: nextPersonnel,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query(
-        `INSERT INTO app_state (id, data, updated_at)
-         VALUES ($1, $2::jsonb, now())
-         ON CONFLICT (id)
-         DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
-        [stateId, JSON.stringify(nextState)]
-      );
+      await save(nextState);
       await client.query("COMMIT");
       const updatedTarget = nextPersonnel.find((person) => String(person?.id ?? "") === String(target.id ?? ""));
       const currentUserChanged = updatedTarget?.username === req.auth.user.username;
@@ -12391,12 +12554,12 @@ async function handleApi(req, res, url) {
           token: replacementSession.token,
           expiresAt: replacementSession.expiresAt,
         } : {}),
-      });
+      }, replacementSession ? { "Set-Cookie": authCookieHeader(replacementSession.token, replacementSession.expiresAt) } : {});
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: error.message || "修改密码失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error?.statusCode || 400, { ok: false, error: clientErrorText(error) || "修改密码失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -12454,7 +12617,7 @@ async function handleApi(req, res, url) {
         feishuError: feishu.ok || feishu.skipped ? null : feishu.error,
       });
     } catch (error) {
-      sendJson(req, res, 400, { ok: false, error: error.message || "AI assistant request failed" });
+      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "AI assistant request failed" });
     }
     return;
   }
@@ -12574,14 +12737,14 @@ async function handleApi(req, res, url) {
       }
     } catch (error) {
       const status = [400, 413, 503].includes(error?.statusCode) ? error.statusCode : 500;
-      console.error(`Media upload failed (${mediaKind}):`, error);
+      console.error(`Media upload failed (${mediaKind}):`, diagnosticCode(error));
       sendJson(req, res, status, {
         ok: false,
         error: status === 413
           ? `上传文件过大，当前限制为图片 ${Math.round(MAX_IMAGE_UPLOAD_BYTES / 1024 / 1024)}MB、视频 ${Math.round(MAX_VIDEO_UPLOAD_BYTES / 1024 / 1024)}MB`
           : (status === 500
               ? (mediaKind === "video" ? "视频上传失败，请稍后重试" : "媒体上传失败，请稍后重试")
-              : (error.message || "媒体上传失败")),
+              : (clientErrorText(error) || "媒体上传失败")),
       });
     } finally {
       releaseTranscodeSlot?.();
@@ -12617,7 +12780,7 @@ async function handleApi(req, res, url) {
         res.end();
       } else sendJson(req, res, 200, media, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      sendJson(req, res, error.statusCode || 503, { error: error.statusCode ? error.message : "测试环境历史媒体暂不可用" }, { "Cache-Control": "no-store, private" });
+      sendJson(req, res, error.statusCode || 503, { error: error.statusCode ? clientErrorText(error) : "测试环境历史媒体暂不可用" }, { "Cache-Control": "no-store, private" });
     }
     return;
   }
@@ -12704,7 +12867,7 @@ async function handleApi(req, res, url) {
     } catch (error) {
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
-        error: error.message || "下载地址生成失败",
+        error: clientErrorText(error) || "下载地址生成失败",
         ...(error?.code ? { code: error.code } : {}),
       });
     }
@@ -12751,8 +12914,8 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 200, { ...detail, version: row.version ?? null }, { "Cache-Control": "no-store, private" });
     } catch (error) {
       const statusCode = Number(error?.statusCode ?? 500);
-      if (statusCode >= 500) console.error("Failed to load purchase batch detail:", error);
-      sendJson(req, res, statusCode, { ok: false, error: statusCode >= 500 ? "采购批次明细加载失败" : error.message, ...(error?.code ? { code: error.code } : {}) }, { "Cache-Control": "no-store, private" });
+      if (statusCode >= 500) console.error("Failed to load purchase batch detail:", diagnosticCode(error));
+      sendJson(req, res, statusCode, { ok: false, error: statusCode >= 500 ? "采购批次明细加载失败" : clientErrorText(error), ...(error?.code ? { code: error.code } : {}) }, { "Cache-Control": "no-store, private" });
     }
     return;
   }
@@ -12853,7 +13016,7 @@ async function handleApi(req, res, url) {
       }, { "Cache-Control": "no-store, private" });
     } catch (error) {
       const statusCode = Number(error?.statusCode ?? 500);
-      if (statusCode >= 500) console.error("Failed to load batch revenue metrics:", error);
+      if (statusCode >= 500) console.error("Failed to load batch revenue metrics:", diagnosticCode(error));
       sendJson(req, res, statusCode, {
         ok: false,
         error: statusCode >= 500 ? "采购批次回款加载失败" : error?.message || "采购批次回款加载失败",
@@ -12876,35 +13039,21 @@ async function handleApi(req, res, url) {
         financeDays: url.searchParams.get("financeDays") ?? url.searchParams.get("days"),
       }, todayInChina());
     } catch (error) {
-      sendJson(req, res, 400, { error: error.message || "日期范围无效" });
+      sendJson(req, res, 400, { error: clientErrorText(error) || "日期范围无效" });
       return;
     }
-    const { rows } = await pool.query(
-      `SELECT
-         data -> 'sites' AS sites,
-         data -> 'species' AS species,
-         data -> 'products' AS products,
-         data -> 'tankGroups' AS tank_groups,
-         data -> 'batches' AS batches,
-         data -> 'stock' AS stock,
-         data -> 'lossRecords' AS loss_records,
-         data -> 'orders' AS orders,
-         data -> 'shipments' AS shipments,
-         data -> 'customers' AS customers,
-         data -> 'personnel' AS personnel
-       FROM app_state
-       WHERE id = $1`,
-      [stateId]
-    );
+    const fields = ["sites", "species", "products", "tankGroups", "stock", "orders", "shipments", "personnel", "batches", "lossRecords", "customers"];
+    const { rows } = await pool.query(`SELECT fields.* ${stateProjection(fields)}`, [stateId]);
     const row = rows[0] ?? {};
+    refreshLockedMutationAuth(req, row);
     const data = siteVisibilityFilteredState({
       sites: Array.isArray(row.sites) ? row.sites : [],
       species: Array.isArray(row.species) ? row.species : [],
       products: Array.isArray(row.products) ? row.products : [],
-      tankGroups: Array.isArray(row.tank_groups) ? row.tank_groups : [],
+      tankGroups: Array.isArray(row.tankGroups) ? row.tankGroups : [],
       batches: Array.isArray(row.batches) ? row.batches : [],
       stock: Array.isArray(row.stock) ? row.stock : [],
-      lossRecords: Array.isArray(row.loss_records) ? row.loss_records : [],
+      lossRecords: Array.isArray(row.lossRecords) ? row.lossRecords : [],
       orders: Array.isArray(row.orders) ? row.orders : [],
       shipments: Array.isArray(row.shipments) ? row.shipments : [],
       customers: Array.isArray(row.customers) ? row.customers : [],
@@ -12932,25 +13081,15 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 400, { error: "Missing dashboard focus id" });
       return;
     }
-    const { rows } = await pool.query(
-      `SELECT
-         data -> 'sites' AS sites,
-         data -> 'species' AS species,
-         data -> 'products' AS products,
-         data -> 'tankGroups' AS tank_groups,
-         data -> 'stock' AS stock,
-         data -> 'orders' AS orders,
-         data -> 'shipments' AS shipments
-       FROM app_state
-       WHERE id = $1`,
-      [stateId]
-    );
+    const fields = ["sites", "species", "products", "tankGroups", "stock", "orders", "shipments", "personnel"];
+    const { rows } = await pool.query(`SELECT fields.* ${stateProjection(fields)}`, [stateId]);
     const row = rows[0] ?? {};
+    refreshLockedMutationAuth(req, row);
     const visibleState = siteVisibilityFilteredState({
       sites: Array.isArray(row.sites) ? row.sites : [],
       species: Array.isArray(row.species) ? row.species : [],
       products: Array.isArray(row.products) ? row.products : [],
-      tankGroups: Array.isArray(row.tank_groups) ? row.tank_groups : [],
+      tankGroups: Array.isArray(row.tankGroups) ? row.tankGroups : [],
       stock: Array.isArray(row.stock) ? row.stock : [],
       orders: Array.isArray(row.orders) ? row.orders : [],
       shipments: Array.isArray(row.shipments) ? row.shipments : [],
@@ -12999,25 +13138,36 @@ async function handleApi(req, res, url) {
         return;
       }
       const plan = planStateSliceDependencies(keys);
+      const blocks = negotiateSlice(req.headers["x-fishroom-slice"], bearerTokenFromRequest(req), keys, url.searchParams.get("lite"));
+      if (blocks && req.headers["x-fishroom-slice"].includes(".")) {
+        const { rows: [current] } = await pool.query("SELECT revision::text AS version FROM app_state WHERE id = $1", [stateId]);
+        const unchanged = blocks.unchanged(current?.version);
+        if (unchanged) { sendJson(req, res, 200, unchanged); return; }
+      }
+      // Re-read the account in the same snapshot as the requested data. A
+      // permission change between initial authentication and SQL must apply.
+      const projectionKeys = blocks && !plan.queryKeys.includes("personnel") ? [...plan.queryKeys, "personnel"] : plan.queryKeys;
       const { rows } = await pool.query(
         `SELECT revision::text AS version, fields.*${keys.includes("batches") ? `, ${BATCH_RECEIVED_IDS_SQL}` : ""}
-         ${stateProjection(plan.queryKeys)}`,
+         ${stateProjection(projectionKeys)}`,
         [stateId]
       );
       const lite = new Set(String(url.searchParams.get("lite") ?? "").split(",").map((item) => item.trim()).filter(Boolean));
       const row = rows[0] ?? {};
+      if (blocks) refreshLockedMutationAuth(req, row);
       const projectedState = Object.fromEntries(plan.queryKeys.map((key) => [key, row[key] ?? null]));
       if (keys.includes("batches")) projectedState._batchReceivedIds = row.batch_received_ids ?? [];
       const data = sanitizeStateForResponse(projectedState, req);
       const picked = pickState(data, plan.requestedKeys, { liteSpecies: lite.has("species") });
       if (keys.includes("stock")) picked.inventoryProjection = data.inventoryProjection;
       if (keys.includes("batches")) picked.batchEditLocks = data.batchEditLocks;
-      sendJson(req, res, 200, {
-        data: picked,
-        version: row.version ?? null,
-      });
+      if (blocks) {
+        sendJsonPayload(req, res, 200, () => blocks.serialize(picked, row.version, authorizedJsonReplacer(req)));
+      } else {
+        sendJson(req, res, 200, { data: picked, version: row.version ?? null });
+      }
     } catch (error) {
-      sendJson(req, res, 400, { error: error.message });
+      sendJson(req, res, error.statusCode || 400, { error: clientErrorText(error) });
     }
     return;
   }
@@ -13054,7 +13204,7 @@ async function handleApi(req, res, url) {
       }, { "Cache-Control": "no-store, private" });
     } catch (error) {
       sendJson(req, res, Number(error?.statusCode ?? 400), { ok: false,
-        error: error.message || "状态记录加载失败", ...(error?.code ? { code: error.code } : {}),
+        error: clientErrorText(error) || "状态记录加载失败", ...(error?.code ? { code: error.code } : {}),
       }, { "Cache-Control": "no-store, private" });
     }
     return;
@@ -13131,7 +13281,7 @@ async function handleApi(req, res, url) {
     } catch (error) {
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
-        error: error.message || "养殖记录加载失败",
+        error: clientErrorText(error) || "养殖记录加载失败",
         ...(error?.code ? { code: error.code } : {}),
       });
     }
@@ -13139,10 +13289,11 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/maintenance-records/public-visibility" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireModulePermissionForAuth(req, "daily", "update");
       const body = JSON.parse(await readBody(req, 16 * 1024) || "{}");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query(`SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel,
         data -> 'tankGroups' AS tank_groups, data -> 'stock' AS stock,
@@ -13186,14 +13337,14 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, ...delta, operationLog });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 400, { ok: false, error: error.message || "小程序展示状态保存失败", ...(error.code ? { code: error.code } : {}) });
-    } finally { client.release(); }
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error.statusCode || 400, { ok: false, error: clientErrorText(error) || "小程序展示状态保存失败", ...(error.code ? { code: error.code } : {}) });
+    } finally { client?.release(); }
     return;
   }
 
   if (url.pathname === "/api/bio-records/save" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const rawBody = JSON.parse(await readBody(req, 2 * 1024 * 1024) || "{}");
       const action = String(rawBody?.action ?? "").trim();
@@ -13213,6 +13364,7 @@ async function handleApi(req, res, url) {
           : body?.recordId ?? ""
       ).trim();
 
+      client = await pool.connect();
       await client.query("BEGIN");
       await client.query("SELECT 1 FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const { rows } = await client.query(
@@ -13436,17 +13588,17 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       const databaseError = /^[0-9A-Z]{5}$/.test(String(error?.code ?? ""));
-      if (databaseError) console.error("Failed to save bio record:", error);
+      if (databaseError) console.error("Failed to save bio record:", diagnosticCode(error));
       const status = Number(error?.statusCode ?? (error instanceof BioRecordConflictError ? 409 : databaseError ? 500 : 400));
       sendJson(req, res, status, {
         ok: false,
-        error: databaseError ? "记录保存失败，请稍后重试" : (error.message || "生物记录保存失败"),
+        error: databaseError ? "记录保存失败，请稍后重试" : (clientErrorText(error) || "生物记录保存失败"),
         ...(!databaseError && error?.code ? { code: error.code } : {}),
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -13460,9 +13612,10 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/customers/create" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -13502,10 +13655,10 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 400, { ok: false, error: error.message || "新增客户失败" });
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error.statusCode || 400, { ok: false, error: clientErrorText(error) || "新增客户失败" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -13527,7 +13680,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/orders/credit-sale/request" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const orderId = String(body.orderId ?? "").trim();
@@ -13541,6 +13694,7 @@ async function handleApi(req, res, url) {
       }
       requireOrderPermissionForAuth(req, "update");
 
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
@@ -13637,26 +13791,27 @@ async function handleApi(req, res, url) {
           : `赊销审批已发送给 ${recipientNames.join("、")}，无需重复提交`,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "发起赊销审批失败",
+        error: clientErrorText(error) || "发起赊销审批失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/orders/credit-sale/confirm" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const orderId = String(body.orderId ?? "").trim();
       const note = String(body.note ?? "").trim().slice(0, 500);
       if (!orderId) throw new Error("缺少订单信息，请刷新后重试");
 
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
@@ -13753,14 +13908,14 @@ async function handleApi(req, res, url) {
         operationLog: approved.operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "确认赊销失败",
+        error: clientErrorText(error) || "确认赊销失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -13771,10 +13926,11 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/orders/wholesale-tag" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     let currentOrder = null;
     try {
       const body = JSON.parse(await readBody(req, 16 * 1024));
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query(
         `SELECT data -> 'personnel' AS personnel, data -> 'sites' AS sites,
@@ -13812,15 +13968,15 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, order: nextOrder, operationLog });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "批发订单标记保存失败",
+        error: clientErrorText(error) || "批发订单标记保存失败",
         ...(error?.statusCode === 409 && currentOrder ? { order: currentOrder } : {}),
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -13875,7 +14031,7 @@ async function handleApi(req, res, url) {
         if (knownAbsent) await rm(createdPath, { force: true }).catch(() => undefined);
       }
       const status = error.statusCode || 500;
-      sendJson(req, res, status, { ok: false, code: error.code, error: status >= 500 ? "凭证上传暂不可用，请稍后重试" : error.message }, { "Cache-Control": "no-store, private" });
+      sendJson(req, res, status, { ok: false, code: error.code, error: status >= 500 ? "凭证上传暂不可用，请稍后重试" : clientErrorText(error) }, { "Cache-Control": "no-store, private" });
     } finally { client?.release(); releaseSlot?.(); }
     return;
   }
@@ -13911,7 +14067,7 @@ async function handleApi(req, res, url) {
     } catch (error) {
       await client?.query("ROLLBACK").catch(() => undefined);
       const status = error.statusCode || 500;
-      sendJson(req, res, status, { ok: false, code: error.code, error: status >= 500 ? "凭证暂不可用，请稍后重试" : error.message }, { "Cache-Control": "no-store, private" });
+      sendJson(req, res, status, { ok: false, code: error.code, error: status >= 500 ? "凭证暂不可用，请稍后重试" : clientErrorText(error) }, { "Cache-Control": "no-store, private" });
     } finally { client?.release(); }
     return;
   }
@@ -13933,8 +14089,8 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 200, detail, { "Cache-Control": "no-store, private" });
     } catch (error) {
       const statusCode = Number(error?.statusCode ?? 500);
-      if (statusCode >= 500) console.error("Failed to load new customer linked detail:", error);
-      sendJson(req, res, statusCode, { ok: false, error: statusCode >= 500 ? "关联资料加载失败，请重试" : error.message,
+      if (statusCode >= 500) console.error("Failed to load new customer linked detail:", diagnosticCode(error));
+      sendJson(req, res, statusCode, { ok: false, error: statusCode >= 500 ? "关联资料加载失败，请重试" : clientErrorText(error),
         ...(error?.code ? { code: error.code } : {}) }, { "Cache-Control": "no-store, private" });
     }
     return;
@@ -13953,13 +14109,13 @@ async function handleApi(req, res, url) {
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.id.localeCompare(b.id));
       sendJson(req, res, 200, { ok: true, customers: customers.slice(0, 30), hasMore: customers.length > 30 }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: error.message }, { "Cache-Control": "no-store, private" });
+      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error) }, { "Cache-Control": "no-store, private" });
     }
     return;
   }
 
   if (url.pathname === "/api/orders/new-customer/customer" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     let currentOrder = null;
     try {
       const body = JSON.parse(await readBody(req, 16 * 1024));
@@ -13968,6 +14124,7 @@ async function handleApi(req, res, url) {
       if (hasCustomer === hasId || typeof body.expectedCustomerId !== "string" || !Number.isSafeInteger(body.expectedApprovalVersion)) {
         throw httpError(400, "请提供当前客户及申请版本，并选择已有客户或新建客户（不可同时提供）", "NEW_CUSTOMER_CUSTOMER_INPUT_INVALID");
       }
+      client = await pool.connect();
       await client.query("BEGIN");
       const state = (await client.query(`SELECT data -> 'personnel' AS personnel, data -> 'sites' AS sites,
         data -> 'orders' AS orders, data -> 'customers' AS customers, data -> 'customerSources' AS "customerSources",
@@ -14021,10 +14178,10 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, order, customer: linkedCustomerMutationRecord(customer), operationLog }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: error.message,
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error),
         ...(error.statusCode === 409 && currentOrder ? { order: currentOrder } : {}) }, { "Cache-Control": "no-store, private" });
-    } finally { client.release(); }
+    } finally { client?.release(); }
     return;
   }
 
@@ -14042,7 +14199,7 @@ async function handleApi(req, res, url) {
         !evidenceIsBound(record) && !evidenceIsExpired(record)).map(newCustomerEvidenceMetadata) : [];
       sendJson(req, res, 200, { ok: true, ...detail, draftEvidenceAttachments: drafts }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      sendJson(req, res, error?.statusCode || 400, { ok: false, code: error.code, error: error.message });
+      sendJson(req, res, error?.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error) });
     }
     return;
   }
@@ -14131,7 +14288,7 @@ async function handleApi(req, res, url) {
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message,
+        error: clientErrorText(error),
         ...(error?.statusCode === 409 && currentOrder ? { order: currentOrder } : {}),
       });
     } finally {
@@ -14152,7 +14309,7 @@ async function handleApi(req, res, url) {
           (account.id === req.auth.account.id && orderPermissionAllowedForAccount(account, "create"))))
         .map((person) => ({ id: person.id, name: person.name || person.username, username: person.username }));
       sendJson(req, res, 200, { ok: true, personnel, currentPersonnelId: req.auth.account.id });
-    } catch (error) { sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: error.message }); }
+    } catch (error) { sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error) }); }
     return;
   }
 
@@ -14163,15 +14320,16 @@ async function handleApi(req, res, url) {
       refreshLockedOrderMutationAuth(req, state);
       const { order } = resolveAuthorizedLockedOrderTarget(req, state, url.searchParams.get("orderId"));
       sendJson(req, res, 200, { ok: true, order, ...orderOwnerAssignmentDetail(state, order, req.auth.account, { canUpdateOrder: orderPermissionAllowedForAccount }) });
-    } catch (error) { sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: error.message }); }
+    } catch (error) { sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error) }); }
     return;
   }
 
   if (url.pathname === "/api/orders/owner-assignment/decision" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     let currentOrder = null;
     try {
       const body = JSON.parse(await readBody(req, 16 * 1024));
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -14206,20 +14364,21 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, order, ownerAssignment: order.ownerAssignment, operationLog });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: error.message,
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error),
         ...(error.statusCode === 409 && currentOrder ? { order: currentOrder } : {}) });
-    } finally { client.release(); }
+    } finally { client?.release(); }
     return;
   }
 
   if (url.pathname === "/api/orders/create" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = normalizeLegacyDouyinOrderRequest(
         await externalizeDataUrls(JSON.parse(await readBody(req)))
       );
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await lockOrderEdit(client, stateId);
       const state = rows[0]?.data ?? {};
@@ -14270,7 +14429,7 @@ async function handleApi(req, res, url) {
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
       const persisted = await commissionStateForMutation(client, state, nextState);
-      const written = await saveOrderEdit(client, stateId, persisted);
+      const written = await saveOrderEdit(client, stateId, persisted, state);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
       sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
@@ -14282,26 +14441,27 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      console.warn(`[orders/create] ${error.message}`);
+      await client?.query("ROLLBACK").catch(() => undefined);
+      console.warn("[orders/create]", diagnosticCode(error));
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message,
+        error: clientErrorText(error),
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/orders/update" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = normalizeLegacyDouyinOrderRequest(
         await externalizeDataUrls(JSON.parse(await readBody(req)))
       );
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await lockOrderEdit(client, stateId);
       const state = rows[0]?.data ?? {};
@@ -14394,7 +14554,7 @@ async function handleApi(req, res, url) {
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
       const persisted = await commissionStateForMutation(client, state, nextState);
-      const written = await saveOrderEdit(client, stateId, persisted);
+      const written = await saveOrderEdit(client, stateId, persisted, state);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
       sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
@@ -14406,15 +14566,15 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      console.warn(`[orders/update] ${error.message}`);
+      await client?.query("ROLLBACK").catch(() => undefined);
+      console.warn("[orders/update]", diagnosticCode(error));
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message,
+        error: clientErrorText(error),
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -14481,16 +14641,17 @@ async function handleApi(req, res, url) {
       });
       sendJson(req, res, 200, { ok: true, candidates, cashOrders });
     } catch (error) {
-      sendJson(req, res, 403, { ok: false, error: error.message || "待认领收款加载失败" });
+      sendJson(req, res, 403, { ok: false, error: clientErrorText(error) || "待认领收款加载失败" });
     }
     return;
   }
 
   if (url.pathname === "/api/orders/payment-claim" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -14501,22 +14662,23 @@ async function handleApi(req, res, url) {
       if (normalizePaymentChannel(currentOrder.paymentChannel) !== "cash") throw new Error("只有现金订单需要人工登记收款");
       throw httpError(400, "登记现金收款也必须上传图片凭证，请在订单收银台上传收款凭证", "PAYMENT_PROOF_EVIDENCE_REQUIRED");
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "现金收款登记失败",
+        error: clientErrorText(error) || "现金收款登记失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/orders/payment-correction" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req));
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -14557,14 +14719,14 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 200, { ok: true, order: plan.order, orders: visible.orders, operationLog,
         correction: plan.correction, reopened: plan.reopened, proofResubmissionRequired: plan.proofResubmissionRequired });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 400, { ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
-    } finally { client.release(); }
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error.statusCode || 400, { ok: false, ...(error.code ? { code: error.code } : {}), error: clientErrorText(error) });
+    } finally { client?.release(); }
     return;
   }
 
   if (url.pathname === "/api/orders/payment" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req)));
       const operator = authenticatedOperator(req);
@@ -14578,6 +14740,7 @@ async function handleApi(req, res, url) {
             : "";
       if (!permissionAction) throw new Error("不支持的资金记录操作");
 
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -14768,14 +14931,14 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message,
+        error: clientErrorText(error),
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -14799,13 +14962,13 @@ async function handleApi(req, res, url) {
         refunds: (order.payments ?? []).filter(isShippingRefund).map(payment => canReadProof ? payment : { ...payment, proof: [], evidenceAttachments: [] }),
       });
     } catch (error) {
-      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: error.message });
+      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error) });
     }
     return;
   }
 
   if (url.pathname === "/api/orders/shipping-refund" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const allowed = new Set(["orderId", "id", "expectedVersion", "amount", "time", "paymentMethodId", "notes", "evidenceIds"]);
@@ -14815,6 +14978,7 @@ async function handleApi(req, res, url) {
       if (typeof body.time === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(body.time)) body.time += "+08:00";
       const paymentId = String(body.id ?? "").trim();
       if (!/^[A-Za-z0-9_-]{8,100}$/.test(paymentId)) throw httpError(400, "缺少有效退款流水编号，请重新操作", "SHIPPING_REFUND_ID_REQUIRED");
+      client = await pool.connect();
       await client.query("BEGIN");
       const state = (await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId])).rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
@@ -14880,19 +15044,20 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 200, { ok: true, order: nextOrder, orders: siteVisibilityFilteredState(nextState, req.auth.account).orders,
         payment: planned.payment, operationLog, shippingSettlement: shippingSettlementDetail(nextOrder, state.shipments) });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: error.message || "运费退款登记失败" });
-    } finally { client.release(); }
+      await client?.query("ROLLBACK").catch(() => undefined);
+      sendJson(req, res, error.statusCode || 400, { ok: false, code: error.code, error: clientErrorText(error) || "运费退款登记失败" });
+    } finally { client?.release(); }
     return;
   }
 
   if (url.pathname === "/api/orders/refund" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req)));
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await lockOrderEdit(client, stateId);
       const state = rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -14964,28 +15129,29 @@ async function handleApi(req, res, url) {
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
       const persisted = await commissionStateForMutation(client, state, nextState);
-      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
+      const written = await saveOrderEdit(client, stateId, persisted, rows[0].data);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
-      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, { ok: true, order: nextOrder, orders: visibleNextState.orders, operationLog });
+      sendOrderMutation(req, res, rows[0].data, visibleNextState, rows[0]?.version, written.rows[0]?.version, { ok: true, order: nextOrder, orders: visibleNextState.orders, operationLog });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "退款登记失败",
+        error: clientErrorText(error) || "退款登记失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/orders/return-item" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req)));
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await lockOrderEdit(client, stateId);
       const state = rows[0]?.data ?? {};
@@ -15085,7 +15251,7 @@ async function handleApi(req, res, url) {
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
       const persisted = await commissionStateForMutation(client, state, nextState);
-      const written = await saveOrderEdit(client, stateId, persisted);
+      const written = await saveOrderEdit(client, stateId, persisted, state);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
       sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
@@ -15096,23 +15262,24 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "退商品失败",
+        error: clientErrorText(error) || "退商品失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/orders/complete" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
@@ -15127,7 +15294,7 @@ async function handleApi(req, res, url) {
         if (shipment.fulfillmentCorrection) assertFulfillmentCorrectionAllowsProgress(shipment);
       }
       if (currentOrder.status === "completed") {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
         const visibleState = siteVisibilityFilteredState(state, req.auth?.account);
         sendJson(req, res, 200, {
           ok: true,
@@ -15168,24 +15335,25 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
         ...(error?.completionFinancial ? { completionFinancial: error.completionFinancial } : {}),
-        error: error.message || "完成订单失败",
+        error: clientErrorText(error) || "完成订单失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/orders/delete" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req));
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
@@ -15253,14 +15421,14 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message,
+        error: clientErrorText(error),
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -15289,7 +15457,7 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 200, { ok: true, items: ["completed", "cancelled"].includes(order.status) ? [] :
         stockTransferPoolItems({ ...state, stock: eligibleStock }) }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: error.message },
+      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: clientErrorText(error) },
         { "Cache-Control": "no-store, private" });
     }
     return;
@@ -15297,9 +15465,8 @@ async function handleApi(req, res, url) {
 
   if (["/api/shipping-workbench", "/api/shipments/picking-slip", "/api/shipments/picking-slip.pdf"].includes(url.pathname) && req.method === "GET") {
     try {
-      const read = "SELECT data FROM app_state WHERE id = $1";
-      const { rows } = await pool.query(url.pathname.endsWith(".pdf") ? historyRead(read) : read, [stateId]);
-      const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
+      const state = normalizePickupShipmentsForState(await readShippingPanel(
+        pool, stateId, url.searchParams.get("shipmentId"), url.pathname.endsWith(".pdf")));
       refreshLockedOrderMutationAuth(req, state);
       if (!orderPermissionAllowedForAccount(req.auth.account, "update")) throw httpError(403, "当前账号没有发货操作权限", "SHIPMENT_PERMISSION_REQUIRED");
       const visibleSiteIds = visibleSiteIdsForAccount(req.auth.account, state);
@@ -15328,11 +15495,12 @@ async function handleApi(req, res, url) {
         const search = String(url.searchParams.get("search") || url.searchParams.get("q") || "").trim().slice(0, 120).toLocaleLowerCase();
         const matching = [];
         let unavailableCount = 0;
+        const lookup = workbenchOrderLookup(state);
         for (const shipment of Array.isArray(state.shipments) ? state.shipments : []) {
           if (!["outbound", "shipped", "delivered", "damaged"].includes(shipment.status)) continue;
           if (status === "outbound" && shipment.status !== "outbound" || status === "shipped" && shipment.status === "outbound") continue;
           let order;
-          try { ({ order } = resolveUniqueShipmentMutationTarget(state, shipment.id)); }
+          try { order = lookup(shipment); }
           catch (error) {
             // A malformed historical row must not hide every actionable ticket.
             // Never infer its order or authorize mutations from a duplicate ID.
@@ -15342,25 +15510,32 @@ async function handleApi(req, res, url) {
           }
           if (!visibleSiteIds.includes(String(order.siteId)) || siteId && siteId !== ALL_SITE_ID && String(order.siteId) !== siteId) continue;
           if (["cancelled", "completed"].includes(order.status) && shipment.status === "outbound") continue;
+          if (!search) {
+            matching.push({ order, shipment });
+            continue;
+          }
           const entry = shippingWorkbenchEntry(state, order, shipment, visibleSiteIds);
           const haystack = [order.orderNo, shipment.carrier, shipment.trackingNo, ...entry.pickingSlip.items.flatMap(item => [item.fishCode, item.productName, item.location])].join(" ").toLocaleLowerCase();
           if (!search || haystack.includes(search)) matching.push(entry);
         }
         matching.sort((a, b) => String(b.shipment.createdAt || b.shipment.outboundDate || "").localeCompare(String(a.shipment.createdAt || a.shipment.outboundDate || "")) || String(a.shipment.id).localeCompare(String(b.shipment.id)));
-        const items = matching.slice(offset, offset + limit), hasMore = offset + items.length < matching.length;
+        const items = matching.slice(offset, offset + limit).map(entry => search ? entry
+          : shippingWorkbenchEntry(state, entry.order, entry.shipment, visibleSiteIds));
+        const hasMore = offset + items.length < matching.length;
         sendJson(req, res, 200, { ok: true, items, total: matching.length, offset, limit, hasMore, nextOffset: hasMore ? offset + items.length : null,
           warnings: unavailableCount ? [{ code: "SHIPMENT_HISTORY_UNAVAILABLE", count: unavailableCount, message: "部分历史发货记录缺少订单或编号重复，已暂不展示，请联系管理员核对" }] : [] }, { "Cache-Control": "no-store, private" });
       }
     } catch (error) {
-      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: error.message }, { "Cache-Control": "no-store, private" });
+      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: clientErrorText(error) }, { "Cache-Control": "no-store, private" });
     }
     return;
   }
 
   if (url.pathname === "/api/shipments/packing-proof" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req) || "{}"));
+      client = await pool.connect();
       const result = await updateLockedAppState(client, stateId, async rawState => {
         const state = normalizePickupShipmentsForState(rawState);
         refreshLockedOrderMutationAuth(req, state);
@@ -15381,21 +15556,22 @@ async function handleApi(req, res, url) {
         const operationLog = createOperationLog(req, "订单管理", "修改记录", `订单「${order.orderNo}」保存打包凭证：照片 ${packingProof.length} 张、视频 ${packingVideos.length} 个`);
         return { nextState: { ...state, shipments: shipments.map(item => String(item.id) === String(shipment.id) ? updatedShipment : item),
           operationLogs: pushOperationLog(state.operationLogs, operationLog) }, shipment: updatedShipment, operationLog };
-      });
+      }, "packing");
       sendJson(req, res, 200, { ok: true, shipment: result.shipment, ...(result.idempotent ? { idempotent: true } : {}), ...(result.operationLog ? { operationLog: result.operationLog } : {}) });
     } catch (error) {
-      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: error.message || "保存打包凭证失败" });
-    } finally { client.release(); }
+      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: clientErrorText(error) || "保存打包凭证失败" });
+    } finally { client?.release(); }
     return;
   }
 
   if (url.pathname === "/api/shipments/outbound" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req)));
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await lockOrderEdit(client, stateId, "fulfillment");
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15538,10 +15714,10 @@ async function handleApi(req, res, url) {
       }, { operator, createId: uid, date: nowDatetimeInChina(), shippedIds: shippedOutStockIds({ ...state, shipments: nextShipments, orders: nextOrders }) });
       const nextState = treatmentLifecycle.state;
       const persisted = await commissionStateForMutation(client, state, nextState);
-      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(await splitHistory(client, stateId, state, persisted))]);
+      const written = await saveFulfillmentEdit(client, stateId, persisted, rows[0].data);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
-      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
+      sendOrderMutation(req, res, rows[0].data, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         shipment,
         orders: visibleNextState.orders,
@@ -15552,20 +15728,20 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message,
+        error: clientErrorText(error),
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/shipments/actual-shipping-fee" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       let body;
       try {
@@ -15573,6 +15749,7 @@ async function handleApi(req, res, url) {
       } catch {
         throw new ShipmentActualShippingFeeError("请求 JSON 格式不正确");
       }
+      client = await pool.connect();
       const result = await updateLockedAppState(client, stateId, async (state) => {
         refreshLockedOrderMutationAuth(req, state);
         const planned = planActualShippingFeeUpdate({
@@ -15597,7 +15774,7 @@ async function handleApi(req, res, url) {
           shipment: planned.updatedShipment,
           operationLog,
         };
-      });
+      }, "fulfillment");
       sendJson(req, res, 200, {
         ok: true,
         shipment: result.shipment,
@@ -15605,20 +15782,20 @@ async function handleApi(req, res, url) {
       });
     } catch (error) {
       const knownError = error instanceof ShipmentActualShippingFeeError;
-      if (!knownError) console.error("Failed to save actual shipping fee:", error);
+      if (!knownError) console.error("Failed to save actual shipping fee:", diagnosticCode(error));
       sendJson(req, res, knownError ? error.statusCode : 500, {
         ok: false,
         ...(knownError && error.code ? { code: error.code } : {}),
-        error: knownError ? error.message : "补录实际运费失败，请稍后重试",
+        error: knownError ? clientErrorText(error) : "补录实际运费失败，请稍后重试",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/shipments/confirm" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const rawBody = JSON.parse(await readBody(req) || "{}");
       const body = await externalizeDataUrls(rawBody);
@@ -15626,8 +15803,9 @@ async function handleApi(req, res, url) {
       const requestedShipmentId = String(body.shipmentId ?? "").trim();
       if (!requestedShipmentId) throw new Error("缺少发货单信息，请刷新后重试");
 
+      client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await lockOrderEdit(client, stateId, "fulfillment");
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15648,7 +15826,7 @@ async function handleApi(req, res, url) {
       }
       if (["shipped", "delivered"].includes(shipment.status) &&
           stableJson(packingProof) === stableJson(shipment.packingProof ?? []) && stableJson(packingVideos) === stableJson(shipment.packingVideos ?? [])) {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
         const visible = siteVisibilityFilteredState(state, req.auth.account);
         sendJson(req, res, 200, { ok: true, idempotent: true, shipment, orders: visible.orders, shipments: visible.shipments });
         return;
@@ -15720,10 +15898,10 @@ async function handleApi(req, res, url) {
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
       const persisted = await commissionStateForMutation(client, state, nextState);
-      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
+      const written = await saveFulfillmentEdit(client, stateId, persisted, rows[0].data);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
-      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
+      sendOrderMutation(req, res, rows[0].data, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         shipment: updatedShipment,
         orders: visibleNextState.orders,
@@ -15732,25 +15910,26 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "确认发货失败",
+        error: clientErrorText(error) || "确认发货失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/shipments/deliver" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await lockOrderEdit(client, stateId, "fulfillment");
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15763,7 +15942,7 @@ async function handleApi(req, res, url) {
       if (order.status === "completed") throw new Error("已完成订单不能再确认签收");
       if (order.status === "cancelled") throw new Error("已取消订单不能再确认签收");
       if (shipment.status === "delivered") {
-        await client.query("ROLLBACK");
+        await client?.query("ROLLBACK");
         const visibleState = siteVisibilityFilteredState(state, req.auth?.account);
         sendJson(req, res, 200, {
           ok: true,
@@ -15802,10 +15981,10 @@ async function handleApi(req, res, url) {
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
       const persisted = nextState;
-      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
+      const written = await saveFulfillmentEdit(client, stateId, persisted, rows[0].data);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
-      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
+      sendOrderMutation(req, res, rows[0].data, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         shipment: nextShipment,
         orders: visibleNextState.orders,
@@ -15813,24 +15992,25 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "确认签收失败",
+        error: clientErrorText(error) || "确认签收失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/shipments/damage" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const rawBody = JSON.parse(await readBody(req) || "{}");
       const body = await externalizeDataUrls(rawBody);
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
@@ -16003,14 +16183,14 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "发货报损失败",
+        error: clientErrorText(error) || "发货报损失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -16042,7 +16222,7 @@ async function handleApi(req, res, url) {
       }
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: error.message || "履约核对记录保存失败" });
+      sendJson(req, res, error?.statusCode || 400, { ok: false, ...(error?.code ? { code: error.code } : {}), error: clientErrorText(error) || "履约核对记录保存失败" });
     } finally { client.release(); }
     return;
   }
@@ -16066,16 +16246,17 @@ async function handleApi(req, res, url) {
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, { ok: false,
-        ...(error?.code ? { code: error.code } : {}), error: error.message || "取消出库核对信息加载失败" });
+        ...(error?.code ? { code: error.code } : {}), error: clientErrorText(error) || "取消出库核对信息加载失败" });
     } finally { client.release(); }
     return;
   }
 
   if (url.pathname === "/api/shipments/cancel" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       const body = JSON.parse(await readBody(req) || "{}");
       const operator = authenticatedOperator(req);
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
@@ -16186,14 +16367,14 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "取消出库失败",
+        error: clientErrorText(error) || "取消出库失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -16245,7 +16426,11 @@ async function handleApi(req, res, url) {
 	      if (Array.isArray(rawPatch.customers)) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
 	      client = await pool.connect();
 	      await client.query("BEGIN");
-	      const projectedKeys = planGenericStatePatchReadKeys(Object.keys(rawPatch));
+          const projectedKeys = planGenericStatePatchReadKeys(Object.keys(rawPatch));
+          // A queued request can outlive an account or a permission change.
+          // Always check the account on the locked snapshot, even for settings.
+          if (!projectedKeys.includes("personnel")) projectedKeys.push("personnel");
+          if (detachedHistory) await client.query("SELECT id FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
 	      const batchEditEvidence = Object.hasOwn(rawPatch, "batches");
 	      const { rows } = await client.query(
           `SELECT fields.*${batchEditEvidence ? `, ${BATCH_RECEIVED_IDS_SQL}` : ""}
@@ -16258,9 +16443,11 @@ async function handleApi(req, res, url) {
           if (batchEditEvidence) current.batchEditLocks = Array.isArray(rows[0].batch_received_ids) ? rows[0].batch_received_ids : [];
           if (Object.hasOwn(rawPatch, "orders") || Object.hasOwn(rawPatch, "shipments") || Object.hasOwn(rawPatch, "batches")) {
             refreshLockedOrderMutationAuth(req, current);
-          } else if (Object.hasOwn(rawPatch, "customers")) {
-            refreshLockedMutationAuth(req, current);
+          } else {
+            refreshLockedMutationAuth(req, current, Object.hasOwn(rawPatch, "publicCatalogPolicy")
+              ? { code: "PUBLIC_CATALOG_ACCOUNT_CHANGED" } : {});
           }
+          validateStatePatchAuthorization(req, rawPatch);
 	      if (projectedKeys.includes("products") && Array.isArray(current.products)) {
 	        current.products = current.products.map(withoutLegacyProductVisibility);
 	      }
@@ -16268,7 +16455,6 @@ async function handleApi(req, res, url) {
 	        current.publicCatalogPolicy = normalizePublicCatalogPolicy(current.publicCatalogPolicy);
 	      }
 	      if (Object.prototype.hasOwnProperty.call(rawPatch, "publicCatalogPolicy")) {
-	        refreshLockedMutationAuth(req, current, { code: "PUBLIC_CATALOG_ACCOUNT_CHANGED" });
 	        requireAdminForAuth(req, "仅管理员可以管理鱼单展示");
 	        if (!Object.prototype.hasOwnProperty.call(basePatch, "publicCatalogPolicy") ||
 	            stableJson(normalizePublicCatalogPolicy(basePatch.publicCatalogPolicy)) !== stableJson(current.publicCatalogPolicy)) {
@@ -16398,6 +16584,7 @@ async function handleApi(req, res, url) {
       const persistedKeys = STATE_KEYS.filter((key) =>
         key !== "operationLogs" &&
         Object.prototype.hasOwnProperty.call(nextState, key) &&
+        persistedCurrent[key] !== nextState[key] &&
         stableJson(persistedCurrent[key]) !== stableJson(nextState[key])
       );
       if (persistedKeys.length > 0 || appliedOperationLogs.length > 0 || treatmentLifecycle.bioRecords.length > 0) {
@@ -16410,28 +16597,40 @@ async function handleApi(req, res, url) {
         // Nested jsonb_set(data, ...) would copy the full history for every key.
         let dataExpression = "'{}'::jsonb";
         const updateValues = [stateId];
+        let ledgerState;
         if (persistedKeys.some((key) => ["orders", "shipments", "customers", "personnel"].includes(key))) {
-          const { rows: commissionRows } = await client.query(
-            `SELECT fields.* ${stateProjection(["orders", "shipments", "personnel", "customers", "notifications", "commissionLedgerV1"])}`, [stateId]);
-          const before = commissionRows[0] ?? {};
+          const commissionKeys = ["orders", "shipments", "personnel", "customers", "notifications", "commissionLedgerV1"];
+          const more = detachedHistory ? commissionKeys.filter(key => !projectedKeys.includes(key)) : commissionKeys;
+          const { rows: commissionRows } = await client.query(`SELECT fields.* ${stateProjection(more)}`, [stateId]);
+          const before = { ...Object.fromEntries(commissionKeys.map(key => [key, persistedCurrent[key]])), ...commissionRows[0] };
           const after = { ...before, ...Object.fromEntries(persistedKeys.map((key) => [key, nextState[key]])) };
           const commissionState = await commissionStateForMutation(client, before, after);
           for (const key of ["orders", "notifications"]) {
-            if (stableJson(commissionState[key]) !== stableJson(after[key])) {
+            if (commissionState[key] !== after[key] && stableJson(commissionState[key]) !== stableJson(after[key])) {
               nextState[key] = commissionState[key];
               if (!persistedKeys.includes(key)) persistedKeys.push(key);
             }
           }
-          updateValues.push(JSON.stringify(commissionState.commissionLedgerV1));
-          dataExpression = `jsonb_set(${dataExpression}, '{commissionLedgerV1}', $${updateValues.length}::jsonb, true)`;
-        }
-        for (const key of persistedKeys) {
-          updateValues.push(JSON.stringify(nextState[key] ?? null));
-          dataExpression = `jsonb_set(${dataExpression}, '{${key}}', $${updateValues.length}::jsonb, true)`;
+          ledgerState = commissionState.commissionLedgerV1;
+          if (!detachedHistory) {
+            updateValues.push(JSON.stringify(ledgerState));
+            dataExpression = `jsonb_set(${dataExpression}, '{commissionLedgerV1}', $${updateValues.length}::jsonb, true)`;
+          }
         }
         if (detachedHistory) {
-            await appendHistory(client, stateId, treatmentLifecycle.bioRecords);
-          } else if (treatmentLifecycle.bioRecords.length > 0) {
+          const changed = Object.fromEntries(persistedKeys.map(key => [key, nextState[key] ?? null]));
+          if (ledgerState !== undefined) changed.commissionLedgerV1 = ledgerState;
+          const planned = planLockedPatch(persistedCurrent, changed, new Set([...STATE_KEYS, "notifications", "commissionLedgerV1"]));
+          dataExpression = planned.sql;
+          updateValues.push(...planned.params);
+          await appendHistory(client, stateId, treatmentLifecycle.bioRecords);
+        } else {
+          for (const key of persistedKeys) {
+            updateValues.push(JSON.stringify(nextState[key] ?? null));
+            dataExpression = `jsonb_set(${dataExpression}, '{${key}}', $${updateValues.length}::jsonb, true)`;
+          }
+        }
+        if (!detachedHistory && treatmentLifecycle.bioRecords.length > 0) {
           updateValues.push(JSON.stringify(treatmentLifecycle.bioRecords));
           dataExpression = `jsonb_set(${dataExpression}, '{bioRecords}', COALESCE(data -> 'bioRecords', '[]'::jsonb) || $${updateValues.length}::jsonb, true)`;
         }
@@ -16472,7 +16671,7 @@ async function handleApi(req, res, url) {
       await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ...(error?.code ? { code: error.code } : {}),
-        error: error?.code === "CUSTOMER_PROFILE_CONFLICT" ? error.message : `Failed to patch PostgreSQL state: ${error.message}`,
+        error: clientErrorText(error) || "保存失败，请刷新后重试",
       });
     } finally {
       client?.release();
@@ -16481,7 +16680,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/approvals/stock" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       requireAdminForAuth(req);
       const body = JSON.parse(await readBody(req) || "{}");
@@ -16496,6 +16695,7 @@ async function handleApi(req, res, url) {
         throw error;
       }
 
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
@@ -16674,25 +16874,26 @@ async function handleApi(req, res, url) {
         operationLog,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
         ok: false,
         ...(error?.code ? { code: error.code } : {}),
-        error: error.message || "库存审批处理失败",
+        error: clientErrorText(error) || "库存审批处理失败",
       });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
 
   if (url.pathname === "/api/stock/loss-price" && req.method === "POST") {
-    const client = await pool.connect();
+    let client;
     try {
       if (!isPersonnelAccountEnabled(req.auth?.account) || req.auth?.account?.accessRole !== "admin") {
         throw httpError(403, "仅管理员可以更正死亡鱼的预计价值", "LOSS_PRICE_ADMIN_REQUIRED");
       }
       const body = JSON.parse(await readBody(req, 16 * 1024) || "{}");
+      client = await pool.connect();
       await client.query("BEGIN");
       const { rows } = await client.query(
         `SELECT data -> 'personnel' AS personnel, data -> 'stock' AS stock,
@@ -16725,15 +16926,15 @@ async function handleApi(req, res, url) {
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, stockPricingUpdate, operationLog }, { "Cache-Control": "no-store, private" });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, Number(error?.statusCode ?? 400), {
-        ok: false, error: error.message || "更正损耗预计价值失败",
+        ok: false, error: clientErrorText(error) || "更正损耗预计价值失败",
         ...(error?.code ? { code: error.code } : {}),
         ...(error?.stockPricingUpdate ? { stockPricingUpdate: error.stockPricingUpdate } : {}),
         ...(error?.currentPricingSnapshot ? { currentPricingSnapshot: error.currentPricingSnapshot } : {}),
       }, { "Cache-Control": "no-store, private" });
     } finally {
-      client.release();
+      client?.release();
     }
     return;
   }
@@ -16775,7 +16976,7 @@ async function handleApi(req, res, url) {
 		      sendJson(req, res, Number(error?.statusCode ?? 400), {
 		        ok: false,
 		        ...(error?.code ? { code: error.code } : {}),
-		        error: error.message || "读取移缸在途列表失败",
+		        error: clientErrorText(error) || "读取移缸在途列表失败",
 		      }, { "Cache-Control": "no-store, private" });
 		    }
 		    return;
@@ -17118,7 +17319,7 @@ async function handleApi(req, res, url) {
     } catch (error) {
 	      sendJson(req, res, Number(error?.statusCode ?? 400), {
 	        ...(error?.code ? { code: error.code } : {}),
-	        error: error.message,
+	        error: clientErrorText(error),
 	      });
 	    }
 	    return;
@@ -17556,10 +17757,13 @@ async function handleApi(req, res, url) {
             ...(stockUpdates.length && { stock: nextStock }),
             ...(conditionNotices.added.length && { notifications: conditionNotices.notifications }),
           };
-          const updateValues = [stateId, JSON.stringify(patch)];
+          const planned = detachedHistory
+            ? planLockedPatch(state, patch, new Set(["stock", "operationLogs", "notifications"]))
+            : { sql: "$2::jsonb", params: [JSON.stringify(patch)] };
+          const updateValues = [stateId, ...planned.params];
           if (detachedHistory) await appendHistory(client, stateId, nextBioRecords);
           else updateValues.push(JSON.stringify(nextBioRecords));
-          const changes = appendStockStatusHistorySql("$2::jsonb", statusChanges, value => {
+          const changes = appendStockStatusHistorySql(planned.sql, statusChanges, value => {
             updateValues.push(value); return `$${updateValues.length}`;
           });
           await client.query(detachedHistory
@@ -17597,7 +17801,7 @@ async function handleApi(req, res, url) {
 		      sendJson(req, res, Number(error?.statusCode ?? 400), {
 		        ok: false,
 		        code: String(error?.code ?? "MAINTENANCE_SAVE_FAILED"),
-		        error: `Failed to save maintenance action: ${error.message}`,
+		        error: clientErrorText(error) || "维护记录保存失败",
 		      });
 	    }
 	    return;
@@ -17806,7 +18010,7 @@ async function handleApi(req, res, url) {
 	      }
 		    } catch (error) {
 		      sendJson(req, res, Number(error?.statusCode ?? 400), {
-		        error: `Failed to save tank groups: ${error.message}`,
+		        error: clientErrorText(error) || "缸组保存失败",
 		        ...(error?.code ? { code: error.code } : {}),
 		      });
 	    }
@@ -17814,7 +18018,7 @@ async function handleApi(req, res, url) {
 	  }
 
       if (url.pathname === "/api/daily-logs/save" && req.method === "POST") {
-        const client = await pool.connect();
+        let client;
         try {
           const rawChange = await externalizeDataUrls(JSON.parse(await readBody(req) || "{}"));
           const preparedChange = rawChange?.log && typeof rawChange.log === "object"
@@ -17823,8 +18027,9 @@ async function handleApi(req, res, url) {
           const targetId = String(preparedChange?.deleteId ?? preparedChange?.log?.id ?? "").trim();
           if (!targetId) throw new Error("缺少养护日志编号");
 
+          client = await pool.connect();
           await client.query("BEGIN");
-          const { rows } = await client.query(
+          const { rows } = detachedHistory ? await readDailyTarget(client, stateId, targetId) : await client.query(
             `SELECT
                data -> 'sites' AS sites,
                data -> 'tankGroups' AS tank_groups,
@@ -17933,7 +18138,7 @@ async function handleApi(req, res, url) {
                     jsonb_array_elements(COALESCE(source.data -> 'bioRecords', '[]'::jsonb))
                       WITH ORDINALITY AS bio_row(item, ordinality)
                WHERE source.id = $1`}
-                 AND COALESCE(bio_row.item ->> 'sourceType', '') = 'dailyLog'
+                 AND bio_row.item ->> 'sourceType' = 'dailyLog'
                  AND btrim(COALESCE(bio_row.item ->> 'sourceLogId', '')) = $2
              ), prior_synced_stock_ids AS MATERIALIZED (
                SELECT DISTINCT btrim(COALESCE(item ->> 'stockItemId', '')) AS stock_id
@@ -18051,10 +18256,12 @@ async function handleApi(req, res, url) {
             action: plan.mode === "delete" ? "删除记录" : plan.mode === "update" ? "修改记录" : "添加记录",
             detail: `${plan.operationDetail}${plan.log ? `，同步 ${bioRecordUpdates.length} 条鱼` : ""}`,
           };
-          // Keep each large JSONB rewrite in a separate statement (same transaction).
+          // Only the legacy inline store needs separate large JSONB rewrites.
           // Nested jsonb_set + jsonb_agg retained several expanded copies of all
           // fish history at once and exceeded 2 GB with 100k+ history records.
-          await client.query(
+          if (detachedHistory) {
+            await saveDailyCore(client, stateId, targetId, storedLog, plan.mode, operationLog, MAX_OPERATION_LOGS);
+          } else await client.query(
             `UPDATE app_state
              SET data = jsonb_set(
                data,
@@ -18109,7 +18316,7 @@ async function handleApi(req, res, url) {
               [stateId, targetId, existingBioRecords.length > 0, JSON.stringify(bioRecordUpdates)]
             );
           }
-          await client.query(
+          if (!detachedHistory) await client.query(
             `UPDATE app_state
              SET data = jsonb_set(
                data,
@@ -18140,20 +18347,20 @@ async function handleApi(req, res, url) {
             operationLog,
           });
         } catch (error) {
-          await client.query("ROLLBACK").catch(() => undefined);
+          await client?.query("ROLLBACK").catch(() => undefined);
           sendJson(req, res, Number(error?.statusCode ?? 400), {
             ok: false,
-            error: error.message || "养护日志保存失败",
+            error: clientErrorText(error) || "养护日志保存失败",
             ...(error?.code ? { code: error.code } : {}),
           });
         } finally {
-          client.release();
+          client?.release();
         }
         return;
       }
 
       if (url.pathname === "/api/water-quality/settings/save" && req.method === "POST") {
-        const client = await pool.connect();
+        let client;
         try {
           requireAdminForAuth(req, "仅管理员可以修改水质参数配置");
           const body = JSON.parse(await readBody(req) || "{}");
@@ -18162,6 +18369,7 @@ async function handleApi(req, res, url) {
           const assignmentByGroupId = new Map(assignments.map(assignment => [String(assignment?.groupId ?? "").trim(),
             [...new Set((Array.isArray(assignment?.parameterIds) ? assignment.parameterIds : []).map(String).filter(Boolean))]]));
           if (assignmentByGroupId.size !== assignments.length || [...assignmentByGroupId.keys()].some(id => !id)) throw new Error("缸组关注项编号无效或重复");
+          client = await pool.connect();
           await client.query("BEGIN");
           const { rows } = await client.query(`SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel,
             data -> 'tankGroups' AS tank_groups, data -> 'systemSettings' AS system_settings
@@ -18192,14 +18400,14 @@ async function handleApi(req, res, url) {
           await client.query("COMMIT");
           sendJson(req, res, 200, { ok: true, systemSettings, tankGroups, operationLog });
         } catch (error) {
-          await client.query("ROLLBACK").catch(() => undefined);
-          sendJson(req, res, error.statusCode || 400, { ok: false, error: error.message || "水质配置保存失败" });
-        } finally { client.release(); }
+          await client?.query("ROLLBACK").catch(() => undefined);
+          sendJson(req, res, error.statusCode || 400, { ok: false, error: clientErrorText(error) || "水质配置保存失败" });
+        } finally { client?.release(); }
         return;
       }
 
       if (url.pathname === "/api/water-quality-records/save" && req.method === "POST") {
-        const client = await pool.connect();
+        let client;
         try {
           const body = JSON.parse(await readBody(req) || "{}");
           const input = body.record && typeof body.record === "object" && !Array.isArray(body.record) ? body.record : null;
@@ -18208,6 +18416,7 @@ async function handleApi(req, res, url) {
           if (body.createOnly === true && (!input || !String(input.id ?? "").trim())) throw new Error("缺少记录编号，请重新打开记录页面");
           const targetId = deleteId || String(input?.id ?? "").trim() || uid("water");
           if (targetId.length > 160) throw new Error("水质记录编号无效");
+          client = await pool.connect();
           await client.query("BEGIN");
           await client.query("SELECT 1 FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
           // Read the compressed state once and keep only the locked target and its
@@ -18290,20 +18499,21 @@ async function handleApi(req, res, url) {
           await client.query("COMMIT");
           sendJson(req, res, 200, { ok: true, siteId, tankGroupId: groupId, ...(changedRecord ? { changedRecord } : { deletedRecordId: deleteId }), operationLog });
         } catch (error) {
-          await client.query("ROLLBACK").catch(() => undefined);
-          sendJson(req, res, error.statusCode || 400, { ok: false, error: error.message || "水质记录保存失败" });
-        } finally { client.release(); }
+          await client?.query("ROLLBACK").catch(() => undefined);
+          sendJson(req, res, error.statusCode || 400, { ok: false, error: clientErrorText(error) || "水质记录保存失败" });
+        } finally { client?.release(); }
         return;
       }
 
 	  if (url.pathname === "/api/products/delete" && req.method === "POST") {
-	    const client = await pool.connect();
+	    let client;
 	    try {
 	      const body = JSON.parse(await readBody(req) || "{}");
 	      const productId = String(body.productId ?? "").trim();
 	      if (!productId) throw new Error("请选择要删除的商品");
 	      requireModulePermissionForAuth(req, "products", "delete");
 
+	      client = await pool.connect();
 	      await client.query("BEGIN");
 	      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
 	      const state = rows[0]?.data ?? {};
@@ -18311,7 +18521,7 @@ async function handleApi(req, res, url) {
 	        .map(withoutLegacyProductVisibility);
 	      const product = products.find((item) => String(item?.id ?? "") === productId);
 	      if (!product) {
-	        await client.query("ROLLBACK");
+	        await client?.query("ROLLBACK");
 	        sendJson(req, res, 404, { ok: false, error: "商品不存在或已被删除，请刷新后重试" });
 	        return;
 	      }
@@ -18365,10 +18575,10 @@ async function handleApi(req, res, url) {
 	        references: disposition.references,
 	      });
 	    } catch (error) {
-	      await client.query("ROLLBACK").catch(() => undefined);
-	      sendJson(req, res, 400, { ok: false, error: error.message || "删除商品失败" });
+	      await client?.query("ROLLBACK").catch(() => undefined);
+	      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "删除商品失败" });
 	    } finally {
-	      client.release();
+	      client?.release();
 	    }
 	    return;
 	  }
@@ -18475,7 +18685,7 @@ async function handleApi(req, res, url) {
         client.release();
       }
     } catch (error) {
-      sendJson(req, res, Number(error?.statusCode ?? 400), { error: `保存商品失败：${error.message}` });
+      sendJson(req, res, Number(error?.statusCode ?? 400), { error: `保存商品失败：${clientErrorText(error)}` });
     }
     return;
   }
@@ -18493,14 +18703,14 @@ async function serveStatic(req, res, url) {
 
   const requested = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
   const candidate = normalize(join(distDir, requested));
-  const filePath = candidate.startsWith(distDir) ? candidate : join(distDir, "index.html");
+  const filePath = candidate.startsWith(`${distDir}/`) ? candidate : join(distDir, "index.html");
   const finalPath = existsSync(filePath) ? filePath : join(distDir, "index.html");
 
   try {
     const fileStat = await stat(finalPath);
     if (!fileStat.isFile()) throw new Error("Not a file");
     res.writeHead(200, { "Content-Type": mimeTypes[extname(finalPath)] || "application/octet-stream" });
-    createReadStream(finalPath).pipe(res);
+    await pipeline(createReadStream(finalPath), res);
   } catch {
     sendJson(req, res, 404, { error: "Static file not found" });
   }
@@ -18564,8 +18774,8 @@ async function serveUpload(req, res, url) {
         });
         res.end(mp4Buffer);
       } catch (error) {
-        console.warn(`Failed to transcode local video ${finalPath}: ${error.message}`);
-        sendJson(req, res, error?.statusCode || 502, { error: error.message || "视频转码失败，请稍后重试" });
+        console.warn("Failed to transcode local video", diagnosticCode(error));
+        sendJson(req, res, error?.statusCode || 502, { error: clientErrorText(error) || "视频转码失败，请稍后重试" });
       } finally {
         releaseTranscodeSlot?.();
       }
@@ -18658,7 +18868,7 @@ async function runAutomaticOrderTransitions(reason = "scheduled") {
     );
   } catch (error) {
     await client?.query("ROLLBACK").catch(() => undefined);
-    console.error("[auto-orders] failed:", error);
+    console.error("[auto-orders] failed:", diagnosticCode(error));
   } finally {
     client?.release();
     autoOrderTransitionRunning = false;
@@ -18686,28 +18896,37 @@ const guardCloudTestRequest = createCloudTestRequestGuard({
   sendJson,
 });
 
+const runtimeMetrics = createRuntimeMetrics();
+if (process.env.NODE_ENV === "production") {
+  const summary = setInterval(() => {
+    for (const row of runtimeMetrics.drain()) console.info("[api-window]", JSON.stringify(row));
+  }, 60_000);
+  summary.unref();
+}
+
 const server = createServer(async (req, res) => {
   req._requestStartedAt = process.hrtime.bigint();
   const socketBytesAtStart = Number(res.socket?.bytesWritten ?? 0);
   res.once("finish", () => {
     if (req._slowRequestLogged || typeof req._requestStartedAt !== "bigint") return;
     const elapsedMs = Number(process.hrtime.bigint() - req._requestStartedAt) / 1_000_000;
-    if (elapsedMs < 750) return;
-    req._slowRequestLogged = true;
-    const path = String(req.url ?? "").split("?", 1)[0];
+    const path = metricPath(req.url);
     const requestBytes = Number(req.headers?.["content-length"] ?? 0);
     const logicalResponseBytes = Number(res._logicalResponseBytes);
     const responseBytes = Number.isFinite(logicalResponseBytes)
       ? Math.max(0, logicalResponseBytes)
       : Math.max(0, Number(res.socket?.bytesWritten ?? 0) - socketBytesAtStart);
+    if (process.env.NODE_ENV === "production") runtimeMetrics.record(path, res.statusCode, elapsedMs, responseBytes, pool.waitingCount);
+    if (elapsedMs < 750) return;
+    req._slowRequestLogged = true;
     console.warn(
       `[slow-api] method=${req.method ?? ""} path=${path} status=${res.statusCode} ` +
       `durationMs=${elapsedMs.toFixed(1)} requestBytes=${Number.isFinite(requestBytes) ? requestBytes : 0} ` +
       `responseBytes=${responseBytes}`
     );
   });
-  const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
   try {
+    const url = new URL(req.url || "/", "http://localhost");
     if (await guardCloudTestRequest(req, res, url)) return;
     if (url.pathname.startsWith("/api/")) {
       await handleApi(req, res, url);
@@ -18720,8 +18939,14 @@ const server = createServer(async (req, res) => {
 
     await serveStatic(req, res, url);
   } catch (error) {
-    console.error(error);
-    sendJson(req, res, 500, { error: error.message || "Internal server error" });
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) { res.destroy(); return; }
+    if (error instanceof URIError || error?.code === "ERR_INVALID_URL") {
+      sendJson(req, res, 400, { ok: false, error: "请求地址格式不正确" });
+      return;
+    }
+    console.error("[api-error]", metricPath(req.url), diagnosticCode(error));
+    sendJson(req, res, 500, { ok: false, error: "服务暂时不可用，请稍后重试" });
   }
 });
 

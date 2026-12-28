@@ -1,11 +1,41 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commissionMonth, invalidateCommissionAllocations, monthlyCommissionSummary, personalCommissionSummary, reconcileCommissionLedger } from "./commission-ledger.mjs";
+import { commissionMonth, invalidateCommissionAllocations, monthlyCommissionSummary, personalCommissionSummary, reconcileCommissionLedger, sameCommissionInputs } from "./commission-ledger.mjs";
 
 const NOW = "2026-12-02T10:00:00+08:00";
 const OCT = "2026-10-02T10:00:00+08:00";
 const NOV = "2026-11-02T10:00:00+08:00";
 const paid = (id, amount, verifiedAt = OCT, type = "balance", extra = {}) => ({ id, amount, verifiedAt, time: "2026-10-01T10:00:00+08:00", type, verificationStatus: "verified", ...extra });
+
+test("ledger-only writes preserve the complete ledger and its previous adjustments", () => {
+  for (const state of [fixture(), approve(fixture()), fixture({ isWholesaleOrder: true }),
+    fixture({ payments: [paid("p1", 800), paid("r1", 250, NOV, "refund")] })]) {
+    const full = reconcileCommissionLedger(state, [], NOW);
+    const journal = reconcileCommissionLedger(state, [], NOW, { ledgerOnly: true });
+    assert.deepEqual(journal, { ledger: full.ledger, changed: full.changed });
+    state.commissionLedgerV1 = full.ledger;
+    const next = { ...state, orders: [{ ...state.orders[0], paymentClaims: [{ id: "pending", amount: 88, status: "pending" }] }] };
+    assert(sameCommissionInputs(state, next, []));
+    assert.deepEqual(reconcileCommissionLedger(next, [], NOW).ledger, full.ledger);
+  }
+});
+
+test("shortcut never skips first-order, price, owner, duplicate, import, removal or financial changes", () => {
+  const state = approve(fixture());
+  const order = state.orders[0];
+  const added = { id: "new", status: "pending", payments: [], customerId: "new" };
+  const after = { ...state, orders: [order, added] };
+  assert(sameCommissionInputs(state, after, []));
+  assert(!sameCommissionInputs(state, after, [{}]));
+  assert(!sameCommissionInputs(state, { ...after, shipments: [] }, []));
+  assert(!sameCommissionInputs(state, { ...after, orders: [] }, []));
+  for (const values of [{ id: order.id }, { customerId: order.customerId }, { payments: [paid("pay", 500)] }]) {
+    assert(!sameCommissionInputs(state, { ...after, orders: [order, { ...added, ...values }] }, []));
+  }
+  for (const values of [{ discount: 1 }, { contactPersonnelId: "p2" }, { payments: [] }, { isWholesaleOrder: true }, { shippingFee: 8 }]) {
+    assert(!sameCommissionInputs(state, { ...after, orders: [{ ...order, ...values }] }, []));
+  }
+});
 function fixture(extra = {}) {
   return {
     personnel: [{ id: "p1", username: "owner", name: "张三" }, { id: "p2", username: "owner2", name: "李四" }],

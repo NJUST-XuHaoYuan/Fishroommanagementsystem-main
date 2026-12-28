@@ -15,6 +15,7 @@ export function Login() {
   const [loggingIn, setLoggingIn] = useState(false);
 
   const submit = async () => {
+    if (loggingIn) return;
     const username = u.trim();
     if (!username || !p) {
       toast.error("请输入用户名和密码");
@@ -28,9 +29,15 @@ export function Login() {
         body: JSON.stringify({ username, password: p }),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok || !result.ok || !result.user) {
-        throw new Error(result.error || `HTTP ${response.status}`);
+      if (response.status === 401) {
+        toast.error("用户名或密码错误");
+        return;
       }
+      if (response.status === 429 || response.status === 503) {
+        toast.error("登录服务繁忙，请稍后重试");
+        return;
+      }
+      if (!response.ok || !result.ok || !result.user) throw new Error("登录请求失败");
       const user = {
         username: String(result.user.username ?? ""),
         role: result.user.role === "admin" ? "admin" as const : result.user.role === "finance" ? "finance" as const : "staff" as const,
@@ -42,7 +49,7 @@ export function Login() {
       setState((s) => ({ ...s, user }));
       toast.success(`欢迎，${user.username}`);
     } catch {
-      toast.error("用户名或密码错误");
+      toast.error("暂时无法登录，请检查网络后重试");
     } finally {
       setLoggingIn(false);
     }
@@ -67,7 +74,10 @@ export function Login() {
             </div>
           </div>
 
-          <div className="mt-9 grid gap-5" aria-busy={loggingIn}>
+          <form method="post" className="mt-9 grid gap-5" aria-busy={loggingIn} onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}>
             <div className="grid gap-2">
               <Label htmlFor="u">用户名</Label>
               <Input id="u" className="h-13 px-4" placeholder="请输入用户名" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
@@ -81,15 +91,14 @@ export function Login() {
                 placeholder="请输入密码"
                 value={p}
                 onChange={(e) => setP(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && submit()}
                 autoComplete="current-password"
               />
             </div>
-            <Button onClick={submit} className="mt-2 h-13 w-full text-base" disabled={loggingIn}>
+            <Button type="submit" className="mt-2 h-13 w-full text-base" disabled={loggingIn}>
               {loggingIn ? <>正在登录… <Loader2 className="size-4 animate-spin" /></> : <>登录后台 <ArrowRight className="size-4" /></>}
             </Button>
             <p className="text-center text-sm text-muted-foreground">忘记密码或没有账号？请联系管理员</p>
-          </div>
+          </form>
         </section>
       </div>
     </main>

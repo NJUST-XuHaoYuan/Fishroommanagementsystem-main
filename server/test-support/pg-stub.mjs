@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 
 const fixture = JSON.parse(process.env.FISHROOM_TEST_DATABASE_FIXTURE_JSON || "{}");
 let state = fixture.state && typeof fixture.state === "object" ? fixture.state : {};
@@ -611,7 +612,7 @@ class TestClient {
   release() { this.finish(); }
 }
 
-export class Pool {
+export class Pool extends EventEmitter {
   query(query, values) {
     return Promise.resolve(runQuery(query, values));
   }

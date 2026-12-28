@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { diagnosticCode } from "./runtime-metrics.mjs";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { normalizeSingleByteRange } from "./media-range.mjs";
@@ -322,6 +323,7 @@ test("detached generation retains the uploaded source until preview and playback
       const sourcePath = "/tmp/upload-job/original.mp4";
       const cleanupDir = "/tmp/upload-job";
       const schedule = runInNewContext(`${scheduleSource}\nscheduleVideoDerivativeGeneration;`, {
+        diagnosticCode,
         setImmediate: (callback) => immediateCallbacks.push(callback),
         ensureVideoDerivatives: (value, options) => {
           calls.push({ kind: "preview", source: value, sourcePath: options.sourcePath });

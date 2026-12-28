@@ -1,5 +1,7 @@
 import { normalizeShippingFeeMode } from "./finance-utils.mjs";
 import { actualShippingFeeRequiredAtOutbound } from "./shipment-rules.mjs";
+import { detachedHistory } from "./bio-storage.mjs";
+import { lockOrderEdit, saveOrderEdit } from "./state-projection.mjs";
 
 const MAX_ACTUAL_SHIPPING_FEE = 100000;
 const ALLOWED_REQUEST_KEYS = new Set([
@@ -226,12 +228,16 @@ export function planActualShippingFeeUpdate({
   };
 }
 
-export async function updateLockedAppState(client, stateId, planner) {
+export async function updateLockedAppState(client, stateId, planner, mode) {
   await client.query("BEGIN");
   try {
-    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+    const projected = mode && detachedHistory;
+    const { rows } = projected
+      ? await lockOrderEdit(client, stateId, mode)
+      : await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
     const planned = await planner(rows[0]?.data ?? {});
-    await client.query(
+    if (projected) await saveOrderEdit(client, stateId, planned.nextState, rows[0].data);
+    else await client.query(
       "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
       [stateId, JSON.stringify(planned.nextState)]
     );

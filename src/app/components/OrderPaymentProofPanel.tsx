@@ -144,7 +144,8 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
     lock.current = true; setBusy(true); setError("");
     let committed = false;
     try {
-      const response = await fetch(`/api/orders/payment-proof/${path}`, { method: "POST", headers: authJsonHeaders(), body: JSON.stringify(body), cache: "no-store" });
+      const response = await fetch(`/api/orders/payment-proof/${path}`, { method: "POST",
+        headers: { ...authJsonHeaders(), "X-Fishroom-Order-Reply": "changes-v1" }, body: JSON.stringify(body), cache: "no-store" });
       const result = await response.json().catch(() => ({}));
       if (!current()) return;
       if (!response.ok || !result.ok) { if (response.status === 409) await load(); throw new Error(result.error || "操作失败，请重试。"); }

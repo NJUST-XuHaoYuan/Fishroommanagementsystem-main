@@ -28,20 +28,24 @@ function changedRows(before, after) {
 }
 
 /** This is response negotiation only. Never use the client's version to choose what to save. */
-export function orderMutationResponse(requested, base, version, previousVisible, visible, payload) {
-  if (!requested || !version || !base) return payload;
+export function orderMutationResponse(requested, base, version, previousVisible, visible, payload, compact = false) {
+  if ((!requested && !compact) || !version || !base) return payload;
   // The old response can cover only some collections. Mark those as newer
   // than a compact reply still in flight without claiming a complete baseline.
-  if (requested !== base) return { ...payload, orderReplyVersion: version };
+  if (requested !== base && !compact) return { ...payload, orderReplyVersion: version };
   const before = previousVisible();
   const orders = changedRows(before.orders, visible.orders);
   const stock = changedRows(before.stock, visible.stock);
   const shipments = changedRows(before.shipments, visible.shipments);
-  if (!orders || !stock || !shipments) return payload;
+  if (!orders || !stock || !shipments) return compact ? { ...payload, orderReplyVersion: version } : payload;
   const result = { ...payload, inventoryProjection: visible.inventoryProjection,
     orderDelta: { base, version, orders, stock, shipments } };
   delete result.orders;
   delete result.stock;
   delete result.shipments;
+  // A receipt describes THIS committed write. On a stale/missing baseline it
+  // is useful immediately, but cannot certify unrelated rows as up to date.
+  if (requested !== base) result.orderDelta.partial = true;
+  if (compact && isDeepStrictEqual(before.inventoryProjection, visible.inventoryProjection)) delete result.inventoryProjection;
   return result;
 }

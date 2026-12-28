@@ -1,4 +1,5 @@
 import { lockOrderEdit, readOrderPanel, saveOrderEdit } from "./state-projection.mjs";
+import { orderMutationResponse } from "./order-mutation-delta.mjs";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -20,8 +21,9 @@ export async function cleanupPaymentEvidenceDrafts({ pool, stateId, uploadDir })
   const client = await pool.connect(), paths = [];
   try {
     await client.query("BEGIN");
-    const state = (await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId])).rows[0]?.data ?? {};
-    const records = list(state.paymentEvidenceAttachments);
+    const { rows } = await client.query(`SELECT data -> 'paymentEvidenceAttachments' AS attachments
+      FROM app_state WHERE id = $1 FOR UPDATE`, [stateId]);
+    const records = list(rows[0]?.attachments);
     const expired = records.filter(record => isPaymentEvidenceId(record.id) && evidenceIsExpired(record));
     const retained = records.filter(record => !expired.includes(record));
     if (expired.length) await client.query("UPDATE app_state SET data = jsonb_set(data, '{paymentEvidenceAttachments}', $2::jsonb, true), updated_at = now() WHERE id = $1", [stateId, JSON.stringify(retained)]);
@@ -44,9 +46,13 @@ export function createPaymentProofHandler(deps) {
   const { pool, stateId, uploadDir, keyring, readBody, readRawBody, sendJson, refreshAuth, resolveOrder,
     hasPermission, requirePermission, visibleState, amountDue, commissionMutation, createId, createLog,
     limiter, ffmpegPath, ffprobePath, nowInChina } = deps;
-  const readState = async (client, lock = false) => lock
-    ? (await lockOrderEdit(client, stateId)).rows[0]?.data ?? {}
-    : readOrderPanel(client, stateId);
+  const versions = new WeakMap();
+  const readState = async (client, lock = false, orderId, mode = "proof") => {
+    if (!lock) return readOrderPanel(client, stateId, { orderId });
+    const { rows: [row] } = await lockOrderEdit(client, stateId, mode, orderId);
+    if (row?.data) versions.set(row.data, row.version);
+    return row?.data ?? {};
+  };
   const readImage = async record => {
     let handle;
     try {
@@ -64,7 +70,7 @@ export function createPaymentProofHandler(deps) {
   };
   const detail = (state, order, req) => ({ ...paymentProofDetail(state, order, req.auth.account, amountDue(order, state.shipments), hasPermission(req.auth.account, "finance", "update")),
     canSubmit: hasPermission(req.auth.account, "orders", "update") && canSubmitPaymentProof(state, order, req.auth.account) });
-  const save = (client, state) => saveOrderEdit(client, stateId, state);
+  const save = (client, before, state) => saveOrderEdit(client, stateId, state, before);
   const notify = (state, order, claim, req, reviewing) => {
     const now = new Date().toISOString();
     const old = list(state.notifications).map(notice => notice.type === "payment_proof" && notice.claimId === claim.id && notice.status === "pending"
@@ -89,7 +95,7 @@ export function createPaymentProofHandler(deps) {
       const suffix = url.pathname.slice(prefix.length);
       if (suffix === "evidence" && req.method === "POST") {
         const orderId = text(url.searchParams.get("orderId"));
-        const preflight = await readState(pool); refreshAuth(req, preflight);
+        const preflight = await readState(pool, false, orderId); refreshAuth(req, preflight);
         const { order } = resolveOrder(req, preflight, orderId);
         requirePermission(req, "orders", "update");
         if (!canSubmitPaymentProof(preflight, order, req.auth.account)) fail("仅当前订单负责人或管理员可以上传付款凭证");
@@ -101,7 +107,7 @@ export function createPaymentProofHandler(deps) {
         release = await limiter.acquire();
         const image = await normalizePaymentEvidenceImage(await readRawBody(req, PAYMENT_EVIDENCE_MAX_BYTES), mime, { ffmpegPath, ffprobePath });
         client = await pool.connect(); await client.query("BEGIN");
-        const state = await readState(client, true); refreshAuth(req, state);
+        const state = await readState(client, true, orderId, "evidence"); refreshAuth(req, state);
         const current = resolveOrder(req, state, orderId).order; requirePermission(req, "orders", "update");
         if (!canSubmitPaymentProof(state, current, req.auth.account)) fail("订单负责人或权限已变化，请重新操作");
         const registry = list(state.paymentEvidenceAttachments);
@@ -113,13 +119,13 @@ export function createPaymentProofHandler(deps) {
         createdPath = paymentEvidencePath(uploadDir, record.id);
         const file = await open(createdPath, "wx", 0o600);
         try { await file.writeFile(encryptPaymentEvidence(image, record, keyring)); await file.sync(); } finally { await file.close(); }
-        await save(client, { ...state, paymentEvidenceAttachments: [...registry, record] });
+        await save(client, state, { ...state, paymentEvidenceAttachments: [...registry, record] });
         commitAttempted = true; await client.query("COMMIT");
         sendJson(req, res, 200, { ok: true, attachment: paymentEvidenceMetadata(record) });
       } else if (suffix.startsWith("evidence/") && ["GET", "DELETE"].includes(req.method)) {
         const deleting = req.method === "DELETE";
         client = await pool.connect(); await client.query("BEGIN");
-        const state = await readState(client, deleting); refreshAuth(req, state);
+        const state = await readState(client, deleting, undefined, "evidence"); refreshAuth(req, state);
         const evidence = resolvePaymentEvidence(state.paymentEvidenceAttachments, suffix.slice("evidence/".length));
         const { order } = resolveOrder(req, state, evidence.orderId);
         const own = evidence.uploaderPersonnelId === req.auth.account.id && evidence.uploaderUsername === req.auth.account.username;
@@ -127,7 +133,7 @@ export function createPaymentProofHandler(deps) {
         else assertRead(req, state, order);
         if (deleting) {
           if (evidenceIsBound(evidence)) fail("已提交的付款凭证不可删除或替换", 409);
-          await save(client, { ...state, paymentEvidenceAttachments: list(state.paymentEvidenceAttachments).filter(item => item.id !== evidence.id) });
+          await save(client, state, { ...state, paymentEvidenceAttachments: list(state.paymentEvidenceAttachments).filter(item => item.id !== evidence.id) });
           await client.query("COMMIT"); await rm(paymentEvidencePath(uploadDir, evidence.id), { force: true });
           sendJson(req, res, 200, { ok: true });
         } else {
@@ -148,7 +154,7 @@ export function createPaymentProofHandler(deps) {
             pendingCount: pending.length, pendingAmount: Number(pending.reduce((sum, claim) => sum + claim.amount, 0).toFixed(2)) }; });
         sendJson(req, res, 200, { ok: true, items: rows.slice(offset, offset + limit), total: rows.length, offset, limit });
       } else if (suffix === "detail" && req.method === "GET") {
-        const state = await readState(pool); refreshAuth(req, state);
+        const state = await readState(pool, false, url.searchParams.get("orderId")); refreshAuth(req, state);
         const { order } = resolveOrder(req, state, url.searchParams.get("orderId")); assertRead(req, state, order);
         sendJson(req, res, 200, { ok: true, ...detail(state, order, req) });
       } else if (["submit", "review"].includes(suffix) && req.method === "POST") {
@@ -178,8 +184,16 @@ export function createPaymentProofHandler(deps) {
           const selected = result.order.payments.find(payment => payment.id === result.claim.paymentId);
           if (selected?.statementId) await client.query(`UPDATE finance_payment_statements SET match_status = 'verified', verified_at = now(), verified_by = $3 WHERE id = $1 AND state_id = $2`, [selected.statementId, stateId, req.auth.account.username]);
         }
-        await save(client, await commissionMutation(client, state, nextState)); await client.query("COMMIT");
-        sendJson(req, res, 200, { ok: true, order: result.order, orders: visibleState(nextState, req.auth.account).orders, operationLog, ...detail(nextState, result.order, req) });
+        const persisted = await commissionMutation(client, state, nextState);
+        const written = await save(client, state, persisted);
+        await client.query("COMMIT");
+        // Proof edits have no stock / shipment writes. Even a successful upload
+        // can advance the revision while the panel remains open.
+        const visible = snapshot => ({ orders: visibleState(snapshot, req.auth.account).orders, stock: [], shipments: [] });
+        const next = visible(persisted);
+        const payload = { ok: true, order: result.order, orders: next.orders, operationLog, ...detail(persisted, result.order, req) };
+        sendJson(req, res, 200, orderMutationResponse(undefined, versions.get(state), written?.rows?.[0]?.version,
+          () => visible(state), next, payload, req.headers["x-fishroom-order-reply"] === "changes-v1"));
       } else fail("付款凭证接口不存在", 404);
     } catch (error) {
       await client?.query("ROLLBACK").catch(() => undefined);

@@ -59,6 +59,24 @@ export function resolveUniqueOrderMutationTarget(state = {}, orderId) {
   };
 }
 
+// Resolve the whole workbench in one pass without changing mutation rules.
+// Include duplicate IDs in the candidate sets so ambiguity still fails closed.
+export function workbenchOrderLookup(state) {
+  function index(items) {
+    const byId = new Map();
+    for (const row of Array.isArray(items) ? items : []) {
+      const id = normalizedId(row?.id);
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push(row);
+    }
+    return byId;
+  }
+  const orders = index(state.orders), shipments = index(state.shipments);
+  return shipment => resolveUniqueShipmentMutationTarget({
+    shipments: shipments.get(normalizedId(shipment?.id)), orders: orders.get(normalizedId(shipment?.orderId))
+  }, shipment?.id).order;
+}
+
 export function resolveUniqueShipmentMutationTarget(state = {}, shipmentId) {
   const shipment = resolveExactlyOne(state.shipments, shipmentId, {
     missingIdMessage: "缺少发货单信息，请刷新后重试",

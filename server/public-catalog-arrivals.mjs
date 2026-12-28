@@ -2,15 +2,19 @@ import { resolvePublicArrivalDate } from "./batch-public-arrival.mjs";
 
 // Only dates and batch identity are needed by the public projection. Do not
 // transfer supplier, cost, packing or receipt data into the catalog builder.
-export const PUBLIC_BATCH_ARRIVALS_SQL = `COALESCE((
+export function publicBatchArrivalsSql(projected = false) {
+  return `COALESCE((
   SELECT jsonb_agg(jsonb_build_object(
     'id', batch_item ->> 'id',
     'arrivalDate', batch_item ->> 'arrivalDate',
     'publicArrivalDate', batch_item ->> 'publicArrivalDate',
     'publicArrivalOverrides', batch_item -> 'publicArrivalOverrides'
   ))
-  FROM jsonb_array_elements(COALESCE(data -> 'batches', '[]'::jsonb)) AS batch_rows(batch_item)
+  FROM jsonb_array_elements(COALESCE(${projected ? "fields.batches" : "data -> 'batches'"}, '[]'::jsonb)) AS batch_rows(batch_item)
 ), '[]'::jsonb)`;
+}
+
+export const PUBLIC_BATCH_ARRIVALS_SQL = publicBatchArrivalsSql();
 
 function byId(rows) {
   return new Map(rows.filter(row => String(row?.id ?? "").trim()).map(row => [String(row.id), row]));

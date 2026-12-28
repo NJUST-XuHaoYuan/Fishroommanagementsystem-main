@@ -275,7 +275,8 @@ async function postOrderApi(path: string, body: Record<string, unknown>, snapsho
   if (snapshot && !isNewCustomerSessionCurrent(session, snapshot.user)) throw new Error("登录状态已变化，请重新登录");
   const response = await fetch(`/api/${path}`, {
     method: "POST",
-    headers: { ...authJsonHeaders(), ...(base ? { "X-Fishroom-Order-Base": base } : {}) },
+    headers: { ...authJsonHeaders(), ...(base ? { "X-Fishroom-Order-Base": base } : {}),
+      ...(snapshot ? { "X-Fishroom-Order-Reply": "changes-v1" } : {}) },
     body: JSON.stringify(body),
   });
   const result = await response.json().catch(() => ({}));
@@ -355,11 +356,12 @@ function applyOrderApiResult(
       inventoryProjection: result.inventoryProjection ?? current.inventoryProjection,
       operationLogs: mergeOperationLog(current, result.operationLog),
     }, result);
-    if (delta && delta.base === orderSnapshotVersion(current) && next.orders.every((o, i) => o === orders[i])) {
+    if (delta && !delta.partial && delta.base === orderSnapshotVersion(current) && next.orders.every((o, i) => o === orders[i])) {
       rememberOrderVersion(next, delta.version);
     }
     return next;
   });
+  if (result.orderDelta?.partial) window.dispatchEvent(new Event("fishroom:orders-reconcile"));
   if (Array.isArray(result.stock) || result.orderDelta?.stock.updates.length || result.orderDelta?.stock.removed.length) notifyStockTransfersChanged();
 }
 

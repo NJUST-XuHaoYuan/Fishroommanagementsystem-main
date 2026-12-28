@@ -5,9 +5,11 @@
 - `GET /api/public/catalog`
 - `GET /api/public/bio-records?stockItemId=...`
 
-## 当前发布配置
+## 当前工程与发布配置
 
-- 小程序 AppID：`wxb2bc8f8635f3003b`
+- 先读 [开发与发布规范](../docs/开发与发布规范.md)。管理后台、公开 API 和小程序共用 `origin/codex/current-base` 集成基线。下方 9 月记录是历史交接，发布前重新获取最新基线并核对最近上传版本。
+- 2026 年 12 月 28 日核对的 mf 开发工具工程为 `~/WeChatProjects/miniprogram-1`，源码目录为该工程下的 `miniprogram/`。本机开发工具配置和生产登录服务对应的 AppID 均为 `wxcf900cefaee1432b`。随源码的 `project.config.json` 使用早期工程标识 `wxb2bc8f8635f3003b`，不可用该配置覆盖 mf 的工程配置。
+- 以 Git 的 `wechat-miniprogram/` 为源码。同步前逐文件比对目标及其本地改动，备份后仅更新确认过的运行文件。保留工程根目录的 AppID、合法域名校验和私有配置。开发工具上传、审核和正式发布需分别核验，管理端发版包不包含微信客户端。
 - 正式接口：`https://www.marineforest.com.cn`
 - `request` 合法域名：`https://www.marineforest.com.cn`
 - `downloadFile` 合法域名：`https://www.marineforest.com.cn`、`https://cdn.aquaml.com`
@@ -36,7 +38,7 @@ git merge-base --is-ancestor origin/codex/current-base HEAD
 
 ## 导入与调试
 
-1. 在微信开发者工具中导入 `wechat-miniprogram` 目录。
+1. 在微信开发者工具中打开与当前业务 AppID 一致的工程，确认 `miniprogramRoot` 和实际读取的代码。独立调试仓库目录前先核对应用身份。
 2. 选择“公开目录”编译模式查看四个大类及其小类。
 3. 点击小类进入商品页，点击商品进入可选个体，再点击个体进入详情页。
 4. “小类商品”“可选个体”和“个体详情”编译模式可用于直接调试后三层页面。

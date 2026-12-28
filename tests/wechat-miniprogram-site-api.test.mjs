@@ -67,10 +67,12 @@ test("legacy all-site catalog receives cities only for already-visible stock wit
   assert.equal(result.stock.length, initialSnapshot.stock.length);
   assert.equal(result.stock[0].notes, "公开备注");
   assert.deepEqual(requests.map((request) => request.scope), ["all", "nanjing", "jiangyin"]);
-  for (const { options } of requests) {
+  for (const { scope, options } of requests) {
     assert.equal(options.method, "GET");
     assert.equal(new URL(options.url).pathname, "/api/public/catalog");
-    assert.deepEqual(plain(options.header), { Accept: "application/json" });
+    assert.deepEqual(plain(options.header), {
+      Accept: "application/json", ...(scope === "all" ? { "X-Fishroom-Catalog": "check" } : {})
+    });
     assert.doesNotMatch(JSON.stringify(options), /must-not-be-sent/);
   }
 });

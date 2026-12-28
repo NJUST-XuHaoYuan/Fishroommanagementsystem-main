@@ -514,14 +514,16 @@ function notifyNotificationRefresh(unreadCount?: number) {
   }));
 }
 
-export function useNotificationUnreadCount() {
+export function useNotificationUnreadCount(username: string) {
   const [unreadCount, setUnreadCount] = useState(0);
+  const sequence = useRef(0);
 
   const loadUnreadCount = useCallback(async () => {
+    const request = ++sequence.current;
     try {
-      const response = await fetch("/api/notifications?limit=1", { headers: authJsonHeaders() });
+      const response = await fetch("/api/notifications?limit=1&countOnly=1", { headers: authJsonHeaders() });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok || !result.ok) return;
+      if (request !== sequence.current || !response.ok || !result.ok) return;
       setUnreadCount(Math.max(0, Number(result.unreadCount ?? 0)));
     } catch {
       // The indicator stays silent when the background refresh is unavailable.
@@ -529,11 +531,15 @@ export function useNotificationUnreadCount() {
   }, []);
 
   useEffect(() => {
+    setUnreadCount(0);
     void loadUnreadCount();
-    const timer = window.setInterval(() => void loadUnreadCount(), 30_000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadUnreadCount();
+    }, 30_000);
     const refresh = (event: Event) => {
       const nextUnreadCount = Number((event as CustomEvent<NotificationRefreshDetail>).detail?.unreadCount);
       if (Number.isFinite(nextUnreadCount)) {
+        sequence.current++;
         setUnreadCount(Math.max(0, nextUnreadCount));
         return;
       }
@@ -545,11 +551,12 @@ export function useNotificationUnreadCount() {
     window.addEventListener("fishroom:notifications-refresh", refresh);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
+      sequence.current++;
       window.clearInterval(timer);
       window.removeEventListener("fishroom:notifications-refresh", refresh);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [loadUnreadCount]);
+  }, [loadUnreadCount, username]);
 
   return unreadCount;
 }
@@ -701,7 +708,9 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
 
   useEffect(() => {
     void loadNotifications();
-    const timer = window.setInterval(() => void loadNotifications(true), 30_000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadNotifications(true);
+    }, 30_000);
     const refresh = (event: Event) => {
       const detail = (event as CustomEvent<NotificationRefreshDetail>).detail;
       if (detail?.source === "notification-center") return;

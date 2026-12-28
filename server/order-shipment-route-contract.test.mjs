@@ -23,7 +23,7 @@ test("order and shipment mutation routes resolve unique authorized targets after
     "/api/shipments/outbound",
   ]) {
     const block = routeBlock(path);
-    const lockIndex = block.search(/SELECT data(?:, revision::text AS version)? FROM app_state WHERE id = \$1 FOR UPDATE|await lockOrderEdit\(client, stateId\)/);
+    const lockIndex = block.search(/SELECT data(?:, revision::text AS version)? FROM app_state WHERE id = \$1 FOR UPDATE|await lockOrderEdit\(client, stateId(?:, "fulfillment")?\)/);
     const resolverIndex = block.indexOf("resolveAuthorizedLockedOrderTarget");
     assert.ok(lockIndex >= 0 && resolverIndex > lockIndex, `${path} must authorize the unique order after acquiring the row lock`);
   }
@@ -35,7 +35,7 @@ test("order and shipment mutation routes resolve unique authorized targets after
     "/api/shipments/cancel",
   ]) {
     const block = routeBlock(path);
-    const lockIndex = block.search(/SELECT data(?:, revision::text AS version)? FROM app_state WHERE id = \$1 FOR UPDATE|await lockOrderEdit\(client, stateId\)/);
+    const lockIndex = block.search(/SELECT data(?:, revision::text AS version)? FROM app_state WHERE id = \$1 FOR UPDATE|await lockOrderEdit\(client, stateId(?:, "fulfillment")?\)/);
     const resolverIndex = block.indexOf("resolveAuthorizedLockedShipmentTarget");
     assert.ok(lockIndex >= 0 && resolverIndex > lockIndex, `${path} must authorize the unique shipment relation after acquiring the row lock`);
   }
@@ -53,7 +53,7 @@ test("order and shipment mutation routes resolve unique authorized targets after
 test("refund, return and delete refresh current account permissions while holding the state lock", () => {
   for (const path of ["/api/orders/refund", "/api/orders/return-item", "/api/orders/delete"]) {
     const block = routeBlock(path);
-    const lock = block.search(/SELECT data(?:, revision::text AS version)? FROM app_state WHERE id = \$1 FOR UPDATE|await lockOrderEdit\(client, stateId\)/);
+    const lock = block.search(/SELECT data(?:, revision::text AS version)? FROM app_state WHERE id = \$1 FOR UPDATE|await lockOrderEdit\(client, stateId(?:, "fulfillment")?\)/);
     const refresh = block.indexOf("refreshLockedOrderMutationAuth(req, state)");
     const permission = block.indexOf("requireOrderPermissionForAuth(req,");
     assert.ok(lock >= 0 && refresh > lock && permission > refresh, path);

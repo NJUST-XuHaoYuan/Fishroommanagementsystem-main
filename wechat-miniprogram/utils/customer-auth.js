@@ -61,9 +61,16 @@ function request(path, method = "GET", data, authenticated = false) {
 
 async function login(privacyAccepted) {
   if (!privacyAccepted) throw new Error("请先阅读并同意隐私说明");
-  if (loginPending) return loginPending;
-  loginPending = (async () => {
+  const key = storageKey();
+  if (loginPending && loginPending.key === key) return loginPending.promise;
+  const pending = { key };
+  loginPending = pending;
+  function ensureCurrent() {
+    if (key !== storageKey() || loginPending !== pending) throw new Error("登录环境已变更，请重新登录");
+  }
+  pending.promise = (async () => {
     const configuration = await request("config");
+    ensureCurrent();
     if (!configuration.loginEnabled) throw new Error("微信登录尚未开通，仍可浏览鱼单和咨询客服");
     if (configuration.privacyVersion !== PRIVACY_VERSION) throw new Error("隐私说明已更新，请更新小程序后登录");
     const code = await new Promise((resolve, reject) => wx.login({
@@ -71,18 +78,23 @@ async function login(privacyAccepted) {
       success(result) { result.code ? resolve(result.code) : reject(new Error("未获取到微信登录凭证，请重试")); },
       fail() { reject(new Error("微信登录未完成，请重试")); }
     }));
+    ensureCurrent();
     const result = await request("login", "POST", { code, privacyVersion: PRIVACY_VERSION });
+    ensureCurrent();
     if (!/^mfs_[A-Za-z0-9_-]{43}$/.test(result.token || "") || !result.customer || !result.customer.id
       || !Number.isFinite(Number(result.expiresAt)) || Number(result.expiresAt) <= Date.now()) {
       throw new Error("登录信息无效，请重试");
     }
     const value = { token: result.token, expiresAt: result.expiresAt, customer: result.customer };
     memorySession = value;
-    memorySessionKey = storageKey();
-    try { wx.setStorageSync(storageKey(), value); } catch (_) {}
+    memorySessionKey = key;
+    shopSession = null;
+    try { wx.setStorageSync(key, value); } catch (_) {}
     return result.customer;
   })();
-  try { return await loginPending; } finally { loginPending = null; }
+  try { return await pending.promise; } finally {
+    if (loginPending === pending) loginPending = null;
+  }
 }
 
 async function currentCustomer() {
@@ -161,11 +173,16 @@ async function applyForMembership({ name, wechat, phone, address }, privacyAccep
 }
 
 async function endSession(deleteAccount = false) {
+  const key = storageKey();
+  const session = savedSession();
+  if (loginPending?.key === key) loginPending = null;
   try {
     await request(deleteAccount ? "account/delete" : "logout", "POST", undefined, true);
-    clearSession();
+    if (key === storageKey() && session && savedSession()?.token === session.token) clearSession();
   } catch (error) {
-    if (error.status === 401 && !deleteAccount) { clearSession(); return; }
+    // request() already clears the matching revoked token. The storage
+    // slot may now belong to the user's next login.
+    if (error.status === 401 && !deleteAccount) return;
     throw error;
   }
 }

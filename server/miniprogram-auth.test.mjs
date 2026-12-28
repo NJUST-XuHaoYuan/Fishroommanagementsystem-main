@@ -66,8 +66,9 @@ test("public customer routes are dispatched separately, before any staff authent
   assert.match(source, /payload\.username/);
 });
 
+const miniTestDb = process.env.FISHROOM_MINI_AUTH_TEST_DATABASE_URL;
 test("real Postgres login, repeat login, tenant isolation, revocation, expiration and account deletion", {
-  skip: !process.env.FISHROOM_TEST_MINI_BACKEND,
+  skip: !process.env.FISHROOM_TEST_MINI_BACKEND && !miniTestDb,
 }, async () => {
   const source = await readFile(new URL("./miniprogram-auth.mjs", import.meta.url), "utf8");
   const script = `
@@ -123,6 +124,18 @@ test("real Postgres login, repeat login, tenant isolation, revocation, expiratio
       await admin.end();
     }
   `;
-  const output = execFileSync("docker", ["exec", "-i", "-w", "/app", process.env.FISHROOM_TEST_MINI_BACKEND, "node", "--input-type=module"], { input: script, timeout: 30000 });
+  let output;
+  if (miniTestDb) {
+    const url = new URL(miniTestDb);
+    assert.ok(["postgres:", "postgresql:"].includes(url.protocol));
+    assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+    assert.equal(url.pathname, "/fishroom_test");
+    assert.ok(url.port && !url.search && !url.hash);
+    output = execFileSync(process.execPath, ["--input-type=module"], {
+      env: { DATABASE_URL: miniTestDb }, input: script, timeout: 30000,
+    });
+  } else {
+    output = execFileSync("docker", ["exec", "-i", "-w", "/app", process.env.FISHROOM_TEST_MINI_BACKEND, "node", "--input-type=module"], { input: script, timeout: 30000 });
+  }
   assert.match(output.toString(), /lifecycle passed/);
 });

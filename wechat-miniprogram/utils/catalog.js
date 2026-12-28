@@ -34,7 +34,7 @@ function number(value) {
 }
 
 function unique(values) {
-  const seen = {};
+  const seen = Object.create(null);
   return values.filter((value) => {
     const key = text(value);
     if (!key || seen[key]) return false;
@@ -299,7 +299,7 @@ function priceRange(values) {
 function inferMajorKey(category, categoryMajorMap) {
   const normalized = text(category);
   const mapped = text(categoryMajorMap && categoryMajorMap[normalized]);
-  if (mapped) return mapped;
+  if (mapped && DEFAULT_MAJOR_CATEGORIES.some((item) => item.key === mapped)) return mapped;
   if (/珊瑚/.test(normalized)) return "coral";
   if (/耗材/.test(normalized)) return "consumable";
   if (/虾|蟹|贝|螺|海星|无脊椎/.test(normalized)) return "invertebrate";
@@ -307,7 +307,7 @@ function inferMajorKey(category, categoryMajorMap) {
 }
 
 function buildMajorDefinitions(normalized) {
-  const providedByKey = {};
+  const providedByKey = Object.create(null);
   normalized.majorCategories.forEach((item) => {
     providedByKey[item.key] = item;
   });
@@ -317,18 +317,28 @@ function buildMajorDefinitions(normalized) {
   }));
 }
 
+function groupByField(rows, field) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row[field];
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return groups;
+}
+
 function buildViewModel(catalog, siteId = "all") {
   const normalized = normalizeCatalog(catalog);
   if (siteId && siteId !== "all") {
     normalized.stock = normalized.stock.filter((item) => item.siteId === siteId);
   }
   const majorDefinitions = buildMajorDefinitions(normalized);
-  const majorByKey = {};
-  const speciesById = {};
-  const productsBySpecies = {};
-  const stockByProduct = {};
-  const latestBioByStock = {};
-  const bioByStock = {};
+  const majorByKey = Object.create(null);
+  const speciesById = Object.create(null);
+  const productsBySpecies = Object.create(null);
+  const stockByProduct = Object.create(null);
+  const latestBioByStock = Object.create(null);
+  const bioByStock = Object.create(null);
 
   majorDefinitions.forEach((item) => {
     majorByKey[item.key] = item;
@@ -423,9 +433,12 @@ function buildViewModel(catalog, siteId = "all") {
 
   specimens.forEach((specimen) => { specimen.tags = specimenTags(specimen); });
 
+  const byProduct = groupByField(specimens, "productId");
+  const bySpecies = groupByField(specimens, "speciesId");
+  const byCategory = groupByField(specimens, "category");
   const productCards = normalized.products.map((product) => {
     const species = speciesById[product.speciesId] || {};
-    const productSpecimens = specimens.filter((item) => item.productId === product.id);
+    const productSpecimens = byProduct.get(product.id) || [];
     const prices = productSpecimens.map((item) => item.price).filter((value) => value > 0);
     const minPrice = prices.length ? Math.min(...prices) : product.defaultPrice;
     const category = species.category || "其他";
@@ -461,12 +474,14 @@ function buildViewModel(catalog, siteId = "all") {
     };
   }).filter((item) => item.specimenCount > 0);
 
+  const productsByCategory = groupByField(productCards, "category");
+  const visibleProducts = new Set(productCards.map((item) => item.id));
   const categories = unique([
     ...normalized.speciesCategories,
     ...normalized.species.map((item) => item.category)
   ]).map((category) => {
-    const categorySpecimens = specimens.filter((item) => item.category === category);
-    const categoryProducts = productCards.filter((item) => item.category === category);
+    const categorySpecimens = byCategory.get(category) || [];
+    const categoryProducts = productsByCategory.get(category) || [];
     const speciesIds = unique(categorySpecimens.map((item) => item.speciesId));
     const majorKey = inferMajorKey(category, normalized.speciesCategoryMajorMap);
     const major = majorByKey[majorKey] || DEFAULT_MAJOR_CATEGORIES[0];
@@ -498,9 +513,9 @@ function buildViewModel(catalog, siteId = "all") {
   }).filter((item) => item.specimenCount > 0);
 
   const speciesCards = normalized.species.map((species) => {
-    const speciesSpecimens = specimens.filter((item) => item.speciesId === species.id);
+    const speciesSpecimens = bySpecies.get(species.id) || [];
     const speciesProducts = asArray(productsBySpecies[species.id])
-      .filter((product) => productCards.some((item) => item.id === product.id));
+      .filter((product) => visibleProducts.has(product.id));
     const featuredSpecimen = representativeSpecimen(speciesSpecimens);
     const commonNamesText = species.commonNames.join(" / ");
     return {

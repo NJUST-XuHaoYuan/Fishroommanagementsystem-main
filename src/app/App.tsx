@@ -1,41 +1,45 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import {
+  Dashboard,
+  MobileWorkbenchView,
+  SpeciesView,
+  ProductsView,
+  TankGroupsView,
+  BatchesView,
+  StockInView,
+  DailyView,
+  MaintenancePlansView,
+  LossRecordsView,
+  OrdersView,
+  CatalogManagementView,
+  CustomersView,
+  PointsShop,
+  FinanceView,
+  PersonnelAdminView,
+  OperationLogsView,
+  PersonalCenterView,
+  PublicCatalogPage,
+  ViewBoundary,
+  preloadView,
+} from "./viewModules";
+import { Suspense, useState, useEffect, useMemo, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { toast } from "sonner";
 import { StoreContext, initialState, DEFAULT_FISH_LIST_FOOTER_TEXT, DEFAULT_ORDER_PACKAGING_FEE, DEFAULT_PAYMENT_METHOD_SETTINGS, DEFAULT_SHIPPING_CARRIER_SETTINGS, DEFAULT_WATER_QUALITY_PARAMETERS, BioRecordSaveChange, BioRecordSaveResult, DailyLog, MaintenanceSaveChange, MaintenanceSaveResult, OperationLog, PaymentRecord, PermissionSet, Personnel, Product, ProductDeleteResult, StockChangeRequest, StockChangeResult, StockItem, Store, TankGroup, SubTank, User, WaterQualityParameterSetting, WaterQualityRecord, WaterQualityTankGroupAssignment, isPersonnelAccountEnabled, normalizePaymentMethodSettings, normalizeShippingCarrierSettings, normalizeSpeciesCategoryMajorMap, normalizeWaterQualityParameters, waterQualityParameterIdsForGroup, uid } from "./store";
 import type { AuthAccountPermissionSummary, LossReasonSaveChange, OffTankTreatmentChange, OffTankTreatmentSaveResult } from "./store";
 import { Login } from "./components/Login";
-import { PublicCatalogPage } from "./components/PublicCatalogPage";
 import { LogoLoader } from "./components/LogoLoader";
 import { Layout, ViewKey } from "./components/Layout";
-import { Dashboard } from "./components/Dashboard";
+import { NotificationCenterView } from "./components/NotificationCenter";
 import { WorkbenchView } from "./components/WorkbenchView";
-import { MobileWorkbenchView } from "./components/MobileWorkbenchView";
 import { normalizePickupShipment } from "./utils/normalizePickupShipment";
 import { useIsMobile } from "./components/ui/use-mobile";
-import { SpeciesView } from "./components/SpeciesView";
-import { ProductsView } from "./components/ProductsView";
-import { TankGroupsView } from "./components/TankGroupsView";
-import { BatchesView } from "./components/BatchesView";
-import { StockInView } from "./components/StockInView";
-import { DailyView } from "./components/DailyView";
-import { MaintenancePlansView } from "./components/MaintenancePlansView";
-import { LossRecordsView } from "./components/LossRecordsView";
-import { OrdersView } from "./components/OrdersView";
 import { retainNewerWholesaleOrderTags } from "./components/OrderWholesaleTag";
 import { retainNewerOwnerAssignments } from "./utils/orderOwnerAssignment";
-import { CatalogManagementView } from "./components/CatalogManagementView";
-import { CustomersView } from "./components/CustomersView";
-import { PointsShop } from "./components/PointsShop";
-import { FinanceView } from "./components/FinanceView";
-import { PersonnelAdminView } from "./components/PersonnelAdminView";
-import { OperationLogsView } from "./components/OperationLogsView";
-import { PersonalCenterView } from "./components/PersonalCenterView";
 import { PaymentMethodsView } from "./components/PaymentMethodsView";
 import { ShippingCarriersView } from "./components/ShippingCarriersView";
 import { WaterQualitySettingsView } from "./components/WaterQualitySettingsView";
 import { mergeWaterQualityRecordSave, type WaterQualityRecordSaveChange } from "./store";
 import { CategorySettingsView } from "./components/CategorySettingsView";
-import { NotificationCenterView } from "./components/NotificationCenter";
 import { createNotificationReadingState } from "./utils/notificationReadingPosition";
 import { Toaster } from "./components/ui/sonner";
 import { normalizePermissions, permissionStateForUser } from "./utils/permissions";
@@ -47,6 +51,7 @@ import { isViewStateReady } from "./utils/viewReadiness";
 import type { LoadedViewState } from "./utils/viewReadiness";
 import { authJsonHeaders, clearAuthSession, getAuthSessionExpiresAt, getValidAuthSession, saveAuthSession } from "./utils/authSession";
 import { rememberOrderVersion, scopedOrderSnapshot } from "./utils/orderMutationDelta";
+import { restoreSliceBlocks, sliceBaselineForRequest, type SliceBaseline } from "./utils/stateSliceBlocks";
 import { orderInventoryForUser } from "./utils/orderInventory";
 import { DEFAULT_SITE_ID, DEFAULT_SITES, canUserAccessSite, getSites, matchesSite, normalizeSiteId, normalizeVisibleSiteIds, visibleSitesForUser } from "./utils/sites";
 import { changedObjectKeys, hasStateVersionChanged, isCurrentStateRequest, latestStateVersion, mapArrayCopyOnWrite } from "./utils/stateMutation";
@@ -671,6 +676,7 @@ function AdminApp() {
   const refreshInProgress = useRef(false);
   const versionCheckInProgress = useRef(false);
   const stateVersionRef = useRef("");
+  const sliceBaseline = useRef<SliceBaseline | null>(null);
   const stateRequestEpochRef = useRef(0);
   const stateRequestSequenceRef = useRef(0);
   const stateKeyRequestSequenceRef = useRef<Map<PersistedKey, number>>(new Map());
@@ -825,8 +831,11 @@ function AdminApp() {
     try {
       const query = encodeURIComponent(keysToFetch.join(","));
       const lite = options.liteSpecies && keysToFetch.includes("species") ? "&lite=species" : "";
-      const response = await fetch(`${API}/state/slice?keys=${query}${lite}`, {
-        headers: authJsonHeaders(),
+      const sliceKey = query + lite;
+      const baseline = sliceBaselineForRequest(sliceBaseline.current, requestedUserKey, sliceKey);
+      const url = `${API}/state/slice?keys=${query}${lite}`;
+      const response = await fetch(url, {
+        headers: { ...authJsonHeaders(), "X-Fishroom-Slice": baseline ? "blocks-v1." + baseline.token : "blocks-v1" },
         signal: controller.signal,
       });
       const result = await response.json();
@@ -846,7 +855,21 @@ function AdminApp() {
         stateKeyRequestSequenceRef.current.get(key) === requestSequence
       );
       if (currentKeys.length === 0) return false;
-      const responseData = result.data ?? {};
+      let responseData = restoreSliceBlocks(result, baseline);
+      if (!responseData) {
+        // A stale token or an invalid block is never a partial success.
+        sliceBaseline.current = null;
+        const full = await fetch(url, { headers: authJsonHeaders(), signal: controller.signal });
+        const fresh = await full.json();
+        if (!requestIsCurrent()) return false;
+        if (!full.ok || !fresh.data || fresh.blocks) throw Object.assign(new Error("数据刷新失败"), { status: full.status });
+        responseData = fresh.data;
+        result.version = fresh.version;
+        result.blocks = undefined;
+      }
+      if (result.blocks?.token && currentKeys.length === keysToFetch.length) {
+        sliceBaseline.current = { owner: requestedUserKey, query: sliceKey, data: responseData, token: result.blocks.token };
+      }
       stateVersionRef.current = latestStateVersion(stateVersionRef.current, result.version);
       setStateBase((current) => {
         const keysStillCurrent = currentKeys.filter((key) =>
@@ -924,6 +947,7 @@ function AdminApp() {
 
   const loadViewState = (targetView: ViewKey, options: StateLoadOptions = {}) => {
     const allowedView = resolveDashboardView(targetView, stateRef.current.user);
+    preloadView(allowedView, isMobileWorkbench);
     return loadStateKeys(VIEW_STATE_KEYS[allowedView] ?? [], {
       ...options,
       liteSpecies: options.liteSpecies ?? !["species", "products"].includes(allowedView),
@@ -2147,6 +2171,7 @@ function AdminApp() {
     loadedViewRef.current = null;
     setLoadedViewState(null);
     stateVersionRef.current = "";
+    sliceBaseline.current = null;
     lastSavedState.current = null;
     loadedKeysRef.current = new Set<PersistedKey>();
     setLoadedKeys(new Set<PersistedKey>());
@@ -2263,26 +2288,45 @@ function AdminApp() {
     if (!state.user || !stateLoaded) return;
     let lastRefreshAt = 0;
     let refreshTimer = 0;
+    let reconcileTimer = 0;
+    let disposed = false;
+    // A compact write can arrive while other staff are saving. Apply this
+    // receipt immediately and revalidate once after closing the editor.
+    const reconcile = () => {
+      window.clearTimeout(reconcileTimer);
+      reconcileTimer = window.setTimeout(() => {
+        if (disposed || document.visibilityState === "hidden") return;
+        if (hasActiveEditingSurface() || saveStatusRef.current === "saving" || refreshInProgress.current) {
+          reconcileTimer = window.setTimeout(reconcile, 1100);
+          return;
+        }
+        void refreshBusinessState();
+      }, 450);
+    };
     const refreshIfDue = () => {
       const now = Date.now();
-      if (now - lastRefreshAt < 5000) return;
+      if (document.visibilityState === "hidden" || now - lastRefreshAt < 5000) return;
       lastRefreshAt = now;
       void refreshIfStateChanged();
     };
     const scheduleRefresh = () => {
       refreshTimer = window.setTimeout(async () => {
-        await refreshIfStateChanged();
-        scheduleRefresh();
+        if (document.visibilityState !== "hidden") await refreshIfStateChanged();
+        if (!disposed) scheduleRefresh();
       }, 55_000 + Math.floor(Math.random() * 10_001));
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") refreshIfDue();
     };
     window.addEventListener("focus", refreshIfDue);
+    window.addEventListener("fishroom:orders-reconcile", reconcile);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     scheduleRefresh();
     return () => {
       window.removeEventListener("focus", refreshIfDue);
+      disposed = true;
+      window.removeEventListener("fishroom:orders-reconcile", reconcile);
+      window.clearTimeout(reconcileTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.clearTimeout(refreshTimer);
     };
@@ -2497,12 +2541,16 @@ function AdminApp() {
 	  return (
 			    <StoreContext.Provider value={{ state: visibleState, activeSiteId, setActiveSiteId, setState, savePatch, saveProduct, deleteProduct, saveStockChange, saveMaintenanceAction, saveLossReason, saveBioRecordChange, saveOffTankTreatment, saveMaintenancePublicVisibility, saveTankGroupChange, saveDailyLog, saveWaterQualitySettings, saveWaterQualityRecord, saveShipmentOutbound, saveOrderPaymentChange, refreshOrderCashier: () => loadStateKeys(["orders", "shipments"], { force: true }), savePersonnelAccount, resignPersonnelAccount, deletePersonnelAccount, savePersonnelPermissions, changePersonnelPassword, saveStateTransform }}>
       {isPublicSite ? (
-        <PublicCatalogPage />
+        <ViewBoundary><Suspense fallback={<LogoLoader label="正在加载…" />}><PublicCatalogPage /></Suspense></ViewBoundary>
       ) : !state.user ? (
         <Login />
       ) : (
         <Layout view={view} setView={handleSetView} saveStatus={saveStatus}>
-          <div key={`${activeSiteId}:${view}`}>{viewContent}</div>
+          <div key={`${activeSiteId}:${view}`}>
+            <Suspense fallback={<div className="flex min-h-[50vh] items-center justify-center text-sm text-muted-foreground">正在加载当前页面…</div>}>
+              <ViewBoundary>{viewContent}</ViewBoundary>
+            </Suspense>
+          </div>
         </Layout>
       )}
       <Toaster position="top-center" />

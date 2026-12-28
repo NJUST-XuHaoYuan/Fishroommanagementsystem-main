@@ -181,6 +181,13 @@ type LossRow = StockLossRecord & {
   tankSearch: string;
 };
 
+// Keep Array.find's first-match semantics for historical duplicate identifiers.
+function firstById<T extends { id: string }>(items: readonly T[]) {
+  const byId = new Map<string, T>();
+  for (const item of items) if (!byId.has(item.id)) byId.set(item.id, item);
+  return byId;
+}
+
 export function LossRecordsView() {
   const { state, activeSiteId, saveLossReason } = useStore();
   const lossPermission = usePermission("lossRecords");
@@ -205,10 +212,7 @@ export function LossRecordsView() {
     String(now.getDate()).padStart(2, "0"),
   ].join("-");
 
-  const product = (id: string) => state.products.find((p) => p.id === id);
-  const species = (id: string) => state.species.find((s) => s.id === id);
-  const batch = (id: string) => state.batches.find((b) => b.id === id);
-  const stockItem = (id: string) => state.stock.find((s) => s.id === id);
+  const speciesById = useMemo(() => firstById(state.species), [state.species]);
 
   const changeStartDate = (value: string) => {
     if (value && value > today) {
@@ -230,13 +234,18 @@ export function LossRecordsView() {
     setEndDate(value);
   };
 
-  const tankName = (subTankId: string) => {
+  const tanksById = useMemo(() => {
+    const tanks = new Map<string, { tankName: string; tankGroupName: string; subTankName: string; tankLocation: string }>();
     for (const group of state.tankGroups) {
-      const tank = group.subTanks.find((t) => t.id === subTankId);
-      if (tank) return `${group.name} / ${tank.name}`;
+      for (const tank of group.subTanks) {
+        if (!tanks.has(tank.id)) tanks.set(tank.id, {
+          tankName: `${group.name} / ${tank.name}`, tankGroupName: group.name, subTankName: tank.name,
+          tankLocation: group.location ?? "",
+        });
+      }
     }
-    return "未知缸位";
-  };
+    return tanks;
+  }, [state.tankGroups]);
 
   const tankMeta = (subTankId: string, snapshot?: Partial<StockLossRecord>) => {
     if (snapshot?.bucketNo) {
@@ -247,17 +256,8 @@ export function LossRecordsView() {
         tankLocation: snapshot.tankLocation ?? "",
       };
     }
-    for (const group of state.tankGroups) {
-      const tank = group.subTanks.find((t) => t.id === subTankId);
-      if (tank) {
-        return {
-          tankName: `${group.name} / ${tank.name}`,
-          tankGroupName: group.name,
-          subTankName: tank.name,
-          tankLocation: group.location,
-        };
-      }
-    }
+    const tank = tanksById.get(subTankId);
+    if (tank) return tank;
     if (snapshot?.tankName || snapshot?.tankGroupName || snapshot?.subTankName || snapshot?.subTankId) {
       const tankName = snapshot.tankName
         || [snapshot.tankGroupName, snapshot.subTankName].filter(Boolean).join(" / ")
@@ -278,6 +278,9 @@ export function LossRecordsView() {
   };
 
   const rows = useMemo<LossRow[]>(() => {
+    const stock = firstById(state.stock);
+    const products = firstById(state.products);
+    const batches = firstById(state.batches);
     const explicitIds = new Set((state.lossRecords ?? []).map((r) => r.stockItemId));
     const fallbackRecords: StockLossRecord[] = state.stock
       .filter((item) => item.lost && !explicitIds.has(item.id))
@@ -292,10 +295,10 @@ export function LossRecordsView() {
 
     return [...(state.lossRecords ?? []), ...fallbackRecords]
       .map((record) => {
-        const item = stockItem(record.stockItemId);
-        const p = item ? product(item.productId) : undefined;
-        const sp = p ? species(p.speciesId) : undefined;
-        const b = item ? batch(item.batchId) : undefined;
+        const item = stock.get(record.stockItemId);
+        const p = item ? products.get(item.productId) : undefined;
+        const sp = p ? speciesById.get(p.speciesId) : undefined;
+        const b = item ? batches.get(item.batchId) : undefined;
         const photos = record.proofPhotos?.length ? record.proofPhotos : item?.lossProof ?? [];
         const tank = record.subTankId
           ? tankMeta(record.subTankId, record)
@@ -330,6 +333,7 @@ export function LossRecordsView() {
         ].filter(Boolean).join(" ");
         return {
           ...record,
+          date: String(record.date ?? ""),
           fishCode: item?.code ?? "",
           productId: item?.productId ?? "",
           speciesId: p?.speciesId ?? "",
@@ -362,7 +366,7 @@ export function LossRecordsView() {
         };
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [state.lossRecords, state.stock, state.products, state.species, state.batches, state.tankGroups]);
+  }, [state.lossRecords, state.stock, state.products, speciesById, state.batches, tanksById]);
 
   const viewing = selection?.identity === identity && selection.siteId === activeSiteId
     ? rows.find(row => row.id === selection.id) ?? null : null;
@@ -402,7 +406,7 @@ export function LossRecordsView() {
     return [
       { value: "all", label: "全部商品" },
       ...products.map((p) => {
-        const sp = species(p.speciesId);
+        const sp = speciesById.get(p.speciesId);
         return {
           value: p.id,
           label: p.name,
@@ -412,7 +416,7 @@ export function LossRecordsView() {
         };
       }),
     ];
-  }, [speciesId, state.products, state.species]);
+  }, [speciesId, state.products, speciesById]);
   const speciesOptions = useMemo(
     () => [
       { value: "all", label: "全部物种" },
@@ -420,7 +424,7 @@ export function LossRecordsView() {
         value: item.id,
         label: item.name,
         description: [item.category, item.scientificName].filter(Boolean).join(" / "),
-        keywords: [item.name, item.category, item.scientificName, item.commonNames.join(" ")].filter(Boolean).join(" "),
+        keywords: [item.name, item.category, item.scientificName, item.commonNames?.join(" ")].filter(Boolean).join(" "),
         imageUrl: item.imageUrl,
       })),
     ],
@@ -445,8 +449,8 @@ export function LossRecordsView() {
       { value: "all", label: "全部批次" },
       ...[...state.batches]
         .sort((a, b) => {
-          const byDate = b.arrivalDate.localeCompare(a.arrivalDate);
-          return byDate || b.batchNo.localeCompare(a.batchNo);
+          const byDate = String(b.arrivalDate ?? "").localeCompare(String(a.arrivalDate ?? ""));
+          return byDate || String(b.batchNo ?? "").localeCompare(String(a.batchNo ?? ""));
         })
         .map((batch) => ({
           value: batch.id,
@@ -604,7 +608,7 @@ export function LossRecordsView() {
         searchPlaceholder="搜索鱼只编号、日期、商品、物种、批次、缸位、原因..."
         pageSize={10}
         columns={[
-          { key: "date", title: "损耗日期", width: "110px" },
+          { key: "date", title: "损耗日期", width: "110px", render: row => row.date || "未记录" },
           {
             key: "productName",
             title: "商品",
@@ -716,7 +720,7 @@ export function LossRecordsView() {
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">损耗日期</div>
-                  <div>{viewing.date}</div>
+                  <div>{viewing.date || "未记录"}</div>
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">操作人</div>

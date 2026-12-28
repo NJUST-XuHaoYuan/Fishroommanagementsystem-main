@@ -1,4 +1,4 @@
-const { fetchCatalog } = require("../../utils/api");
+const { fetchCatalog, catalogScope } = require("../../utils/api");
 const { showCustomerTools } = require("../../utils/config");
 const { refreshServiceContact, clearServiceContact, copyServiceWechat } = require("../../utils/service-contact");
 const { buildViewModel, filterProducts } = require("../../utils/catalog");
@@ -76,9 +76,12 @@ Page({
     const app = getApp();
     const requestGeneration = beginPublicCatalogRequest(this);
     const now = Date.now();
+    const scope = catalogScope?.();
     const cachedViewModel = app.globalData.catalogViewModel;
     const cacheTtl = 60 * 1000;
     const useCache = !options.force
+      && app.globalData.catalogScope === scope
+      && now >= Number(app.globalData.loadedAt || 0)
       && app.globalData.catalog
       && cachedViewModel
       && Array.isArray(cachedViewModel.majorGroups)
@@ -96,6 +99,7 @@ Page({
 
       app.globalData.catalog = viewModel.catalog;
       app.globalData.catalogViewModel = viewModel;
+      app.globalData.catalogScope = scope;
       if (!useCache) app.globalData.loadedAt = Date.now();
       this.catalog = viewModel.catalog;
       this.fullViewModel = viewModel;

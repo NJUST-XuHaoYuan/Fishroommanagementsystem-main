@@ -93,3 +93,31 @@ test("a late outbound delta cannot revert a newer fallback, but still adds the m
   assert.deepEqual(final.stock, []);
   assert.equal(orderSnapshotVersion(final), undefined);
 });
+
+test("a missing/stale base receives only this authorized write on opt-in, without an unchanged inventory projection", () => {
+  const projection = { outStockIds: ["x"] };
+  const before = { stock: [{ id: "a" }], orders: [], shipments: [], inventoryProjection: projection };
+  const after = { ...before, stock: [{ id: "a", sold: true }], orders: [{ id: "new" }] };
+  for (const base of [undefined, "2", "3"]) {
+    const reply = orderMutationResponse(base, "3", "4", () => before, after, { ok: true, ...after }, true);
+    assert.equal(Boolean(reply.orderDelta.partial), base !== "3");
+    for (const k of Object.keys(before)) assert(!Object.hasOwn(reply, k));
+    const current = protectOrderReply(before, { ...before, ...mergeOrderDelta(before, reply.orderDelta) }, reply);
+    assert.deepEqual(current, after);
+  }
+});
+
+test("reversed partial replies merge independent IDs, ignoring older updates or reinstatements on the same IDs", () => {
+  const original = { stock: [], orders: [{ id: "a" }, { id: "b" }, { id: "c" }], shipments: [] };
+  const first = { ...original, orders: [{ id: "a", paid: 10 }, { id: "b", paid: 20 }, { id: "c", paid: 5 }] };
+  const final = { ...original, orders: [{ id: "a", paid: 15 }, first.orders[1]] };
+  const early = orderMutationResponse("", "1", "2", () => original, first, {}, true);
+  const late = orderMutationResponse("", "2", "3", () => first, final, {}, true);
+  let current = original;
+  for (const reply of [late, early, early]) {
+    const changed = mergeOrderDelta(current, reply.orderDelta);
+    current = protectOrderReply(current, { ...changed, orders: [...changed.orders] }, reply);
+  }
+  assert.deepEqual(current, final);
+  assert.equal(orderSnapshotVersion(current), undefined);
+});

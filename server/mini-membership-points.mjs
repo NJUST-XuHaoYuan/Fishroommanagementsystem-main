@@ -55,29 +55,36 @@ export function createMembershipPointReader(stateId, calculate) {
     if (!customerIds.length) return summaries;
     // Orders, shipments, gifts and redemptions must use the same database snapshot.
     const { rows: [source] } = await client.query(`
-      WITH sale_orders AS MATERIALIZED (
-        SELECT o.value AS record, o.value->>'id' AS id
-        FROM app_state s CROSS JOIN LATERAL jsonb_array_elements(COALESCE(s.data->'orders', '[]'::jsonb)) o
-        WHERE s.id = $1
-      ), legacy AS (
+      WITH legacy AS (
         SELECT order_id, customer_id, points, created_at FROM mini_order_point_awards
         WHERE state_id = $1 AND customer_id = ANY($2::text[])
-      ), relevant AS (
-        SELECT id FROM sale_orders WHERE record->>'customerId' = ANY($2::text[]) AND record ? 'loyaltyCompletedAt'
-        UNION SELECT order_id FROM legacy
       )
-      SELECT
-        (SELECT jsonb_agg(o.record) FROM sale_orders o JOIN relevant r ON r.id = o.id) AS orders,
-        (SELECT jsonb_agg(sh.value) FROM app_state s
-          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(s.data->'shipments', '[]'::jsonb)) sh
-          JOIN relevant r ON r.id = sh.value->>'orderId' WHERE s.id = $1) AS shipments,
+      SELECT sales.orders, sales.shipments,
         (SELECT jsonb_agg(legacy) FROM legacy) AS legacy,
         ARRAY(SELECT to_jsonb(g) FROM mini_customer_point_gifts g
           WHERE g.state_id = $1 AND g.customer_id = ANY($2::text[]) ORDER BY g.created_at DESC, g.mutation_id) AS gifts,
         ARRAY(SELECT to_jsonb(r) FROM (
           SELECT customer_id, points, item_name, created_at, status, completed_at
           FROM mini_points_redemptions WHERE state_id = $1 AND customer_id = ANY($2::text[])
-        ) r) AS redemptions`,
+        ) r) AS redemptions
+      FROM (VALUES ($1::text)) AS scope(id)
+      LEFT JOIN app_state s ON s.id = scope.id
+      LEFT JOIN LATERAL jsonb_to_record(s.data) AS fields(orders jsonb, shipments jsonb) ON true
+      CROSS JOIN LATERAL (
+        -- Decode the parent only once. Keep duplicate IDs across customers
+        -- visible to the ambiguity check, even for a single-member query.
+        WITH sale_orders AS MATERIALIZED (
+          SELECT o.value AS record, o.value->>'id' AS id
+          FROM jsonb_array_elements(COALESCE(fields.orders, '[]'::jsonb)) o
+        ), relevant AS (
+          SELECT id FROM sale_orders WHERE record->>'customerId' = ANY($2::text[]) AND record ? 'loyaltyCompletedAt'
+          UNION SELECT order_id FROM legacy
+        )
+        SELECT
+          (SELECT jsonb_agg(o.record) FROM sale_orders o JOIN relevant r ON r.id = o.id) AS orders,
+          (SELECT jsonb_agg(sh.value) FROM jsonb_array_elements(COALESCE(fields.shipments, '[]'::jsonb)) sh
+            JOIN relevant r ON r.id = sh.value->>'orderId') AS shipments
+      ) sales`,
     [stateId, customerIds]);
     const orders = source.orders ?? [];
     const orderCounts = new Map();
