@@ -7,7 +7,7 @@ import { createServer } from "vite";
 
 let server, LossPriceEditor, parseLossPriceInput, applyLossPricingUpdate;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ LossPriceEditor } = await server.ssrLoadModule("/src/app/components/LossPriceEditor.tsx"));
   ({ parseLossPriceInput, applyLossPricingUpdate } = await server.ssrLoadModule("/src/app/utils/lossPricing.ts"));
 });

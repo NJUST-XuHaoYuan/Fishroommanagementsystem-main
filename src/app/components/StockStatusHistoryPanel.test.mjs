@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let server, StockStatusHistoryList, statusHistoryTime;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ StockStatusHistoryList, statusHistoryTime } = await server.ssrLoadModule("/src/app/components/StockStatusHistoryPanel.tsx"));
 });
 after(async () => { await server?.close(); });

@@ -4,7 +4,7 @@ import { createServer } from "vite";
 
 let vite, validate;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ validatePaymentProofDraft: validate } = await vite.ssrLoadModule("/src/app/utils/paymentProofDraftValidation.ts"));
 });
 after(async () => { await vite?.close(); });

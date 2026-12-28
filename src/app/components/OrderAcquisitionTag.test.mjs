@@ -15,7 +15,7 @@ let mergeNewCustomerApproval;
 before(async () => {
   server = await createServer({
     configFile: false,
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, entries: [] },
     esbuild: { jsx: "automatic" },
   });

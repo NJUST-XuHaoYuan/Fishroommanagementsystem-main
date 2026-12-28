@@ -5,7 +5,7 @@ import { paymentProofSummary } from "../../../server/payment-proof-rules.mjs";
 
 let vite, frontend;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   frontend = await vite.ssrLoadModule("/src/app/utils/orderPaymentProof.ts");
 });
 after(async () => { await vite?.close(); });

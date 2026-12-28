@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let vite, service;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false },
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   service = await vite.ssrLoadModule("/src/app/components/CustomerServiceOwners.tsx");
 });

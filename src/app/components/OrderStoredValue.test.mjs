@@ -7,7 +7,7 @@ import { receiptPaymentProofState } from "../../../server/order-completion-finan
 
 let vite, api, cashier, entries, correction, store;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   api = await vite.ssrLoadModule("/src/app/components/OrderStoredValue.tsx");
   cashier = await vite.ssrLoadModule("/src/app/components/OrderCashierPanel.tsx");
   entries = await vite.ssrLoadModule("/src/app/utils/orderCashier.ts");

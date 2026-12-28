@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let server, Content, groupPickingItems, isPickingEntryForShipment;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ ShipmentPickingSlipContent: Content } = await server.ssrLoadModule("/src/app/components/ShipmentPickingSlipDialog.tsx"));
   ({ groupPickingItems, isPickingEntryForShipment } = await server.ssrLoadModule("/src/app/utils/shipmentPickingSlip.ts"));
 });

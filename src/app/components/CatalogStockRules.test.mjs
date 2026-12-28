@@ -13,7 +13,7 @@ let groupCatalogStockItems;
 let toggleCatalogStockSelection;
 let catalogTankFilterOptions;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ CatalogStockTile, CatalogStockBoard, CatalogStockRules, groupCatalogStockItems, toggleCatalogStockSelection, catalogTankFilterOptions } = await server.ssrLoadModule("/src/app/components/CatalogStockRules.tsx"));
 });
 after(async () => { await server?.close(); });

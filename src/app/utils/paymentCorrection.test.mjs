@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let vite, action, replacement, History;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ paymentCorrectionAction: action, paymentCorrectionNeedsReplacement: replacement } = await vite.ssrLoadModule("/src/app/utils/paymentCorrection.ts"));
   ({ PaymentCorrectionHistory: History } = await vite.ssrLoadModule("/src/app/components/PaymentCorrectionDialog.tsx"));
 });

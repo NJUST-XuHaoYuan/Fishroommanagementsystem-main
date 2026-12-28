@@ -9,7 +9,7 @@ let server, history, panel, orders;
 const originalWindow = globalThis.window;
 before(async () => {
   globalThis.window = { localStorage: { getItem: () => null, removeItem() {} } };
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   history = await server.ssrLoadModule("/src/app/components/StockOrderReleaseHistory.tsx");
   panel = await server.ssrLoadModule("/src/app/components/StockStatusHistoryPanel.tsx");
   orders = await server.ssrLoadModule("/src/app/components/OrdersView.tsx");

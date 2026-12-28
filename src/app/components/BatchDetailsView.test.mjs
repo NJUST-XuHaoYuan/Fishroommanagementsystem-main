@@ -9,7 +9,7 @@ import { batchDetailsFixture } from "../../../server/test-support/batch-details-
 
 let server, ui;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ui = await server.ssrLoadModule("/src/app/components/BatchDetailsView.tsx");
 });
 after(async () => { await server?.close(); });

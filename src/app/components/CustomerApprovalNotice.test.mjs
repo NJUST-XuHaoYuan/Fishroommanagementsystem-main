@@ -4,7 +4,7 @@ import { createServer } from "vite";
 
 let vite, customerApprovalLabel, customerReviewTarget;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false },
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ customerApprovalLabel, customerReviewTarget } = await vite.ssrLoadModule("/src/app/components/CustomerApprovalNotice.tsx"));
 });

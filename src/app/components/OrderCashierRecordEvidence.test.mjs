@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let vite, Detail, count, entries;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ CashierEntryDetail: Detail, cashierEntryEvidenceCount: count } = await vite.ssrLoadModule("/src/app/components/OrderCashierPanel.tsx"));
   ({ orderCashierEntries: entries } = await vite.ssrLoadModule("/src/app/utils/orderCashier.ts"));
 });

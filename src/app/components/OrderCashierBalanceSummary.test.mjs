@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 let vite, Summary;
 before(async () => {
-  vite = await createServer({ configFile:false, server:{middlewareMode:true,hmr:false}, optimizeDeps:{noDiscovery:true,entries:[]}, esbuild:{jsx:'automatic'} });
+  vite = await createServer({ configFile:false, server:{middlewareMode: true, hmr: false, ws: false}, optimizeDeps:{noDiscovery:true,entries:[]}, esbuild:{jsx:'automatic'} });
   ({ OrderCashierBalanceSummary: Summary } = await vite.ssrLoadModule('/src/app/components/OrderCashierPanel.tsx'));
 });
 after(async () => { await vite?.close(); });

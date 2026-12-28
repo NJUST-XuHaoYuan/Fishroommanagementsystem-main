@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let server, store, OffTankTreatmentControl;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ OffTankTreatmentControl } = await server.ssrLoadModule("/src/app/components/OffTankTreatmentControl.tsx"));
   store = await server.ssrLoadModule("/src/app/store.ts");
 });

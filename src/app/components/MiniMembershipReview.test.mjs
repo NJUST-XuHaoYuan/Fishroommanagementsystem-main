@@ -7,7 +7,7 @@ import { createServer } from "vite";
 let server, detail, picker, review, store;
 before(async () => {
   server = await createServer({
-    configFile: false, server: { middlewareMode: true, hmr: false },
+    configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" },
   });
   detail = await server.ssrLoadModule("/src/app/components/MembershipApplicationDetail.tsx");

@@ -7,7 +7,7 @@ import { dashboardSalespersonChart } from "../utils/dashboardSalespeople.ts";
 
 test("the dashboard legend renders every selected name and color, marking only those without orders", async (t) => {
   const vite = await createServer({
-    configFile: false, server: { middlewareMode: true },
+    configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" },
   });
   t.after(() => vite.close());

@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let server, Header;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ ShipmentWorkflowHeader: Header } = await server.ssrLoadModule("/src/app/components/ShipmentWorkflowHeader.tsx"));
 });
 after(async () => { await server?.close(); });

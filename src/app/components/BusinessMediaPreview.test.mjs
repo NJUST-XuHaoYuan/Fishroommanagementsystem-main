@@ -9,7 +9,7 @@ const names = ["DailyView", "OrdersView", "BatchDetailsView", "LossRecordsView",
 const source = {};
 let vite, shipment;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   for (const name of names) source[name] = await readFile(new URL(`./${name}.tsx`, import.meta.url), "utf8");
 });
 after(async () => { await vite?.close(); });

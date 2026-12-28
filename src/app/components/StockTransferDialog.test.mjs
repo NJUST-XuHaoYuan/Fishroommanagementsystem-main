@@ -7,7 +7,7 @@ import { createServer } from "vite";
 
 let server, transfer, store;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   transfer = await server.ssrLoadModule("/src/app/components/StockTransferDialog.tsx");
   store = await server.ssrLoadModule("/src/app/store.ts");
 });

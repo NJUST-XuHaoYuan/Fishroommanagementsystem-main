@@ -3,7 +3,7 @@ import { after, before, test } from "node:test";
 import { createServer } from "vite";
 
 let vite, api;
-before(async () => { vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] } }); api = await vite.ssrLoadModule("/src/app/utils/orderCashier.ts"); });
+before(async () => { vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] } }); api = await vite.ssrLoadModule("/src/app/utils/orderCashier.ts"); });
 after(async () => { await vite?.close(); });
 const payment = (id, amount, extra = {}) => ({ id, amount, type: "balance", time: "2026-11-25T10:00:00+08:00", proof: [], ...extra });
 const claim = (id, amount, extra = {}) => ({ id, amount, status: "pending", time: "2026-11-25T11:00:00+08:00", evidenceAttachments: [{ id: "proof" }], ...extra });

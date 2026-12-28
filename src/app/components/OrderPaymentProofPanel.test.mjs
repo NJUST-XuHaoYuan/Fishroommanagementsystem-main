@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 let vite, Panel, Feedback, Header, retryDraft;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ OrderPaymentProofPanel: Panel, PaymentProofSubmissionFeedback: Feedback, PaymentProofClaimHeader: Header } = await vite.ssrLoadModule("/src/app/components/OrderPaymentProofPanel.tsx"));
   ({ rejectedPaymentProofDraft: retryDraft } = await vite.ssrLoadModule("/src/app/components/OrderPaymentProofPanel.tsx"));
 });

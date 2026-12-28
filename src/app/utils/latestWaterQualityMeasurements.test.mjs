@@ -5,7 +5,7 @@ import { maintenanceSummaryTimestamp } from "./maintenanceSummaryTime.ts";
 
 let vite, latest;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] } });
   ({ latestWaterQualityMeasurements: latest } = await vite.ssrLoadModule("/src/app/utils/latestWaterQualityMeasurements.ts"));
 });
 after(async () => { await vite?.close(); });

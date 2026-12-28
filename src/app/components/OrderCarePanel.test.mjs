@@ -8,7 +8,7 @@ let vite, Panel, Context, stored;
 const original = Object.getOwnPropertyDescriptor(globalThis, "window");
 before(async () => {
   Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => stored, removeItem: () => { stored = null; } } } });
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ OrderCarePanel: Panel } = await vite.ssrLoadModule("/src/app/components/OrderCarePanel.tsx"));
   ({ StoreContext: Context } = await vite.ssrLoadModule("/src/app/store.ts"));
 });

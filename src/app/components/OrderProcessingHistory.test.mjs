@@ -7,7 +7,7 @@ import { createServer } from "vite";
 let server, ui;
 before(async () => {
   server = await createServer({
-    configFile: false, server: { middlewareMode: true, hmr: false },
+    configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" },
   });
   ui = await server.ssrLoadModule("/src/app/components/OrderProcessingHistory.tsx");

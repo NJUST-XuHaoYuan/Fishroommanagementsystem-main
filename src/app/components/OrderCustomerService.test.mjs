@@ -7,7 +7,7 @@ import { createServer } from "vite";
 
 let server, service, assignment;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   service = await server.ssrLoadModule("/src/app/components/OrderCustomerService.tsx");
   assignment = await server.ssrLoadModule("/src/app/components/OrderOwnerAssignment.tsx");
 });

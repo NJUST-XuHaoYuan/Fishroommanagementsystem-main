@@ -14,7 +14,7 @@ before(async () => {
   server = await createServer({
     configFile: false,
     resolve: { alias: { "./ui/dialog": fileURLToPath(new URL("./test-support/inline-dialog.mjs", import.meta.url)) } },
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, entries: [] },
     esbuild: { jsx: "automatic" },
     // SSR never runs effects. Supply a completed lookup for the dialog only.

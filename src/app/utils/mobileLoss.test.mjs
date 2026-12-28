@@ -3,7 +3,7 @@ import { after, before, test } from "node:test";
 import { createServer } from "vite";
 let vite, loss;
 before(async () => {
-  vite = await createServer({ configFile: false, cacheDir: ".data/mobile-loss-test-cache", server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] } });
+  vite = await createServer({ configFile: false, cacheDir: ".data/mobile-loss-test-cache", server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] } });
   loss = await vite.ssrLoadModule("/src/app/utils/mobileLoss.ts");
 });
 after(async () => { await vite?.close(); });

@@ -7,7 +7,7 @@ import { createServer } from "vite";
 
 let server, helper, sessionHelper, Panel, Association;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   helper = await server.ssrLoadModule("/src/app/utils/newCustomerLink.ts");
   sessionHelper = await server.ssrLoadModule("/src/app/utils/newCustomerEvidence.ts");
   ({ NewCustomerApprovalPanel: Panel } = await server.ssrLoadModule("/src/app/components/NewCustomerApprovalPanel.tsx"));

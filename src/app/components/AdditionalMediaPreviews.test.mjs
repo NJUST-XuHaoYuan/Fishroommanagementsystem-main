@@ -7,7 +7,7 @@ import { createServer } from "vite";
 
 let server, BatchInfoSection, ImageUpload;
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ BatchInfoSection } = await server.ssrLoadModule("/src/app/components/BatchInfoSection.tsx"));
   ({ ImageUpload } = await server.ssrLoadModule("/src/app/components/ImageUpload.tsx"));
 });

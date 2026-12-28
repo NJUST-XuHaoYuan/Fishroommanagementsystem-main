@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 
 let vite, store, panel, settings;
 before(async () => {
-  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: 'automatic' } });
+  vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: 'automatic' } });
   store = await vite.ssrLoadModule('/src/app/store.ts');
   panel = await vite.ssrLoadModule('/src/app/components/WaterQualityRecordsPanel.tsx');
   settings = await vite.ssrLoadModule('/src/app/components/WaterQualitySettingsView.tsx');

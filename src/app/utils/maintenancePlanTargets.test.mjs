@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { createServer } from 'vite';
 let vite, helper;
-before(async () => { vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true, entries: [] } }); helper = await vite.ssrLoadModule('/src/app/utils/maintenancePlanTargets.ts'); });
+before(async () => { vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] } }); helper = await vite.ssrLoadModule('/src/app/utils/maintenancePlanTargets.ts'); });
 after(async () => { await vite?.close(); });
 test('maintenance operations preserve group versus fish scope and exclude loss', () => {
   for (const type of ['feeding', 'water_change', 'measurement']) { assert.equal(helper.maintenanceTypeAllowed('group', type), true); assert.equal(helper.maintenanceTypeAllowed('fish', type), false); }
