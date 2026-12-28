@@ -95,7 +95,9 @@ test("only unbound customers offer the authorized membership dialog, with an in-
 test("desktop and mobile use the same guarded order form, with platform-only orders exempt", async () => {
   const source = await readFile(new URL("./OrdersView.tsx", import.meta.url), "utf8");
   const form = source.slice(source.indexOf("function NewOrderDialog("), source.indexOf("// ─── Main View"));
-  assert.equal(source.match(/<NewOrderDialog /g)?.length, 2);
+  // Both lists render the same dialog instance so rotation cannot lose an open draft.
+  assert.equal(source.match(/<NewOrderDialog /g)?.length, 1);
+  assert.doesNotMatch(source.slice(source.indexOf("export function OrdersView(")), /if\s*\(isMobile\)\s*\{?\s*return/);
   assert.match(form, /const customerId = platformOrder \? "" : selectedCustomerId/);
   assert.match(form, /customerId \? ownerBlock \|\| orderMembershipBlock\(service, isWholesaleOrder\) : ""/);
   assert.match(form, /if \(customerBlock\) return customerBlock/);

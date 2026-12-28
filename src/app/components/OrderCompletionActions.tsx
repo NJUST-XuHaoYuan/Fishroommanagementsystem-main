@@ -90,7 +90,8 @@ export function OrderCompletionActions({
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" className="min-h-[44px]" disabled={busy}>
           <ListChecks className="size-4 shrink-0" aria-hidden="true" />
-          完成条件 · {checks.length === 0 ? "待检查" : pending.length ? `${pending.length}项待办` : "全部满足"}
+          <span className="order-mobile-only">{pending.length ? "待办 " + pending.length + " 项" : "完成条件"}</span>
+          <span className="order-completion-label">完成条件 · {checks.length === 0 ? "待检查" : pending.length ? `${pending.length}项待办` : "全部满足"}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" collisionPadding={12} role="dialog" aria-labelledby={checklistTitleId} className="w-[min(24rem,calc(100vw-1.5rem))] max-h-[min(70dvh,var(--radix-popover-content-available-height))] overflow-y-auto p-4">

@@ -72,10 +72,6 @@ body {
     min-height: 0;
   }
 
-  .fishroom-content .orders-management .orders-mobile-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
-
   [data-slot="dialog-content"],
   [data-slot="alert-dialog-content"] {
     left: 0 !important;

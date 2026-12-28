@@ -29,17 +29,23 @@ function render(permissions, activeSiteId = "nanjing") {
 
 test("sales can start an order from the mobile workbench without maintenance permissions", () => {
   const sales = render({ orders: { create: true } });
-  assert.match(sales, /订单建单/);
+  assert.match(sales, /订单管理/);
   assert.doesNotMatch(sales, /搜索缸号/);
   const allSites = render({ orders: { create: true }, daily: { create: true } }, "all");
-  assert.match(allSites, /订单建单/);
+  assert.match(allSites, /订单管理/);
   assert.doesNotMatch(allSites, /搜索缸号/);
+});
+
+test("staff who process existing orders can open order management without creation rights", () => {
+  for (const rights of [{ update: true }, { delete: true }]) {
+    assert.match(render({ orders: rights }), /订单管理/);
+  }
 });
 
 test("maintenance shortcuts do not grant sales access", () => {
   const care = render({ daily: { create: true } });
   assert.match(care, /搜索缸号/);
   assert.match(care, /待办计划/);
-  assert.doesNotMatch(care, /订单建单/);
-  assert.doesNotMatch(render({}), /订单建单|搜索缸号/);
+  assert.doesNotMatch(care, /订单管理/);
+  assert.doesNotMatch(render({}), /订单管理|搜索缸号/);
 });

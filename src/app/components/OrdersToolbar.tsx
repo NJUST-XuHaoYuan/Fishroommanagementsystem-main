@@ -7,6 +7,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Switch } from "./ui/switch";
 
 export type OrdersToolbarProps = {
+  mobile?: boolean;
   personalWorkspace?: boolean;
   scope: "mine" | "all";
   onScopeChange: (value: OrdersToolbarProps["scope"]) => void;
@@ -81,6 +82,7 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
   const hasOrderDates = Boolean(props.dateFrom || props.dateTo);
   const hasPlannedDates = Boolean(props.quickShip || props.plannedFrom || props.plannedTo);
   const customPlannedDates = !props.quickShip && hasPlannedDates;
+  const filterTitleRef = useRef<HTMLSpanElement>(null);
   const filterCount = [hasOrderDates, hasPlannedDates, props.wholesale !== "all", props.pendingTrackingOnly, props.shippingSettlement !== "all"].filter(Boolean).length;
   const hasFilters = filterCount > 0 || (!props.personalWorkspace && props.scope !== "all") || props.status !== "all" || Boolean(props.search.trim());
   const dateFromMax = props.dateTo && props.dateTo < props.today ? props.dateTo : props.today;
@@ -108,7 +110,41 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
   return (
     <section className="fr-order-tools flex min-w-0 flex-col gap-3" aria-label="订单查找与筛选">
       <h1 className="sr-only">订单管理</h1>
-      <div className="fr-order-panel fishroom-card min-w-0">
+      {props.mobile ? <>
+        <div className="mo-toolbar-top">
+          <nav aria-label="订单范围">
+            {([["all", "全部"], ["mine", "我的"]] as const).map(([scope, text]) =>
+              <button key={scope} type="button" aria-pressed={scope === props.scope} aria-label={text + "订单"}
+                onClick={() => props.onScopeChange(scope)}>{text}</button>)}
+          </nav>
+          {props.canClaim && <Button type="button" variant="ghost" onClick={props.onClaim}
+            aria-label={"待认领收款 " + props.pendingClaims + " 笔"}>
+            认领收款{props.pendingClaims > 0 && <strong>{props.pendingClaims}</strong>}
+          </Button>}
+          {props.canCreate && <Button type="button" onClick={props.onCreate}><Plus className="size-4" aria-hidden="true" />新建订单</Button>}
+        </div>
+        <div className="mo-tools">
+          <div className="mo-search">
+            <div>
+              <Search aria-hidden="true" />
+              <Input aria-label="搜索订单" placeholder="单号、客户、鱼号、商品" enterKeyHint="search"
+                value={props.search} onChange={e => props.onSearchChange(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />
+              {props.search && <button type="button" aria-label="清除搜索关键词" onClick={() => props.onSearchChange("")}><X aria-hidden="true" /></button>}
+            </div>
+            <Button type="button" variant="outline" onClick={() => openFilters()} aria-expanded={filterOpen}
+              aria-label={filterCount ? "更多筛选，已选 " + filterCount + " 个条件" : "更多筛选"}>
+              <SlidersHorizontal aria-hidden="true" />筛选{filterCount > 0 && <span>{filterCount}</span>}
+            </Button>
+          </div>
+          <div role="group" className="mo-states" aria-label="订单状态">
+            {([["all", "全部状态"], ["active", "未完成"], ["completed", "已完成"]] as const).map(([status, text]) =>
+              <button key={status} type="button" aria-pressed={props.status === status} onClick={() => props.onStatusChange(status)}>{text}</button>)}
+            <button type="button" aria-pressed={props.quickShip === "today"}
+              onClick={() => props.onQuickShipChange(props.quickShip === "today" ? "" : "today")}>今天发货</button>
+          </div>
+        </div>
+      </> : <div className="fr-order-panel fishroom-card min-w-0">
         <div className="fr-order-head flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b">
           <nav className="-mb-px flex gap-5 sm:gap-7" aria-label="订单范围">
             {([["mine", "我的订单", UserRound], ["all", "全部订单", UsersRound]] as const).filter(([value]) => !props.personalWorkspace || value === "mine").map(([value, label, Icon]) => (
@@ -175,14 +211,14 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
             </Button>
           </div>
         </div>
-      </div>
+      </div>}
 
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      {(!props.mobile || filterCount > 0) && <div className="mo-filter-chips flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="mr-1 inline-flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground" aria-live="polite">
+          {!props.mobile && <span className="mr-1 inline-flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground" aria-live="polite">
             <span>{scopeLabel}</span><ChevronRight className="size-3.5" aria-hidden="true" /><span>{statusLabel}</span>
             <span className="mx-0.5" aria-hidden="true">·</span><span>共 <strong className="font-semibold tabular-nums text-foreground">{props.resultCount.toLocaleString("zh-CN")}</strong> 单</span>
-          </span>
+          </span>}
           {hasOrderDates && <FilterChip onRemove={props.onClearOrderDates}>{`下单：${dateRangeLabel(props.dateFrom, props.dateTo)}`}</FilterChip>}
           {hasPlannedDates && <FilterChip onRemove={props.onClearPlannedDates}>{`预计发货：${props.quickShip === "today" ? "今天" : props.quickShip === "tomorrow" ? "明天" : dateRangeLabel(props.plannedFrom, props.plannedTo)}`}</FilterChip>}
           {props.wholesale !== "all" && <FilterChip onRemove={() => props.onWholesaleChange("all")}>{props.wholesale === "wholesale" ? "批发订单" : "未标记批发"}</FilterChip>}
@@ -190,18 +226,22 @@ export function OrdersToolbar(props: OrdersToolbarProps) {
           {props.shippingSettlement !== "all" && <FilterChip onRemove={() => props.onShippingSettlementChange("all")}>{SHIPPING_FILTERS.find(([value]) => value === props.shippingSettlement)?.[1] || "运费待办"}</FilterChip>}
         </div>
         {hasFilters && <Button type="button" variant="ghost" size="sm" className="h-8 text-muted-foreground" onClick={props.onClear}>清除全部筛选</Button>}
-      </div>
+      </div>}
 
       <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
-        <SheetContent className="w-full gap-0 sm:max-w-md" onOpenAutoFocus={event => {
-          if (focusPlannedDate && plannedDateRef.current) {
+        <SheetContent className="mo-filter-sheet w-full gap-0 sm:max-w-md" onOpenAutoFocus={event => {
+          if (props.mobile) {
+            event.preventDefault();
+            // Focus the sheet title instead of opening the phone's date picker on entry.
+            filterTitleRef.current?.focus();
+          } else if (focusPlannedDate && plannedDateRef.current) {
             event.preventDefault();
             plannedDateRef.current.focus();
           }
         }}>
           <SheetHeader className="border-b px-6 py-5">
-            <SheetTitle>筛选订单</SheetTitle>
-            <SheetDescription>条件可组合，修改后立即生效。</SheetDescription>
+            <SheetTitle><span ref={filterTitleRef} tabIndex={-1} className="outline-none">筛选订单</span></SheetTitle>
+            <SheetDescription>{props.mobile ? scopeLabel + " · " + statusLabel + "，修改后立即生效。" : "条件可组合，修改后立即生效。"}</SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
             <fieldset className="space-y-3">

@@ -1,7 +1,6 @@
 import * as React from "react";
 
-// Phone landscape is still a mobile workflow; a wider viewport must not expose
-// desktop-only order processing controls on touch devices.
+// Keep the phone layout when rotating a touch device into landscape.
 const MOBILE_QUERY = "(max-width: 767px), (max-width: 1023px) and (hover: none) and (pointer: coarse)";
 
 export function useIsMobile() {

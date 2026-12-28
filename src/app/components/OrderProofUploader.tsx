@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ClipboardPaste, ImagePlus, Loader2, Trash2 } from "lucide-react";
+import { Camera, ClipboardPaste, ImagePlus, Loader2, Trash2 } from "lucide-react";
 import { Button } from "./ui/button";
 import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { MediaPreviewTrigger } from "./MediaPreviewDialog";
@@ -11,6 +11,7 @@ export function OrderProofUploader({ images, onChange, disabled = false, onUploa
   images: string[]; onChange: (images: string[]) => void; disabled?: boolean;
   onUploadingChange?: (loading: boolean) => void;
 }) {
+  const captureRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const pasteRef = useRef<HTMLDivElement>(null);
   const imagesRef = useRef(images);
@@ -81,13 +82,18 @@ export function OrderProofUploader({ images, onChange, disabled = false, onUploa
         <Trash2 className="size-3.5" />
       </button>
     </div>)}</div>}
-    <div className="flex flex-wrap gap-2">
+    <div className="order-photo-actions flex flex-wrap gap-2">
+      <Button type="button" variant="outline" className="mo-capture" disabled={disabled || loading} onClick={() => captureRef.current?.click()}>
+        <Camera className="size-4" />拍照
+      </Button>
       <Button type="button" variant="outline" className="min-h-11" disabled={disabled || loading} onClick={() => fileRef.current?.click()}>
         {loading ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <ImagePlus className="size-4" />}{loading ? "正在处理图片…" : "添加图片凭证"}
       </Button>
       <Button type="button" variant="outline" className="min-h-11" disabled={disabled || loading} onClick={() => void handleFiles(() => readClipboardImages())}><ClipboardPaste className="size-4" />粘贴截图</Button>
     </div>
-    <p className="text-xs leading-5 text-muted-foreground">截图复制后，点「粘贴截图」；也可点击本区域按 Ctrl+V / ⌘V，无需保存文件。</p>
+    <input ref={captureRef} type="file" accept="image/*" capture="environment" className="hidden" disabled={disabled || loading}
+      onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ""; if (files.length) void handleFiles(files); }} />
+    <p className="order-paste-help text-xs leading-5 text-muted-foreground">截图复制后，点「粘贴截图」；也可点击本区域按 Ctrl+V / ⌘V，无需保存文件。</p>
     <input ref={fileRef} type="file" accept="image/*" multiple disabled={disabled || loading} className="hidden" aria-label="选择图片凭证"
       onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ""; if (files.length) void handleFiles(files); }} />
     {error && <p role="alert" className="text-xs leading-5 text-destructive">{error}</p>}

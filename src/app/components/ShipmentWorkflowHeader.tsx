@@ -58,7 +58,7 @@ export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, sta
   const recordTime = outbound ? shipment.createdAt || shipment.outboundDate || shipment.shipDate : shipment.shippedAt || shipment.shipDate;
 
   return <section aria-label={`发货单 ${number} 物流信息与操作`} className="min-w-0 space-y-3 border-t bg-muted/15 px-4 py-4">
-    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+    <div className="order-shipment-heading flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h4 className="flex items-center gap-2 text-sm font-semibold">{pickup ? <MapPin className="size-4 shrink-0" aria-hidden="true" /> : <Truck className="size-4 shrink-0" aria-hidden="true" />}发货单 {number}<span className="font-normal text-muted-foreground">{itemCount} 条鱼</span></h4>
@@ -67,7 +67,7 @@ export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, sta
         <p className="mt-2 break-words text-sm">{pickup ? "上门自取" : shipment.carrier || "承运方未登记"}{!pickup && <span className="ml-2 text-muted-foreground">{shipment.trackingNo ? `运单号 ${shipment.trackingNo}` : "运单号未填写"}</span>}</p>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">{recordLabel}：{recordedTime(recordTime)}</p>
       </div>
-      <div className="flex flex-wrap items-start gap-2">
+      <div className="order-shipment-actions flex flex-wrap items-start gap-2">
       {onViewPickingSlip && <Button type="button" variant="outline" className="min-h-[44px]" onClick={onViewPickingSlip}><ClipboardList className="size-4" aria-hidden="true" />出库单</Button>}
       {showProgress && <div className="flex w-full flex-col items-start gap-1.5 sm:w-auto sm:max-w-72 sm:items-end">
         <Button type="button" className="h-auto min-h-[44px] max-w-full whitespace-normal" disabled={outbound && Boolean(fulfillment?.shippingTimePending)} onClick={onProgress}>

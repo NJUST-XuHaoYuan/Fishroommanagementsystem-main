@@ -279,7 +279,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
         </article>;
       })}</div></>}
       {presentation !== "cashier" && canSubmit && !formOpen && <Button type="button" variant="outline" className="min-h-11 w-full sm:w-auto" onClick={() => { setDraft(current => current.claimId ? { ...blankDraft(), paymentMethodId: cashierOrder ? "" : detail.paymentMethods[0]?.id || "" } : { ...current, paymentMethodId: current.paymentMethodId || (cashierOrder ? "" : detail.paymentMethods[0]?.id || "") }); setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null); }}><Plus className="size-4" />上传本次付款凭证</Button>}
-      {formOpen && canSubmit && <div ref={formRef} className="space-y-4 rounded-lg border bg-card p-4">
+      {formOpen && canSubmit && <div ref={formRef} className="order-receipt-editor space-y-4 rounded-lg border bg-card p-4">
         <h4 className="text-sm font-semibold">{draft.matchingPaymentId ? "补传已登记收款的付款凭证" : draft.claimId ? "补充凭证并重新提交" : draft.purpose === "shipping_fee" ? "登记运费收款" : "登记本次付款"}</h4>
         {draft.matchingPaymentId && <p className="text-sm leading-6 text-muted-foreground">补传图片后由财务核验。原收款金额和账户不变，不会重复入账。</p>}
         {newShippingFlow && draft.purpose === "shipping_fee" && <p className="text-sm text-muted-foreground">本笔为历史运费收款，保留原收款用途。</p>}

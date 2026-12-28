@@ -232,7 +232,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
     view === "dashboard"
       ? "首页"
       : isMobile && view === "workbenchSales"
-        ? "订单建单"
+        ? "订单管理"
       : isWorkbench
         ? "工作台"
       : view === "notifications"
@@ -251,8 +251,6 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
         ? "订单与物流设置"
       : view === "waterQualitySettings"
         ? "水质参数管理"
-      : view === "orders" && isMobile
-        ? "订单建单"
       : NAV.flatMap((s) => s.items).find((i) => i.key === view)?.label ?? "";
 
   const currentSection =
@@ -331,7 +329,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
                   className={navButtonClass(view === item.key)}
                 >
                   <item.icon />
-                  <span>{item.key === "orders" && isMobile ? "订单建单" : item.label}</span>
+                  <span>{item.label}</span>
                 </button>
               ))}
             </div>

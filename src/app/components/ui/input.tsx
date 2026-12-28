@@ -104,6 +104,7 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
         type={type}
         data-slot="input"
         data-amount-input={protectAmount || undefined}
+        inputMode={protectAmount ? "decimal" : undefined}
         onClick={handleClick}
         onKeyDown={handleKeyDown}
         className={cn(

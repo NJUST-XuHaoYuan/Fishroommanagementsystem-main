@@ -114,6 +114,8 @@ test("new request requires WeChat proof with explicit clarity, format, size and 
   assert.match(markup, /添加微信证明.*必填，至少1张/);
   assert.match(markup, /系统不会自动识别图片真伪/);
   assert.match(markup, /multiple=""/);
+  assert.match(markup, /capture="environment".*拍摄图片凭证/);
+  assert.match(markup, /拍照.*添加图片凭证.*粘贴截图/);
   assert.match(markup, /最多 6 张.*10 MB.*JPG、PNG、WebP/);
   assert.match(markup, /HEIC.*文字清晰/);
   assert.match(markup, /24 小时内可恢复/);

@@ -193,7 +193,7 @@ test("shipment and receipt actions consult their own evidence rather than blocki
   function buttons(status, fulfillmentCorrection, saving = false) {
     const html = renderToStaticMarkup(createElement(orders.ShipmentActionDialog, {
       open: true, saving, order: { id: "o1", status: "confirmed", shippingFeeMode: "prepaid" },
-      shipment: { id: "sh1", status, shipMethod: "express", fulfillmentCorrection },
+      shipment: { id: "sh1", status, shipMethod: "express", packingProof: ["/uploads/one.jpg", "/uploads/two.jpg"], fulfillmentCorrection },
     }));
     return html.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
   }
@@ -217,6 +217,26 @@ test("shipment and receipt actions consult their own evidence rather than blocki
   assertDisabled(busy, "保存凭证", true);
   assertDisabled(busy, "保存中", true);
   assertDisabled(buttons("shipped", verified, true), "客户已正常收货", true);
+});
+
+test("phone dispatch permits saving progress but only enables confirmation with the right evidence", () => {
+  for (const [shipMethod, photoCount, videoCount, allowed] of [
+    ["express", 0, 0, false], ["express", 1, 1, false], ["express", 2, 0, true],
+    ["pickup", 2, 0, false], ["pickup", 0, 1, true],
+  ]) {
+    const photos = Array.from({ length: photoCount }, (_, index) => "/uploads/photo-" + index + ".png");
+    const html = renderToStaticMarkup(createElement(orders.ShipmentActionDialog, {
+      open: true, order: { id: "o1", status: "confirmed" },
+      shipment: { id: "s1", status: "outbound", shipMethod, packingProof: photos, packingVideos: videoCount ? ["/uploads/a.mp4"] : [] },
+    }));
+    const controls = html.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
+    const confirm = controls.find(button => button.includes(shipMethod === "pickup" ? "确认自提" : "确认发货"));
+    assert.ok(confirm);
+    assert.equal(confirm.includes(' disabled=""'), !allowed);
+    assert.equal(controls.find(button => button.includes("保存凭证"))?.includes(' disabled=""'), false);
+    assert.match(html, shipMethod === "pickup" ? /accept="video\/\*" capture="environment"/ : /accept="image\/\*" capture="environment"/);
+    assert.match(html, allowed ? /已上传/ : /还需/);
+  }
 });
 
 test("confirming dispatch uses saved packing evidence and keeps dispatch and receipt checks independent", async () => {

@@ -38,6 +38,8 @@ type ItemMeta = {
   productId: string;
   price: number;
   productName: string;
+  size?: string;
+  code?: string;
   tankName: string;
   inTransfer: boolean;
 };
@@ -49,6 +51,8 @@ export function ShipDialog({
   onShip,
   unshippedItems,      // items not yet in any shipment
   getProductName,
+  getProductSize,
+  getFishCode,
   getTankName,
   getStockLocation,
   getStockTransfer,
@@ -61,6 +65,8 @@ export function ShipDialog({
   onShip: (data: ShipFormData) => boolean | Promise<boolean>;
   unshippedItems: OrderItem[];
   getProductName: (productId: string) => string;
+  getProductSize?: (productId: string) => string | undefined;
+  getFishCode?: (stockItemId: string) => string | undefined;
   getTankName: (stockItemId: string) => string;
   getStockLocation?: (stockItemId: string) => StockLocationSnapshot | undefined;
   getStockTransfer?: (stockItemId: string) => StockTankTransfer | undefined;
@@ -90,6 +96,8 @@ export function ShipDialog({
     productId: i.productId,
     price: i.price,
     productName: getProductName(i.productId),
+    size: getProductSize?.(i.productId),
+    code: getFishCode?.(i.stockItemId) || i.fishCode,
     tankName: getTankName(i.stockItemId),
     inTransfer: getStockTransfer?.(i.stockItemId)?.status === "in_transit",
   }));
@@ -183,7 +191,8 @@ export function ShipDialog({
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!saving) onOpenChange(nextOpen); }}>
       <DialogContent
         aria-describedby={undefined}
-        className="max-w-none sm:max-w-none w-[min(92vw,680px)] max-h-[90vh] min-h-0 flex flex-col"
+        data-order-operation=""
+        className="order-dispatch max-w-none sm:max-w-none w-[min(92vw,680px)] max-h-[90vh] min-h-0 flex flex-col"
       >
         <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
@@ -236,7 +245,10 @@ export function ShipDialog({
                       ? <CheckSquare className="size-4 text-sky-600 shrink-0" />
                       : <Square className="size-4 text-muted-foreground shrink-0" />}
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium truncate">{item.productName}</div>
+                      <div className="text-sm font-medium break-words">
+                        {item.productName}{item.size && <span className="ml-1.5 text-xs text-muted-foreground">{item.size}</span>}
+                      </div>
+                      <div className="text-xs font-medium text-primary">{item.code ? "鱼号 " + item.code : "库存 " + item.stockItemId}</div>
                       <div className="text-xs text-muted-foreground">{item.tankName}</div>
                       {item.inTransfer && <div className="text-xs font-medium text-amber-700">移缸在途 · 需确认直接出库</div>}
                     </div>
@@ -356,6 +368,7 @@ export function ShipDialog({
         </div>
 
         <DialogFooter className="border-t pt-3 shrink-0">
+          {selectedIds.size !== itemMetas.length && <span className="mo-dispatch-count self-center text-sm font-medium text-primary" role="status">已选 {selectedIds.size}/{itemMetas.length}</span>}
           <Button className="min-h-11" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>取消</Button>
           <Button className="min-h-11" onClick={confirm} disabled={saving || (selectedTransferItems.length > 0 && (!transferConfirmed || !dispatchSites.some((site) => site.id === dispatchSiteId)))}>
             <PackageCheck className="size-4 mr-1" />

@@ -163,7 +163,7 @@ test("orders integration filters desktop/mobile rows and updates current detail 
   assert.match(source, /<DataTable[\s\S]*?data=\{matchingOrders\}/);
   assert.match(source, /mobileSearch, statusFilter, wholesaleFilter/);
   assert.match(source, /const businessOwner = canManageOrderBusiness\(state\.user, state\.personnel \?\? \[\], order\)/);
-  assert.match(source, /const canUpdateBusiness = !isMobile && permission\.canUpdate && businessOwner/);
+  assert.match(source, /const canUpdateBusiness = permission\.canUpdate && businessOwner/);
   assert.match(source, /<OrderWholesaleTag[\s\S]{0,160}canUpdate=\{canUpdateBusiness\}/);
   assert.match(source, /viewer=\{state.user\}/);
   assert.match(source, /setState\(\(current\) => mergeWholesaleOrderTagForSession\(current, updatedOrder, session\)\)/);

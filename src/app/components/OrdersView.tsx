@@ -7,6 +7,7 @@ import {
   configuredOrderPackagingFee, configuredShippingCarriers, ShippingFeeMode, ShippingSettlementTiming,
 } from "../store";
 import { DataTable } from "./common";
+import { MobileOrderCard, type OrderDetailTab } from "./MobileOrderCard";
 import { OrdersToolbar } from "./OrdersToolbar";
 import { itemDamageLabel, orderHandlingLabels, OrderProcessingHistory } from "./OrderProcessingHistory";
 import { OrderCustomerDetail, orderOwnerName } from "./OrderCustomerDetail";
@@ -513,7 +514,9 @@ function getOrderStatusTags(order: Order, shipments: Shipment[] = []): OrderStat
   }
   if (outboundShipments.length > 0) {
     tags.push({
-      label: hasUnshippedItems ? "部分已出库/待发货" : "已出库/待发货",
+      label: outboundShipments.every(isPickupShipment)
+        ? hasUnshippedItems ? "部分已出库/待自提" : "已出库/待自提"
+        : hasUnshippedItems ? "部分已出库/待发货" : "已出库/待发货",
       className: ORDER_STATUS_TAG_STYLE.outbound,
     });
   }
@@ -1628,7 +1631,7 @@ function CreateCustomerDialog({
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!saving) onOpenChange(next); }}>
-      <DialogContent aria-describedby={undefined} className="max-w-lg">
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>新增客户</DialogTitle>
           <p className="text-sm text-muted-foreground">保存后，你将成为该客户的专属客服。即使未完成建单，归属也会保留。{membershipHint}</p>
@@ -1879,7 +1882,7 @@ function OrderRefundDialog({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!busy) onOpenChange(nextOpen); }}>
-      <DialogContent aria-describedby="order-refund-inventory-hint" aria-busy={busy} className="max-h-[92dvh] max-w-xl overflow-y-auto">
+      <DialogContent data-order-operation="" aria-describedby="order-refund-inventory-hint" aria-busy={busy} className="max-h-[92dvh] max-w-xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>登记退款 · {order.orderNo}</DialogTitle>
         </DialogHeader>
@@ -2005,7 +2008,7 @@ function ReturnItemDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="max-w-2xl">
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>{stock?.lost ? "移除损耗商品" : "移除未发货商品"}</DialogTitle>
         </DialogHeader>
@@ -2109,8 +2112,11 @@ export function ShipmentActionDialog({
   const { state, activeSiteId } = useStore();
   const packingContext = JSON.stringify([shipment?.id, order?.id, activeSiteId, captureNewCustomerSession()?.key, state.user?.username, open]);
   const packingContextRef = useRef(packingContext); packingContextRef.current = packingContext;
-  const [packingMedia, setPackingMedia] = useState<{ photos: string[]; videos: string[] }>({ photos: [], videos: [] });
-  const [savedPackingMedia, setSavedPackingMedia] = useState<{ photos: string[]; videos: string[] }>({ photos: [], videos: [] });
+  const [packingMedia, setPackingMedia] = useState(() => ({
+    photos: [...(shipment?.packingProof ?? [])],
+    videos: [...(shipment?.packingVideos ?? [])],
+  }));
+  const [savedPackingMedia, setSavedPackingMedia] = useState(packingMedia);
   const [savingPackingProof, setSavingPackingProof] = useState(false);
   const [packingError, setPackingError] = useState("");
   const [packingSaved, setPackingSaved] = useState(false);
@@ -2120,6 +2126,7 @@ export function ShipmentActionDialog({
   const packingVideos = packingMedia.videos;
   const setPackingProof = (photos: string[]) => { setPackingSaved(false); setPackingMedia(draft => ({ ...draft, photos })); };
   const packingVideoRef = useRef<HTMLInputElement>(null);
+  const captureVideoRef = useRef<HTMLInputElement>(null);
   const { uploadVideos, isUploading: videoUploading, uploadStatus: videoUploadStatus } = useRecordMediaUpload(
     setPackingMedia, open && !!shipment && shipment.status === "outbound" && !saving && !savingPackingProof, packingContext,
   );
@@ -2198,7 +2205,7 @@ export function ShipmentActionDialog({
   ) : null;
 
   if (mode === "fee") return <Dialog open={open} onOpenChange={(nextOpen) => { if (!actionLocked) onOpenChange(nextOpen); }}>
-    <DialogContent aria-describedby={undefined} aria-busy={actionLocked}
+    <DialogContent data-order-operation="" aria-describedby={undefined} aria-busy={actionLocked}
       onEscapeKeyDown={(event) => { if (actionLocked) event.preventDefault(); }}
       onPointerDownOutside={(event) => { if (actionLocked) event.preventDefault(); }}
       className={`max-w-lg max-h-[90dvh] overflow-y-auto ${actionLocked ? "[&_[data-slot=dialog-close]]:pointer-events-none [&_[data-slot=dialog-close]]:opacity-30" : ""}`}>
@@ -2210,10 +2217,12 @@ export function ShipmentActionDialog({
   </Dialog>;
 
   if (shipment.status === "outbound") {
+    const isPickup = shipment.shipMethod === "pickup";
+    const missingMedia = isPickup ? packingVideos.length < 1 : packingProof.length < 2;
     const savePackingProof = async (confirmAfterSave = false) => {
       if (actionLocked || packingSaveLock.current || !editableOrder) return;
       if (confirmAfterSave && shipmentFulfillmentState(shipment)?.shippingTimePending) return toast.error("实际发货时间尚未核实，请管理员先在“更正履约记录”中核对。");
-      if (confirmAfterSave && (shipment.shipMethod === "pickup" ? packingVideos.length < 1 : packingProof.length < 2)) {
+      if (confirmAfterSave && missingMedia) {
         setPackingError(shipment.shipMethod === "pickup" ? "请至少上传 1 段打包前鱼只视频" : "请至少上传 2 张打包凭证：捞鱼照片和封箱前照片");
         return;
       }
@@ -2234,7 +2243,7 @@ export function ShipmentActionDialog({
 
     return (
       <Dialog open={open} onOpenChange={(nextOpen) => { if (!actionLocked) onOpenChange(nextOpen); }}>
-        <DialogContent
+        <DialogContent data-order-operation=""
           aria-describedby={undefined}
           aria-busy={actionLocked}
           onEscapeKeyDown={(event) => { if (actionLocked) event.preventDefault(); }}
@@ -2255,14 +2264,27 @@ export function ShipmentActionDialog({
             {shipment.fulfillmentCorrection && <><ShipmentFulfillmentRecord shipment={shipment} /><p className="text-xs leading-5 text-muted-foreground">如需更正核对内容，请由管理员使用“更正发货与签收时间”；已核实发货时间后可继续确认发货。</p></>}
 
             <div className="grid gap-2">
-              <Label>{shipment.shipMethod === "pickup" ? "打包前鱼只视频" : "打包照片"}<span className="text-red-500 ml-0.5">*</span></Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label>{isPickup ? "打包前鱼只视频" : "打包照片"}<span className="text-red-500 ml-0.5">*</span></Label>
+                <span role="status" className={missingMedia ? "text-xs text-amber-800" : "text-xs text-primary"}>
+                  {isPickup ? (packingVideos.length ? "已上传 " + packingVideos.length + " 段" : "还需 1 段")
+                    : (missingMedia ? "还需 " + (2 - packingProof.length) + " 张" : "已上传 " + packingProof.length + " 张")}
+                </span>
+              </div>
               {shipment.shipMethod === "pickup" ? <>
+                <input ref={captureVideoRef} type="file" accept="video/*" capture="environment" className="hidden" disabled={actionLocked}
+                  onChange={event => { void uploadVideos(event.target.files); event.target.value = ""; }} />
                 <input ref={packingVideoRef} type="file" accept={ORIGINAL_VIDEO_ACCEPT} multiple className="hidden" disabled={actionLocked} onChange={event => { void uploadVideos(event.target.files); event.target.value = ""; }} />
                 <div className="flex flex-wrap gap-2">{packingVideos.map((src, index) => <div key={`${src}:${index}`} className="flex items-center gap-1 rounded-md border p-1">
                   <MediaPreviewTrigger src={src} mediaType="video" title={`打包前鱼只视频 ${index + 1}`} className="flex min-h-11 items-center gap-2 px-3 text-sm"><Video className="size-4" />视频 {index + 1}</MediaPreviewTrigger>
                   <Button type="button" variant="ghost" className="min-h-11" disabled={actionLocked} aria-label={`删除打包视频 ${index + 1}`} onClick={() => setPackingMedia(draft => ({ ...draft, videos: draft.videos.filter((_, i) => i !== index) }))}>删除</Button>
                 </div>)}</div>
-                <Button type="button" variant="outline" className="min-h-11 w-fit" disabled={actionLocked} onClick={() => packingVideoRef.current?.click()}><Video className="size-4" />{videoUploading ? videoUploadStatus || "视频上传中…" : "上传打包前视频"}</Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" className="mo-capture" disabled={actionLocked} onClick={() => captureVideoRef.current?.click()}>
+                    <Camera className="size-4" />录视频
+                  </Button>
+                  <Button type="button" variant="outline" className="min-h-11 w-fit" disabled={actionLocked} onClick={() => packingVideoRef.current?.click()}><Video className="size-4" />{videoUploading ? videoUploadStatus || "视频上传中…" : "上传打包前视频"}</Button>
+                </div>
               </> : <ProofUploader key={shipment.id} images={packingProof} disabled={actionLocked} onUploadingChange={setProofUploading} onChange={setPackingProof} />}
               <p className="text-xs text-muted-foreground">{shipment.shipMethod === "pickup" ? "至少上传 1 段打包前鱼只视频，确认实物后点击「确认自提」。" : "至少上传 2 张：鱼捞出后的照片、封箱前照片。点击「确认发货」后进入运输中。"}</p>
             </div>
@@ -2274,7 +2296,7 @@ export function ShipmentActionDialog({
               {shipment.transferDispatch && " 在途直接出库的鱼取消后恢复移缸在途，不会自动回到原缸。"}
             </div>
           </div>
-          <DialogFooter className="gap-2">
+          <DialogFooter className="mo-packing-actions gap-2">
             {onCancelShipment && <Button
               variant="outline"
               className="text-amber-700 border-amber-200 hover:bg-amber-50"
@@ -2285,7 +2307,7 @@ export function ShipmentActionDialog({
               取消出库
             </Button>}
             <Button type="button" variant="outline" className="min-h-11" disabled={actionLocked || !editableOrder} onClick={() => void savePackingProof(false)}>保存凭证</Button>
-            <Button className="min-h-11" onClick={() => void savePackingProof(true)} disabled={actionLocked || !editableOrder || Boolean(shipmentFulfillmentState(shipment)?.shippingTimePending)}>
+            <Button className="min-h-11" onClick={() => void savePackingProof(true)} disabled={actionLocked || missingMedia || !editableOrder || Boolean(shipmentFulfillmentState(shipment)?.shippingTimePending)}>
               <Truck className="size-4 mr-1" />
               {saving ? "保存中..." : shipment.shipMethod === "pickup" ? "确认自提" : "确认发货"}
             </Button>
@@ -2297,7 +2319,7 @@ export function ShipmentActionDialog({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!actionLocked) onOpenChange(nextOpen); }}>
-      <DialogContent
+      <DialogContent data-order-operation=""
         aria-describedby={undefined}
         aria-busy={actionLocked}
         onEscapeKeyDown={(event) => { if (actionLocked) event.preventDefault(); }}
@@ -2544,9 +2566,9 @@ function ReportDamageDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogContent data-order-operation=""
         aria-describedby={undefined}
-        className="max-w-none sm:max-w-none max-h-[90vh] flex flex-col"
+        className="order-damage-dialog max-w-none sm:max-w-none max-h-[90vh] flex flex-col"
         style={{ width: "min(94vw, 1180px)", maxWidth: "min(94vw, 1180px)" }}
       >
         <DialogHeader>
@@ -2556,7 +2578,7 @@ function ReportDamageDialog({
           <div className="rounded-lg border border-red-100 bg-red-50/60 p-3 text-sm text-red-800">
             先选择本次实际报损的鱼，再选择退款或补发。未勾选的鱼保持原发货记录，不受本次操作影响。
           </div>
-          <div className="grid gap-2">
+          <div className="order-damage-selection grid gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label className="flex items-center gap-2 text-sm font-semibold">
                 <span className="flex size-6 items-center justify-center rounded-full bg-foreground text-xs text-background">1</span>
@@ -3032,7 +3054,7 @@ function StockItemDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="max-w-md max-h-[85vh] flex flex-col">
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="max-w-md max-h-[85vh] flex flex-col">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Fish className="size-4 text-sky-600" />
@@ -3512,7 +3534,7 @@ function StockPickerBioDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent
+      <DialogContent data-order-operation=""
         aria-describedby={undefined}
         className="max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
         {...recordMediaDropZoneProps}
@@ -3812,7 +3834,7 @@ function StockPickerBioDialog({
       </DialogContent>
     </Dialog>
     <Dialog open={open && actionMode === "move"} onOpenChange={(nextOpen) => !nextOpen && !moveSaving && setActionMode("detail")}>
-      <DialogContent aria-describedby={undefined} className="max-w-lg">
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>签发移缸</DialogTitle>
         </DialogHeader>
@@ -3843,7 +3865,7 @@ function StockPickerBioDialog({
       </DialogContent>
     </Dialog>
     <Dialog open={open && actionMode === "loss"} onOpenChange={(nextOpen) => !nextOpen && setActionMode("detail")}>
-      <DialogContent aria-describedby={undefined} className="max-w-lg">
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>登记损耗</DialogTitle>
         </DialogHeader>
@@ -4000,6 +4022,7 @@ function ItemsWithShipments({
             <div>
               <div className="text-sm">
                 {p?.name ?? "—"}
+                {(s?.code || item.fishCode) && <span className="order-mobile-only ml-2 text-muted-foreground">#{s?.code || item.fishCode}</span>}
                 {isLost && <span className="ml-2 text-xs text-red-700 bg-red-100 px-1 py-0.5 rounded">已损耗，需退商品</span>}
                 {damageLabel && <span className="ml-2 text-xs text-amber-800 bg-amber-50 px-1 py-0.5 rounded">{damageLabel}</span>}
                 {inventoryRemoved && <span className="ml-2 rounded bg-slate-200 px-1 py-0.5 text-xs text-slate-700">库存记录已删除</span>}
@@ -4025,6 +4048,10 @@ function ItemsWithShipments({
           ) : `¥${minReturnPrice.toFixed(2)}`}
         </td>
         <td className="px-3 py-2.5 text-right">
+          {!inventoryRemoved && <button type="button" className="order-mobile-only mo-fish-link"
+            onClick={event => { event.stopPropagation(); setDetailId(item.stockItemId); }}>
+            查看鱼只<ChevronRight aria-hidden="true" className="size-4" />
+          </button>}
           {isUnshipped && canReturnItem ? (
             <Button
               type="button"
@@ -4036,10 +4063,10 @@ function ItemsWithShipments({
                 onReturnItem?.(item);
               }}
             >
-              退
+              <span className="order-hover-detail">退</span><span className="order-mobile-only">退商品</span>
             </Button>
           ) : !inventoryRemoved ? (
-            <span className="text-xs text-sky-600 opacity-0 group-hover:opacity-100 transition-opacity">详情 ›</span>
+            <span className="order-hover-detail text-xs text-sky-600 opacity-0 group-hover:opacity-100 transition-opacity">详情 ›</span>
           ) : (
             <span className="text-xs text-muted-foreground">历史保留</span>
           )}
@@ -4067,7 +4094,7 @@ function ItemsWithShipments({
 
   return (
     <>
-      {flat ? <table className="w-full">{colHeader}<tbody>{order.items.map((item, index) => renderItemRow(item, index))}</tbody></table> : <>
+      {flat ? <table className="order-item-table w-full">{colHeader}<tbody>{order.items.map((item, index) => renderItemRow(item, index))}</tbody></table> : <>
       {orderShipments.map((sh, si) => {
         const shItems = order.items.filter((i) => (sh.itemStockIds ?? []).includes(i.stockItemId));
         const packingProofs = shipmentPackingProofs(sh);
@@ -4113,7 +4140,7 @@ function ItemsWithShipments({
               </div>
             )}
             {(shItems.length > 0 || damageReplacements.length === 0) && (
-              <table className="w-full">
+              <table className="order-item-table w-full">
                 {colHeader}
                 <tbody>
                   {shItems.map((item, idx) => renderItemRow(item, idx, { shipment: sh }))}
@@ -4136,7 +4163,7 @@ function ItemsWithShipments({
               : <Plus className="size-3.5 shrink-0 opacity-60" />}
             {isPickupOrderSource(order.source) ? "待自提" : "待发货"}（{unshippedOrderItems.length} 件）
           </div>
-          <table className="w-full">
+          <table className="order-item-table w-full">
             {colHeader}
             <tbody>
               {unshippedOrderItems.map((item, idx) => renderItemRow(item, idx))}
@@ -4150,7 +4177,7 @@ function ItemsWithShipments({
           <div className="flex items-center gap-2 border-t bg-slate-100/70 px-4 py-2 text-xs font-medium text-slate-700">
             库存记录已删除（{inventoryRemovedItems.length} 件，订单历史保留）
           </div>
-          <table className="w-full">
+          <table className="order-item-table w-full">
             {colHeader}
             <tbody>
               {inventoryRemovedItems.map((item, idx) => renderItemRow(item, idx))}
@@ -4214,16 +4241,14 @@ function OrderDetailDialog({
   onOpenChange: (o: boolean) => void;
   allStock?: StockItem[];
   allTankGroups?: TankGroup[];
-  initialTab?: "info" | "cashier" | "logistics" | "followup";
+  initialTab?: OrderDetailTab;
   onFollowupSaved?: () => void;
 }) {
   const { state, setState, saveStateTransform } = useStore();
-  const isMobile = useIsMobile();
   const permission = usePermission("orders");
   const businessOwner = canManageOrderBusiness(state.user, state.personnel ?? [], order);
-  const canUpdateBusiness = !isMobile && permission.canUpdate && businessOwner;
+  const canUpdateBusiness = permission.canUpdate && businessOwner;
   const requireBusinessUpdate = () => {
-    if (isMobile) { toast.info("订单创建后的操作请到电脑端办理"); return false; }
     if (!permission.requirePermission("update")) return false;
     if (businessOwner) return true;
     toast.error("只有当前订单负责人或管理员可以修改此订单");
@@ -4238,6 +4263,11 @@ function OrderDetailDialog({
 
   const [editMode, setEditMode] = useState(false);
   const [detailTab, setDetailTab] = useState("info");
+  const mobileLayout = useIsMobile();
+  const detailScroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open && detailScroll.current) detailScroll.current.scrollTop = 0;
+  }, [open, order?.id, detailTab, editMode]);
   const [careSummary, setCareSummary] = useState<{ context: string; ids: Set<string> } | null>(null);
   useEffect(() => { setDetailTab(initialTab); }, [order?.id, open, initialTab]);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
@@ -4264,7 +4294,7 @@ function OrderDetailDialog({
     } : undefined;
   };
   useEffect(() => {
-    if (isMobile || !open || !order?.id || !permission.canUpdate) return;
+    if (!open || !order?.id || !permission.canUpdate) return;
     const controller = new AbortController();
     setOrderTransfersLoading(true);
     setOrderTransfersError("");
@@ -4282,7 +4312,7 @@ function OrderDetailDialog({
       }
     }).finally(() => { if (!controller.signal.aborted) setOrderTransfersLoading(false); });
     return () => controller.abort();
-  }, [isMobile, open, order?.id, orderTransferViewerKey, permission.canUpdate, orderTransfersRevision]);
+  }, [open, order?.id, orderTransferViewerKey, permission.canUpdate, orderTransfersRevision]);
   useEffect(() => {
     if (!open) return;
     const refresh = () => setOrderTransfersRevision((value) => value + 1);
@@ -4333,10 +4363,10 @@ function OrderDetailDialog({
   const checkEditMembership = Boolean(editMode && editingCustomerId && editForm && (
     (order?.source === "批发") !== (editForm.source === "批发") || (changingCustomer && editForm.source === "批发")
   ));
-  const editService = useOrderCustomerService(!isMobile && open && (changingCustomer || checkEditMembership) ? editingCustomerId : "", businessContextKey);
+  const editService = useOrderCustomerService(open && (changingCustomer || checkEditMembership) ? editingCustomerId : "", businessContextKey);
   const editOwnerBlock = changingCustomer ? customerServiceBlock(editService, "link", originalOwnerId) : "";
   const editBlock = editOwnerBlock || (checkEditMembership ? orderMembershipBlock(editService, editForm?.source === "批发") : "");
-  const ownerCandidates = useOrderOwnerCandidates(order?.siteId, state.user, !isMobile && open && editMode && !ownerLocked, personnel, originalOwnerId);
+  const ownerCandidates = useOrderOwnerCandidates(order?.siteId, state.user, open && editMode && !ownerLocked, personnel, originalOwnerId);
   const editContactOptions = ownerCandidates.options;
   const availablePaymentMethods = configuredPaymentMethods(state.systemSettings);
   const editPaymentOptions = useMemo(() => {
@@ -4978,61 +5008,6 @@ function OrderDetailDialog({
 
 
   if (!order) return null;
-  // Keep the mobile summary separate: desktop cashier and fulfillment dialogs
-  // must not mount even when a notification requests one of those tabs.
-  const summaryCustomer = (state.customers ?? []).find(entry => entry.id === order.customerId);
-  const summaryAddress = effectiveOrderAddress(order, summaryCustomer);
-  if (isMobile) return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby="mobile-order-summary-hint" className="flex max-h-[92dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl [&>button]:h-[44px] [&>button]:w-[44px] [&>button]:top-2 [&>button]:right-2">
-        <DialogHeader className="border-b px-4 py-5 pr-16 text-left">
-          <DialogTitle>{order.orderNo}</DialogTitle>
-          <span className="text-sm text-muted-foreground">订单详情 · 只读</span>
-        </DialogHeader>
-        <div className="min-h-0 overflow-y-auto px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-5">
-          <p id="mobile-order-summary-hint" className="rounded-lg bg-muted p-3 text-sm leading-relaxed">手机端仅创建订单。收银、出库及发货请到电脑端继续办理。</p>
-          <OrderStatusTags order={order} shipments={state.shipments} />
-          <section aria-label="订单信息">
-            <h3 className="mb-3 text-sm font-semibold">订单信息</h3>
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-              <div><dt className="text-muted-foreground">客户</dt><dd className="mt-1 break-words">{summaryCustomer?.name || (isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户")}</dd></div>
-              <div><dt className="text-muted-foreground">订单类型</dt><dd className="mt-1">{order.isWholesaleOrder ? "批发" : orderSourceLabel(order.source)}</dd></div>
-              <div><dt className="text-muted-foreground">下单日期</dt><dd className="mt-1">{order.date}</dd></div>
-              <div><dt className="text-muted-foreground">负责人</dt><dd className="mt-1 break-words">{order.contactPerson || "未登记"}</dd></div>
-              {platformOrderNoForOrder(order) && <div className="col-span-2"><dt className="text-muted-foreground">平台订单号</dt><dd className="mt-1 break-all">{platformOrderNoForOrder(order)}</dd></div>}
-            </dl>
-          </section>
-          {order.items.length > 0 && <section aria-label="订单商品" className="border-t pt-4">
-            <h3 className="mb-2 flex items-center justify-between text-sm font-semibold"><span>订单商品</span><span className="font-normal text-muted-foreground">{order.items.length} 条</span></h3>
-            <ul className="divide-y">
-              {order.items.map((item, index) => {
-                const product = getProduct(item.productId);
-                const stock = getAccessibleStockItem(item.stockItemId);
-                return <li key={`${item.stockItemId}-${index}`} className="flex items-start justify-between gap-3 py-3 text-sm">
-                  <div className="min-w-0"><p className="font-medium break-words">{product?.name || item.productId}</p><p className="mt-1 text-xs text-muted-foreground">{[product?.size, stock?.code || item.fishCode].filter(Boolean).join(" · ") || "未填写鱼只编号"}</p></div>
-                  <span className="shrink-0 tabular-nums">¥{Number(item.price || 0).toFixed(2)}</span>
-                </li>;
-              })}
-            </ul>
-            <div className="flex items-center justify-between border-t pt-3 text-sm"><span>订单应收</span><strong className="text-lg tabular-nums">¥{amountDue.toFixed(2)}</strong></div>
-          </section>}
-          <OrderProcessingHistory order={order} shipments={orderShipments} getProduct={getProduct} />
-          <section aria-label="发货安排" className="border-t pt-4">
-            <h3 className="mb-3 text-sm font-semibold">发货安排</h3>
-            <dl className="space-y-3 text-sm">
-              <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">发货方式</dt><dd className="text-right">{isPickupOrderSource(order.source) ? "客户自提" : order.plannedCarrier || "待安排"}</dd></div>
-              {!isPickupOrderSource(order.source) && <>
-                <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">预计发货</dt><dd>{order.plannedShipDate || "待安排"}</dd></div>
-                <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">运费约定</dt><dd className="text-right">{shippingFeeModeLabel(orderShippingFeeMode(order))}</dd></div>
-                {summaryAddress && <div><dt className="text-muted-foreground">收货地址</dt><dd className="mt-1 whitespace-pre-wrap break-words">{summaryAddress}</dd></div>}
-              </>}
-            </dl>
-          </section>
-          {order.notes && <section className="border-t pt-4"><h3 className="mb-2 text-sm font-semibold">备注</h3><p className="whitespace-pre-wrap break-words text-sm">{order.notes}</p></section>}
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
   const feeContent = <>
 {editMode && editForm ? (
               <div className="rounded-lg border p-4 bg-amber-50/50">
@@ -5162,6 +5137,36 @@ function OrderDetailDialog({
             )}
   </>;
 
+  const accessNote = !canUpdateBusiness && <div role="note" className="shrink-0 rounded-md border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
+            <span className="font-medium text-foreground">订单信息只读 · 当前负责人：{order.contactPerson || state.personnel?.find(person => person.id === order.contactPersonnelId)?.name || "未明确"}</span>
+            <p>{businessOwner ? "当前账号没有订单修改权限。" : "订单内容、收退款及售后由当前负责人或管理员处理。"}{permission.canUpdate && "你仍可在物流运输中代为出库、发货、签收及补录运费。"}</p>
+          </div>;
+  const fulfillmentNotes = <>
+    {orderTransfersLoading && <p role="status" className="text-xs text-muted-foreground">正在核对本订单的在途鱼…</p>}
+    {orderTransfersError && <div role="alert" className="max-w-72 text-right text-xs text-amber-700">
+      <p>{orderTransfersError}，普通在缸鱼仍可出库。</p>
+      <Button type="button" variant="link" size="sm" className="min-h-11" onClick={() => setOrderTransfersRevision((value) => value + 1)}>重新加载在途鱼</Button>
+    </div>}
+     {lostUnshippedItems.length > 0 && (
+       <p className="text-xs text-red-600">
+         {lostUnshippedItems.length} 件已损耗，不能出库，请在商品行点击退
+       </p>
+     )}
+    {transferUnshippedItems.length > 0 && <p className="max-w-72 text-right text-xs text-amber-700">{transferUnshippedItems.length} 件移缸在途，可在出库窗口选择实际发货场地并确认直接出库</p>}
+    {shippableUnshippedItems.length === 0 && (lostUnshippedItems.length > 0 || transferUnshippedItems.length > 0) && (
+      <p className="text-xs text-muted-foreground">无可出库商品</p>
+    )}
+    {unavailableUnshippedItems.length > 0 && (
+      <p className="max-w-72 text-right text-xs text-amber-700">
+        {unavailableUnshippedItems.length} 件库存已删除或位于当前账号不可见的场地
+      </p>
+    )}
+  </>;
+  const showShippingTools = permission.canUpdate && unshippedItems.length > 0 && order.status !== "cancelled" && order.status !== "completed";
+  const mobileCustomer = isPlatformOrderSource(order.source)
+    ? platformOrderNoForOrder(order) || orderSourceLabel(order.source)
+    : customer?.name || "未关联客户";
+
   return (
     <>
       <Dialog open={open} onOpenChange={(o) => { if (editSaving || completionSaving) return; if (!o && editMode) cancelEdit(); onOpenChange(o); }}>
@@ -5169,20 +5174,30 @@ function OrderDetailDialog({
           aria-describedby={undefined}
           className="fishroom-fullscreen-dialog order-detail-dialog [&>button:last-child]:size-[44px] [&>button:last-child]:inline-flex [&>button:last-child]:items-center [&>button:last-child]:justify-center [&>button:last-child]:top-2 [&>button:last-child]:right-2 flex h-[100dvh] max-h-[100dvh] w-screen max-w-none flex-col gap-3 overflow-hidden rounded-none border-0 p-4 sm:h-[90dvh] sm:max-h-[90dvh] sm:w-[92vw] sm:max-w-[1080px] sm:rounded-xl sm:border sm:p-6"
         >
-          <DialogHeader>
-            <div className="flex items-center gap-3 flex-wrap pr-10">
-              <DialogTitle>{order.orderNo}</DialogTitle>
-              <OrderStatusTags order={order} shipments={state.shipments} />
-              {editMode && <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">编辑中</span>}
-            </div>
+          <DialogHeader data-no-dialog-drag={mobileLayout || undefined}>
+            {mobileLayout ? (
+              <div className="mo-detail-heading">
+                <div className="min-w-0">
+                  <DialogTitle className="truncate">{order.orderNo}</DialogTitle>
+                  <p className="truncate text-muted-foreground">{mobileCustomer}</p>
+                </div>
+                <div className="text-right">
+                  <span className="text-muted-foreground">{editMode ? "编辑中 · 预计应收" : "订单应收"}</span>
+                  <strong>¥{displayAmountDue.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-3 flex-wrap pr-10">
+                <DialogTitle>{order.orderNo}</DialogTitle>
+                <OrderStatusTags order={order} shipments={state.shipments} />
+                {editMode && <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">编辑中</span>}
+              </div>
+            )}
           </DialogHeader>
-          {!canUpdateBusiness && <div role="note" className="shrink-0 rounded-md border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
-            <span className="font-medium text-foreground">订单信息只读 · 当前负责人：{order.contactPerson || state.personnel?.find(person => person.id === order.contactPersonnelId)?.name || "未明确"}</span>
-            <p>{businessOwner ? "当前账号没有订单修改权限。" : "订单内容、收退款及售后由当前负责人或管理员处理。"}{permission.canUpdate && "你仍可在物流运输中代为出库、发货、签收及补录运费。"}</p>
-          </div>}
+          {!mobileLayout && accessNote}
 
           <Tabs value={detailTab} onValueChange={setDetailTab} className="flex min-h-0 flex-1 flex-col gap-3">
-            <TabsList aria-label="订单详情栏目" className="grid h-11 w-full shrink-0 grid-cols-5 rounded-lg">
+            <TabsList aria-label="订单详情栏目" data-editing={editMode} className="grid h-11 w-full shrink-0 grid-cols-5 rounded-lg">
               <TabsTrigger value="info" className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><span>订单<span className="hidden sm:inline">信息</span></span></TabsTrigger>
               <TabsTrigger value="cashier" disabled={editMode} className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><CircleDollarSign className="hidden size-4 sm:block" />收银台</TabsTrigger>
               <TabsTrigger value="logistics" disabled={editMode} className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><Truck className="hidden size-4 sm:block" /><span>物流<span className="hidden sm:inline">运输</span></span></TabsTrigger>
@@ -5191,11 +5206,15 @@ function OrderDetailDialog({
               </TabsTrigger>
               <TabsTrigger value="followup" disabled={editMode} className="min-w-0 rounded-md max-sm:px-0 max-sm:text-xs"><span>回访<span className="hidden sm:inline">记录</span></span></TabsTrigger>
             </TabsList>
-            <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+            <div ref={detailScroll} className="mo-detail-body min-h-0 flex-1 overflow-y-auto pr-1">
+              {mobileLayout && !editMode && <div className="mo-detail-context">
+                <OrderStatusTags order={order} shipments={state.shipments} />
+                {accessNote}
+              </div>}
               <TabsContent value="info" className="m-0 space-y-5">
             {/* ── 基本信息 ── */}
             {editMode && editForm ? (
-              <div className="rounded-lg border p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-amber-50/50">
+              <div className="order-edit-fields rounded-lg border p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-amber-50/50">
                 {!isPlatformOrderSource(editForm.source) && (
                   <div className="grid gap-1.5">
                     <Label className="text-xs">客户<span className="ml-0.5 text-red-500">*</span></Label>
@@ -5357,7 +5376,7 @@ function OrderDetailDialog({
                 </div>
               </div>
             ) : (
-              <div className="rounded-lg border p-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm bg-muted/30">
+              <div className="order-facts rounded-lg border p-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm bg-muted/30">
                 {isPlatformOrderSource(order.source) ? (
                   <div className="col-span-2">
                     <span className="text-muted-foreground">{platformOrderNoLabel(order.source)}：</span>
@@ -5403,8 +5422,8 @@ function OrderDetailDialog({
               {editMode ? (
                 /* Edit mode: flat table, shipped items shown with lock icon */
                 <>
-                  <div className="overflow-y-auto" style={{ maxHeight: "22rem" }}>
-                    <table className="w-full">
+                  <div className="order-edit-list overflow-y-auto" style={{ maxHeight: "22rem" }}>
+                    <table className="order-item-table order-item-editor w-full">
                       <thead className="sticky top-0 z-10 bg-white">
                         <tr className="border-b">
                           <th className="text-left px-4 py-2 text-xs text-muted-foreground">商品</th>
@@ -5447,7 +5466,7 @@ function OrderDetailDialog({
                               <td className="px-4 py-2 text-sm text-muted-foreground">{s?.tankTransfer?.status === "in_transit" ? "移缸在途" : s?.tankTransfer?.status === "dispatched"
                                 ? `在途直接出库 · ${s.tankTransfer.dispatchSiteName || s.tankTransfer.dispatchSiteId || "—"}` : s ? subTankName(s.subTankId) : "—"}</td>
                               <td className="px-4 py-2 text-sm text-right">
-                                <Input type="number" amount min={0} value={item.price}
+                                <Input type="number" amount min={0} value={item.price} aria-label={(p?.name || "商品") + " " + (s?.code || idx + 1) + " 售价"}
                                   onChange={(e) => setEditItemPrice(item.stockItemId, Number(e.target.value))}
                                   disabled={isLost}
                                   className="h-7 w-24 text-sm text-right ml-auto" />
@@ -5462,9 +5481,10 @@ function OrderDetailDialog({
                               </td>
 	                              <td className="px-2 py-2">
 	                                {!isShipped && (
-	                                  <button onClick={() => removeEditItem(item.stockItemId)}
+	                                  <button type="button" onClick={() => removeEditItem(item.stockItemId)}
 	                                    className="text-muted-foreground hover:text-red-500 transition-colors" title={order.items.some((orderItem) => orderItem.stockItemId === item.stockItemId) ? "退商品" : "移除"}>
 	                                    <X className="size-4" />
+                                    <span className="order-mobile-only">{order.items.some(row => row.stockItemId === item.stockItemId) ? "退商品" : "移除"}</span>
 	                                  </button>
 	                                )}
                               </td>
@@ -5551,15 +5571,16 @@ function OrderDetailDialog({
               </TabsContent>
               <TabsContent value="followup" className="m-0 space-y-5">{order.status !== "completed" && <p className="text-sm text-muted-foreground">订单完成后可新增回访，已有回访记录仍可查看。</p>}<OrderFollowupPanel orderId={order.id} siteId={order.siteId || "nanjing"} key={`followup:${businessContextKey}`} allowCreate={canUpdateBusiness && order.status === "completed"} onSaved={onFollowupSaved} /></TabsContent>
               <TabsContent value="logistics" className="m-0 space-y-5">
+                {mobileLayout && showShippingTools && <div className="mo-shipping-notes">{fulfillmentNotes}</div>}
 
               <section aria-label="物流安排" className="space-y-3 rounded-lg border p-4">
                 <div className="flex items-center justify-between gap-3"><h3 className="text-base font-semibold">物流安排</h3><Badge variant="outline">{isPickupOrderSource(order.source) ? "上门自提" : "物流发货"}</Badge></div>
-                <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                <dl className="order-shipping-info grid gap-3 text-sm sm:grid-cols-2">
                   <div><dt className="text-muted-foreground">预计发货日期</dt><dd className="mt-1 font-medium">{isPickupOrderSource(order.source) ? "到店后确认自提" : order.plannedShipDate || "未设置"}</dd></div>
                   {!isPickupOrderSource(order.source) && <div><dt className="text-muted-foreground">计划承运方</dt><dd className="mt-1 font-medium">{order.plannedCarrier || "出库时选择"}</dd></div>}
-                  {!isPickupOrderSource(order.source) && <div className="sm:col-span-2"><dt className="text-muted-foreground">收货地址</dt><dd className="mt-1 break-words">{displayAddress || (isPlatformOrderSource(order.source) ? "以平台订单收货地址为准" : "未填写")}</dd></div>}
+                  {!isPickupOrderSource(order.source) && <div className="col-span-full"><dt className="text-muted-foreground">收货地址</dt><dd className="mt-1 break-words">{displayAddress || (isPlatformOrderSource(order.source) ? "以平台订单收货地址为准" : "未填写")}</dd></div>}
                 </dl>
-                <p className="border-t pt-3 text-xs leading-5 text-muted-foreground">按批次安排出库、发货和签收；实际运费确定后再补录。客户付款和退款在「收银台」办理。</p>
+                <p className="border-t pt-3 text-xs leading-5 text-muted-foreground">可分批出库、发货和签收。实际运费可后补，收退款在收银台办理。</p>
               </section>
             {/* ── Items table ── */}
             <div className="rounded-lg border flex flex-col">
@@ -5576,8 +5597,8 @@ function OrderDetailDialog({
               {editMode ? (
                 /* Edit mode: flat table, shipped items shown with lock icon */
                 <>
-                  <div className="overflow-y-auto" style={{ maxHeight: "22rem" }}>
-                    <table className="w-full">
+                  <div className="order-edit-list overflow-y-auto" style={{ maxHeight: "22rem" }}>
+                    <table className="order-item-table order-item-editor w-full">
                       <thead className="sticky top-0 z-10 bg-white">
                         <tr className="border-b">
                           <th className="text-left px-4 py-2 text-xs text-muted-foreground">商品</th>
@@ -5620,7 +5641,7 @@ function OrderDetailDialog({
                               <td className="px-4 py-2 text-sm text-muted-foreground">{s?.tankTransfer?.status === "in_transit" ? "移缸在途" : s?.tankTransfer?.status === "dispatched"
                                 ? `在途直接出库 · ${s.tankTransfer.dispatchSiteName || s.tankTransfer.dispatchSiteId || "—"}` : s ? subTankName(s.subTankId) : "—"}</td>
                               <td className="px-4 py-2 text-sm text-right">
-                                <Input type="number" amount min={0} value={item.price}
+                                <Input type="number" amount min={0} value={item.price} aria-label={(p?.name || "商品") + " " + (s?.code || idx + 1) + " 售价"}
                                   onChange={(e) => setEditItemPrice(item.stockItemId, Number(e.target.value))}
                                   disabled={isLost}
                                   className="h-7 w-24 text-sm text-right ml-auto" />
@@ -5635,9 +5656,10 @@ function OrderDetailDialog({
                               </td>
 	                              <td className="px-2 py-2">
 	                                {!isShipped && (
-	                                  <button onClick={() => removeEditItem(item.stockItemId)}
+	                                  <button type="button" onClick={() => removeEditItem(item.stockItemId)}
 	                                    className="text-muted-foreground hover:text-red-500 transition-colors" title={order.items.some((orderItem) => orderItem.stockItemId === item.stockItemId) ? "退商品" : "移除"}>
 	                                    <X className="size-4" />
+                                    <span className="order-mobile-only">{order.items.some(row => row.stockItemId === item.stockItemId) ? "退商品" : "移除"}</span>
 	                                  </button>
 	                                )}
                               </td>
@@ -5684,7 +5706,7 @@ function OrderDetailDialog({
             </div>
           </Tabs>
 
-          {(editMode || ((canUpdateBusiness || (detailTab === "logistics" && permission.canUpdate && unshippedItems.length > 0)) && order.status !== "cancelled" && order.status !== "completed")) && <DialogFooter className="flex-wrap items-center gap-2 pt-2 border-t">
+          {(editMode || ((canUpdateBusiness || (detailTab === "logistics" && showShippingTools)) && order.status !== "cancelled" && order.status !== "completed")) && <DialogFooter className="mo-detail-footer flex-wrap items-center gap-2 pt-2 border-t">
             {editMode ? (
               <>
                 <Button variant="ghost" onClick={cancelEdit} disabled={editSaving}>取消编辑</Button>
@@ -5698,27 +5720,9 @@ function OrderDetailDialog({
 	                    编辑订单
                   </Button>
                 )}
-	                {detailTab === "logistics" && permission.canUpdate && unshippedItems.length > 0 && order.status !== "cancelled" && order.status !== "completed" && (
-                  <div className="flex flex-col items-end gap-1">
-	                    {orderTransfersLoading && <p role="status" className="text-xs text-muted-foreground">正在核对本订单的在途鱼…</p>}
-                    {orderTransfersError && <div role="alert" className="max-w-72 text-right text-xs text-amber-700">
-                      <p>{orderTransfersError}，普通在缸鱼仍可出库。</p>
-                      <Button type="button" variant="link" size="sm" className="min-h-11" onClick={() => setOrderTransfersRevision((value) => value + 1)}>重新加载在途鱼</Button>
-                    </div>}
-	                    {lostUnshippedItems.length > 0 && (
-	                      <p className="text-xs text-red-600">
-	                        {lostUnshippedItems.length} 件已损耗，不能出库，请在商品行点击退
-	                      </p>
-	                    )}
-                    {transferUnshippedItems.length > 0 && <p className="max-w-72 text-right text-xs text-amber-700">{transferUnshippedItems.length} 件移缸在途，可在出库窗口选择实际发货场地并确认直接出库</p>}
-                    {shippableUnshippedItems.length === 0 && (lostUnshippedItems.length > 0 || transferUnshippedItems.length > 0) && (
-                      <p className="text-xs text-muted-foreground">无可出库商品</p>
-                    )}
-                    {unavailableUnshippedItems.length > 0 && (
-                      <p className="max-w-72 text-right text-xs text-amber-700">
-                        {unavailableUnshippedItems.length} 件库存已删除或位于当前账号不可见的场地
-                      </p>
-                    )}
+	                {detailTab === "logistics" && showShippingTools && (
+                  <div className="mo-fulfill flex flex-col items-end gap-1">
+                    {!mobileLayout && fulfillmentNotes}
                     <Button
                       size="sm"
                       variant="outline"
@@ -5730,13 +5734,13 @@ function OrderDetailDialog({
                         ? <MapPin className="size-3.5 mr-1" />
                         : <Truck className="size-3.5 mr-1" />}
                       {isPickupOrderSource(order.source)
-                        ? shippableUnshippedItems.length < (order?.items.length ?? 0) ? "继续自提" : "确认自提"
+                        ? shippableUnshippedItems.length < (order?.items.length ?? 0) ? "继续出库" : "自提出库"
                         : shippableUnshippedItems.length < (order?.items.length ?? 0) ? "继续出库" : "出库"}
                     </Button>
                   </div>
                 )}
                 {canUpdateBusiness && order.status !== "cancelled" && order.status !== "completed" && (
-                  <div className="sm:ml-auto">
+                  <div className="mo-completion sm:ml-auto">
                     <OrderCompletionActions
                       key={refundContextKey}
                       checks={completionChecks}
@@ -5843,6 +5847,8 @@ function OrderDetailDialog({
         onShip={handleShipFromDetail}
         unshippedItems={shippableUnshippedItems}
         getProductName={(pid) => getProduct(pid)?.name ?? "—"}
+        getProductSize={(pid) => getProduct(pid)?.size}
+        getFishCode={(sid) => getAccessibleStockItem(sid)?.code}
         getTankName={(sid) => {
           const s = getAccessibleStockItem(sid);
           const transfer = getOrderStockTransfer(sid);
@@ -6120,7 +6126,7 @@ function StockPickerDialog({
   return (
     <>
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="max-w-2xl max-h-[86vh] flex flex-col">
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="order-stock-picker max-w-2xl max-h-[86vh] flex flex-col">
         <DialogHeader>
           <DialogTitle>选择商品</DialogTitle>
         </DialogHeader>
@@ -6441,7 +6447,6 @@ function NewOrderDialog({
   open, onOpenChange, onCreated,
 }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated?: (orderId: string) => void }) {
   const { state, activeSiteId, setState } = useStore();
-  const isMobile = useIsMobile();
   const permission = usePermission("orders");
   const customerPermission = usePermission("customers");
   const today = todayDateString();
@@ -6756,7 +6761,7 @@ function NewOrderDialog({
     }
     onOpenChange(false);
     if (createdOrderId) onCreated?.(createdOrderId);
-    toast.success(`${createdOrderNo ? `订单 ${createdOrderNo} 已创建` : "订单已创建"}${pendingOwner ? `，等待${pendingOwner}确认接手；确认前仍由你负责` : ""}${isMobile ? "。收银和发货请到电脑端办理" : ""}`);
+    toast.success(`${createdOrderNo ? `订单 ${createdOrderNo} 已创建` : "订单已创建"}${pendingOwner ? `，等待${pendingOwner}确认接手；确认前仍由你负责` : ""}`);
   };
 
   const excludeIds = useMemo(() => new Set(selectedItems.keys()), [selectedItems]);
@@ -6791,7 +6796,8 @@ function NewOrderDialog({
                   {index > 0 && <ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />}
                   <button type="button" disabled={creating || number > step} onClick={() => goToStep(number)} className={`new-order-step inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-xs sm:text-sm ${step === number ? "font-semibold text-primary" : "text-muted-foreground"}`}>
                     <span className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] ${step === number ? "bg-primary text-primary-foreground" : number < step ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>{number < step ? <Check className="size-3" aria-hidden="true" /> : number}</span>
-                    <span>{label}</span>
+                    <span className="mo-step-full">{label}</span>
+                    <span className="mo-step-short">{["类型", "客户与商品", "发货"][index]}</span>
                   </button>
                 </li>;
               })}
@@ -7066,7 +7072,7 @@ function NewOrderDialog({
                     <div className="flex justify-between text-sm"><span className="text-muted-foreground">最低回厂价合计</span><span>¥{minimumReturnTotal.toFixed(2)}</span></div>
                     {belowMinimumReturn && <p className="text-xs text-red-700">商品折后金额必须高于最低回厂价合计。</p>}
                     <div className="flex justify-between border-t pt-3 font-semibold"><span>商品成交金额</span><span className="tabular-nums">{draftAmountLabel(goodsNetTotal)}</span></div>
-                    <p className="text-xs leading-5 text-muted-foreground">{isMobile ? "下一步选择发货方式，确认运费与包装费。创建后请到电脑端登记收付款。" : "下一步选择发货方式，确认运费与包装费。实际收付款在订单的“收银台”逐笔登记。"}</p>
+                    <p className="text-xs leading-5 text-muted-foreground">{"下一步选择发货方式，确认运费与包装费。实际收付款在订单的“收银台”逐笔登记。"}</p>
                   </aside>
                 </div>
               ) : (
@@ -7075,7 +7081,7 @@ function NewOrderDialog({
                     <section aria-label="发货方式" className="space-y-4">
                       <h3 className="text-base font-semibold">发货方式</h3>
                       {pickupOrder ? (
-                        <div className="flex items-start gap-3 rounded-lg border border-sky-200 bg-sky-50 p-4 text-sky-950"><MapPin className="mt-0.5 size-5 shrink-0" /><div><p className="font-semibold">客户到店自提</p><p className="mt-1 text-sm">{isMobile ? "创建后，请到电脑端确认实际自提的鱼只和时间。" : "创建后，在“物流运输”中确认实际自提的鱼只和时间。"}</p></div></div>
+                        <div className="flex items-start gap-3 rounded-lg border border-sky-200 bg-sky-50 p-4 text-sky-950"><MapPin className="mt-0.5 size-5 shrink-0" /><div><p className="font-semibold">客户到店自提</p><p className="mt-1 text-sm">{"创建后，在“物流运输”中确认实际自提的鱼只和时间。"}</p></div></div>
                       ) : (
                         <>
                           <div className="flex items-center gap-2 text-sm font-medium"><Truck className="size-4" />物流发货</div>
@@ -7096,11 +7102,11 @@ function NewOrderDialog({
                       <div className="grid grid-cols-3 overflow-hidden rounded-md border" role="group" aria-label="运费承担">
                         {SHIPPING_FEE_MODE_OPTIONS.map(option => <button key={option.value} type="button" aria-pressed={shippingFeeMode === option.value} onClick={() => { setShippingFeeMode(option.value); if (option.value === "collect") setShippingFee(0); }} className={`border-r px-2 py-2.5 text-sm last:border-r-0 ${shippingFeeMode === option.value ? "bg-foreground font-semibold text-background" : "hover:bg-muted/50"}`}>{option.value === "prepaid" ? "客户承担" : option.value === "free" ? "商家包邮" : "快递到付"}</button>)}
                       </div>
-                      <p className="text-xs leading-5 text-muted-foreground">{shippingFeeMode === "prepaid" ? isMobile ? "约定向客户收取运费的时间；实际到账请到电脑端登记。" : "约定向客户收取运费的时间；实际到账在收银台登记。" : shippingFeeMode === "free" ? "由店里承担运费，不计入客户应收。" : "客户直接向物流公司支付运费，店里不代收。"}</p>
+                      <p className="text-xs leading-5 text-muted-foreground">{shippingFeeMode === "prepaid" ? "约定向客户收取运费的时间；实际到账在收银台登记。" : shippingFeeMode === "free" ? "由店里承担运费，不计入客户应收。" : "客户直接向物流公司支付运费，店里不代收。"}</p>
                       {shippingFeeMode === "prepaid" && <ShippingSettlementChoice value={shippingSettlementTiming} onChange={setShippingSettlementTiming} />}
                       {shippingFeeMode !== "collect" && !shippingDeferred && <div className="grid max-w-xs gap-1.5"><Label htmlFor="new-order-shipping-fee">预计运费（¥）</Label><Input id="new-order-shipping-fee" type="number" amount min={0} step={0.01} aria-label="预计运费" value={shippingFee || ""} onChange={event => setShippingFee(Number(event.target.value))} placeholder="0" /><p className="text-xs leading-5 text-muted-foreground">{shippingFeeMode === "prepaid" ? "计入订单应收，实际运费确定后多退少补。" : "店里承担的预估费用，可在实际发货后补录。"}</p></div>}
                     </section>}
-                    <p className="border-t pt-4 text-sm leading-6 text-muted-foreground">{isMobile ? "创建后请到电脑端继续办理收银、出库、发货与签收。手机端可查看已创建的订单。" : "创建后可在订单页面进入“收银台”登记收付款，进入“物流运输”处理出库、发货与签收。"}</p>
+                    <p className="border-t pt-4 text-sm leading-6 text-muted-foreground">{"创建后可在订单页面进入“收银台”登记收付款，进入“物流运输”处理出库、发货与签收。"}</p>
                   </div>
                   <aside aria-label="订单确认" className="min-w-0 space-y-4 border-t pt-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
                     <h3 className="text-base font-semibold">订单确认</h3>
@@ -7119,7 +7125,7 @@ function NewOrderDialog({
           )}
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t bg-card px-4 py-3 sm:px-6">
-            {step > 1 ? <div className="min-w-0 text-sm"><span className="text-muted-foreground">{selectedItems.size} 条商品 · {step === 2 ? "商品成交金额" : shippingDeferred ? "暂不含运费" : "订单应收"} </span><strong className="text-lg tabular-nums">{draftAmountLabel(step === 2 ? goodsNetTotal : amountDue)}</strong></div> : <span className="text-xs text-muted-foreground">{isMobile ? "创建后请到电脑端收银、发货" : "创建后可登记收付款并安排发货"}</span>}
+            {step > 1 ? <div className="min-w-0 text-sm"><span className="text-muted-foreground">{selectedItems.size} 条商品 · {step === 2 ? "商品成交金额" : shippingDeferred ? "暂不含运费" : "订单应收"} </span><strong className="text-lg tabular-nums">{draftAmountLabel(step === 2 ? goodsNetTotal : amountDue)}</strong></div> : <span className="text-xs text-muted-foreground">{"创建后可登记收付款并安排发货"}</span>}
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <Button type="button" variant="outline" disabled={creating} onClick={() => step === 1 ? onOpenChange(false) : goToStep(step === 3 ? 2 : 1)}>{step === 1 ? "取消" : "上一步"}</Button>
               {step === 2 && <Button type="button" disabled={Boolean(customerBlock)} onClick={continueToShipping}>下一步：发货方式<ChevronRight className="size-4" /></Button>}
@@ -7222,7 +7228,7 @@ function PaymentClaimDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="flex max-h-[92dvh] max-w-3xl flex-col overflow-hidden p-0">
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="flex max-h-[92dvh] max-w-3xl flex-col overflow-hidden p-0">
         <DialogHeader className="border-b px-4 py-4 pr-12 sm:px-6">
           <DialogTitle>待认领收款</DialogTitle>
           <p className="text-sm text-muted-foreground">只处理系统无法唯一匹配的流水；支付号已经从账单带入，无需手工填写。</p>
@@ -7292,7 +7298,7 @@ export function OrdersView({
 
   const [newOpen, setNewOpen] = useState(false);
   const [viewOrder, setViewOrder] = useState<Order | null>(null);
-  const [detailInitialTab, setDetailInitialTab] = useState<"info" | "cashier" | "logistics" | "followup">("info");
+  const [detailInitialTab, setDetailInitialTab] = useState<OrderDetailTab>("info");
   const [salesTodo, setSalesTodo] = useState<SalesTodoKind>("collection");
   const [followupAttempt, setFollowupAttempt] = useState(0);
   const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
@@ -7306,6 +7312,7 @@ export function OrdersView({
   const [exportFormatOpen, setExportFormatOpen] = useState(false);
   const [mobileSearch, setMobileSearch] = useState("");
   const [mobilePage, setMobilePage] = useState(1);
+  const [choosingOrders, setChoosingOrders] = useState(false);
   const mobileListRef = useRef<HTMLDivElement>(null);
   const [paymentClaimOpen, setPaymentClaimOpen] = useState(false);
   const [paymentClaimsLoading, setPaymentClaimsLoading] = useState(false);
@@ -7383,7 +7390,7 @@ export function OrdersView({
   const paymentClaimViewerRef = useRef(paymentClaimViewerKey); paymentClaimViewerRef.current = paymentClaimViewerKey;
   useEffect(() => { setPaymentClaimOpen(false); setPaymentClaimData({ candidates: [], cashOrders: [] }); }, [paymentClaimViewerKey]);
   const loadPaymentClaims = useCallback(async (showLoading = false) => {
-    if (isMobile || !permission.canUpdate || personalWorkspace) {
+    if (!permission.canUpdate || personalWorkspace) {
       setPaymentClaimData({ candidates: [], cashOrders: [] });
       return;
     }
@@ -7406,7 +7413,7 @@ export function OrdersView({
     } finally {
       if (showLoading && current()) setPaymentClaimsLoading(false);
     }
-  }, [isMobile, activeSiteId, permission.canUpdate, personalWorkspace, paymentClaimViewerKey]);
+  }, [activeSiteId, permission.canUpdate, personalWorkspace, paymentClaimViewerKey]);
 
   useEffect(() => {
     void loadPaymentClaims(false);
@@ -7444,6 +7451,7 @@ export function OrdersView({
     if (!openOrderRequest) return;
     const targetOrder = state.orders.find((order) => order.id === openOrderRequest.orderId);
     if (targetOrder) {
+      setDetailInitialTab("info");
       setViewOrder(targetOrder);
     } else {
       toast.error("没有找到对应订单，可能已被删除或不属于当前场地");
@@ -7468,7 +7476,7 @@ export function OrdersView({
   const [followupResult, setFollowupResult] = useState<{ key: string; loading: boolean; error: string; rows: FollowupSummaryRow[] | null } | null>(null);
   const followups = followupResult?.key === followupRequestKey ? followupResult : { loading: true, error: "", rows: null };
   useEffect(() => {
-    if (isMobile || !personalWorkspace) return;
+    if (!personalWorkspace) return;
     const controller = new AbortController();
     const session = captureNewCustomerSession();
     const current = () => !controller.signal.aborted && followupContextRef.current === followupContext && isNewCustomerSessionCurrent(session, state.user);
@@ -7485,7 +7493,7 @@ export function OrdersView({
         if (current()) setFollowupResult({ key: followupRequestKey, loading: false, error: "", rows });
       }).catch(error => { if (current()) setFollowupResult({ key: followupRequestKey, loading: false, error: error instanceof Error ? error.message : "回访待办加载失败，请重试。", rows: null }); });
     return () => controller.abort();
-  }, [isMobile, personalWorkspace, followupContext, followupRequestKey, activeSiteId]);
+  }, [personalWorkspace, followupContext, followupRequestKey, activeSiteId]);
   const pendingFollowupIds = useMemo(() => new Set((followups.rows || []).filter(row => row.followupCount === 0).map(row => row.orderId)), [followups.rows]);
   const salesTodoById = useMemo(() => new Map((personalWorkspace ? orderList : []).map(order => [order.id, {
     remaining: salesCollectionRemaining(order, calcAmountDue(order, state.shipments)),
@@ -7590,7 +7598,6 @@ export function OrdersView({
 
 	  const filteredOrders = useMemo(() => {
 	    return orderRows.filter((o) => {
-        if (isMobile) return true;
         if (personalWorkspace) {
           const todo = salesTodoById.get(o.id);
           return salesTodo === "collection" ? todo?.remaining === null || Number(todo?.remaining) > 0 : salesTodo === "shipment" ? todo?.shipment.pending === true : todo?.followup === true;
@@ -7609,7 +7616,7 @@ export function OrdersView({
       if (dateTo && o.date > dateTo) return false;
 	      return true;
 	    });
-	  }, [isMobile, orderRows, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, state.shipments, statusFilter, wholesaleFilter, shippingSettlementFilter, ownerScope, isCurrentUserContactOrder, dateFrom, dateTo, personalWorkspace, salesTodo, salesTodoById]);
+	  }, [orderRows, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, state.shipments, statusFilter, wholesaleFilter, shippingSettlementFilter, ownerScope, isCurrentUserContactOrder, dateFrom, dateTo, personalWorkspace, salesTodo, salesTodoById]);
 
   const matchingOrders = useMemo(() => {
     return rankOrderSearchRows(filteredOrders, mobileSearch);
@@ -7618,7 +7625,14 @@ export function OrdersView({
   useEffect(() => {
     setMobilePage(1);
     setSelectedOrderIds(new Set());
-  }, [activeSiteId, mobileSearch, statusFilter, wholesaleFilter, shippingSettlementFilter, dateFrom, dateTo, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, ownerScope]);
+  }, [activeSiteId, mobileSearch, statusFilter, wholesaleFilter, shippingSettlementFilter, dateFrom, dateTo, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, ownerScope, salesTodo]);
+
+  const orderTableFilterKey = [activeSiteId, mobileSearch, statusFilter, wholesaleFilter, shippingSettlementFilter, dateFrom, dateTo, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, ownerScope].join("|");
+  // A different result set starts at its first row. Opening a dialog or
+  // refreshing an order in place must not move the list beneath it.
+  useEffect(() => {
+    mobileListRef.current?.closest(".fishroom-content")?.scrollTo({ top: 0, behavior: "auto" });
+  }, [orderTableFilterKey, mobilePage, salesTodo]);
 
   const mobileTotalPages = Math.max(1, Math.ceil(matchingOrders.length / MOBILE_ORDER_PAGE_SIZE));
   const currentMobilePage = Math.min(mobilePage, mobileTotalPages);
@@ -7630,15 +7644,6 @@ export function OrdersView({
   const changeMobilePage = (nextPage: number) => {
     const normalized = Math.max(1, Math.min(mobileTotalPages, nextPage));
     setMobilePage(normalized);
-    window.requestAnimationFrame(() => {
-      const list = mobileListRef.current;
-      const scrollContainer = list?.closest(".fishroom-content") as HTMLElement | null;
-      if (!list || !scrollContainer) return;
-      const listRect = list.getBoundingClientRect();
-      const containerRect = scrollContainer.getBoundingClientRect();
-      const listTop = scrollContainer.scrollTop + listRect.top - containerRect.top - 12;
-      scrollContainer.scrollTo({ top: Math.max(0, listTop), left: 0, behavior: "auto" });
-    });
   };
 
   useEffect(() => {
@@ -7712,7 +7717,6 @@ export function OrdersView({
     toast.success("订单已删除");
   };
 
-  const orderTableFilterKey = [activeSiteId, mobileSearch, statusFilter, wholesaleFilter, shippingSettlementFilter, dateFrom, dateTo, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, ownerScope].join("|");
   const todayShipCount = useMemo(
     () => orderList.filter((order) => matchesPlannedShipmentRange(order, { from: today, to: today })).length,
     [orderList, today]
@@ -7730,162 +7734,26 @@ export function OrdersView({
     [state.products]
   );
 
+  const selectionMode = choosingOrders || selectedOrders.length > 0;
   const renderMobileOrderCard = (order: OrderListRow) => {
     const customer = getCustomer(order.customerId);
-    const due = calcAmountDue(order, state.shipments);
-    const orderShipments = state.shipments.filter((shipment) => shipment.orderId === order.id);
-    const activeShipments = orderShipments.filter(countsAsFulfillmentShipment);
-    const shippedIds = new Set(activeShipments.flatMap((shipment) => shipment.itemStockIds ?? []));
-    const inventoryActiveItems = order.items.filter((item) => !item.inventoryRemovedAt);
-    const unshippedCount = inventoryActiveItems.filter((item) => !shippedIds.has(item.stockItemId)).length;
-    const nextShipDate = order.plannedShipDate || inventoryActiveItems
-      .map((item) => item.plannedShipDate)
-      .filter(Boolean)
-      .sort()[0] || "";
-    const plannedTodayCount = order.status === "completed" || order.status === "cancelled" ? 0 : inventoryActiveItems.filter((item) =>
-      (effectiveItemPlannedShipDate(order, item) || item.plannedShipDate) === today
-    ).length;
-    const itemNames = order.items
-      .map((item) => mobileProductById.get(item.productId)?.name ?? item.productId)
-      .filter(Boolean);
-    const shownItems = itemNames.slice(0, 2).join("、");
-    const extraItemCount = Math.max(0, itemNames.length - 2);
-
-    return (
-      <article
-        key={order.id}
-        className="rounded-lg border bg-card p-3 shadow-sm transition-colors active:bg-muted/50"
-      >
-        <div className="flex items-start gap-3">
-          <label className="-ml-1 flex size-9 shrink-0 cursor-pointer items-center justify-center">
-          <Checkbox
-            checked={selectedOrderIds.has(order.id)}
-            onCheckedChange={(checked) => toggleSelectedOrder(order.id, checked === true)}
-            onClick={(event) => event.stopPropagation()}
-            aria-label={`选择订单 ${order.orderNo}`}
-            className="size-5"
-          />
-          </label>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span className="truncate">{order.orderNo}</span>
-                  <span className={`shrink-0 rounded-full border px-1.5 py-0.5 ${orderSourceBadgeClass(order.source)}`}>
-                    {orderSourceLabel(order.source) || "未设置来源"}
-                  </span>
-                </div>
-                <div className="mt-0.5 truncate text-base font-semibold text-foreground">
-                  {customer?.name ?? (isPlatformOrderSource(order.source)
-                    ? platformOrderDisplayName(order)
-                    : "未找到客户")}
-                </div>
-              </div>
-              <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">
-                {order.items.length} 条
-              </span>
-            </div>
-
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              <OrderStatusTags order={order} shipments={state.shipments} />
-            </div>
-
-            <div className="orders-mobile-summary mt-3 grid grid-cols-2 gap-2 text-sm">
-              <div className="rounded-md bg-muted/35 px-2.5 py-2">
-                <div className="text-xs text-muted-foreground">{isPickupOrderSource(order.source) ? "履约方式" : "预计发货"}</div>
-                <div className={plannedTodayCount > 0 ? "mt-0.5 font-semibold text-orange-600" : "mt-0.5 font-semibold text-foreground"}>
-                  {isPickupOrderSource(order.source)
-                    ? "线下自提"
-                    : nextShipDate
-                      ? `${nextShipDate}${plannedTodayCount > 0 ? ` · ${plannedTodayCount}件` : ""}`
-                      : "未设置"}
-                </div>
-              </div>
-              <div className="rounded-md bg-muted/35 px-2.5 py-2">
-                <div className="text-xs text-muted-foreground">{isPickupOrderSource(order.source) ? "待自提" : "未发货"}</div>
-                <div className={unshippedCount > 0 ? "mt-0.5 font-semibold text-amber-700" : "mt-0.5 font-semibold text-emerald-700"}>
-                  {unshippedCount > 0 ? `${unshippedCount} 条` : "已处理"}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-3 grid grid-cols-2 gap-2 text-sm">
-              <div>
-                <div className="text-xs text-muted-foreground">订单应收</div>
-                <div className="mt-0.5 font-semibold text-sky-700">¥{due.toFixed(2)}</div>
-              </div>
-              <div>
-                <div className="text-xs text-muted-foreground">订单负责人</div>
-                <div className="mt-0.5 font-medium [overflow-wrap:anywhere]">{orderOwnerName(order, state.personnel ?? [])}</div>
-              </div>
-            </div>
-
-            <div className="mt-3 rounded-md bg-background px-2.5 py-2 text-xs text-muted-foreground">
-              <span className="text-foreground">{shownItems || "无商品"}</span>
-              {extraItemCount > 0 && <span> 等 {itemNames.length} 条</span>}
-              {order.fishDisplayCodes.length > 0 && (
-                <div className="mt-1.5 flex items-center gap-1 text-sky-700">
-                  <Fish className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    鱼只编号 {order.fishDisplayCodes.slice(0, 4).join("、")}
-                    {order.fishDisplayCodes.length > 4 ? ` 等 ${order.fishDisplayCodes.length} 个` : ""}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-3 flex flex-col items-start gap-2">
-              <div className="text-xs text-muted-foreground">下单 {order.date}</div>
-              <div className="flex items-center gap-2">
-                {customer && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-9 px-2 text-sky-700"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setViewCustomerId(customer.id);
-                    }}
-                  >
-                    客户
-                  </Button>
-                )}
-                {permission.canDelete && canManageOrder(order) && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className={hasPaymentRecords(order) ? "h-9 px-2 text-muted-foreground" : "h-9 px-2 text-red-600 hover:bg-red-50 hover:text-red-700"}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (hasPaymentRecords(order)) {
-                        toast.error("该订单已有财务流水，不能删除，请先在财务管理中处理");
-                        return;
-                      }
-                      setDeleteOrder(order);
-                    }}
-                  >
-                    删除
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  className="h-9 px-3"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setViewOrder(order);
-                  }}
-                >
-                  详情
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </article>
-    );
+    const names = order.items.map(item => mobileProductById.get(item.productId)?.name || item.productId);
+    const pickup = isPickupOrderSource(order.source);
+    return <MobileOrderCard key={order.id}
+      orderNo={order.orderNo} date={order.date} amount={calcAmountDue(order, state.shipments)}
+      customer={customer?.name || (isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户")}
+      source={orderSourceLabel(order.source)} owner={orderOwnerName(order, state.personnel ?? [])}
+      products={names} codes={order.fishDisplayCodes}
+      planned={pickup ? "到店自提" : order.plannedShipDate || order.items.map(item => item.plannedShipDate).filter(Boolean).sort()[0]}
+      today={today} tomorrow={tomorrow} active={isActiveOrder(order)}
+      status={<OrderStatusTags order={order} shipments={state.shipments} />}
+      selecting={selectionMode} selected={selectedOrderIds.has(order.id)}
+      onSelect={checked => toggleSelectedOrder(order.id, checked)}
+      onOpen={tab => { setDetailInitialTab(tab); setViewOrder(order); }}
+      onCustomer={customer ? () => setViewCustomerId(customer.id) : undefined}
+      onDelete={permission.canDelete && canManageOrder(order) ? () => setDeleteOrder(order) : undefined}
+      deletionBlocked={hasPaymentRecords(order)}
+    />;
   };
 
   const customerDetail = viewCustomer && <OrderCustomerDetail
@@ -7898,50 +7766,8 @@ export function OrdersView({
     onOpenOrder={order => { setViewCustomerId(null); setDetailInitialTab("info"); setViewOrder(order); }}
   />;
 
-  if (isMobile) return (
-    <div className="orders-management fr-stack" data-mobile-orders="create-only">
-      {customerDetail}
-      <section className="fr-phone-order-head">
-        <h2 className="fishroom-page-title">手机开单</h2>
-        <p className="text-sm text-muted-foreground">在手机上新建和查看订单。收银和发货请到电脑端办理。</p>
-        {permission.canCreate && <Button type="button" className="min-h-[44px] w-full gap-2" onClick={() => setNewOpen(true)}><Plus className="size-5" />新建订单</Button>}
-      </section>
-      <section ref={mobileListRef} aria-label="查看订单" className="space-y-3">
-        <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">{personalWorkspace ? "我的订单" : "查看订单"}</h3><span className="text-xs text-muted-foreground">{matchingOrders.length} 单 · 仅查看</span></div>
-        <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" /><Input aria-label="搜索订单" placeholder="订单号、鱼号、库存 ID、客户或商品" value={mobileSearch} onChange={event => setMobileSearch(event.target.value)} className="min-h-[44px] pl-9" /></div>
-        {mobileVisibleOrders.length ? <div className="overflow-hidden rounded-xl border divide-y">
-          {mobileVisibleOrders.map(order => {
-            const customer = getCustomer(order.customerId);
-            const names = [...new Set(order.items.map(item => mobileProductById.get(item.productId)?.name || item.productId))];
-            return <article key={order.id} className="fr-phone-order relative w-full bg-card text-left active:bg-muted/50">
-              <button type="button" aria-label={`查看订单 ${order.orderNo}`} onClick={() => { setDetailInitialTab("info"); setViewOrder(order); }}
-                className="text-left font-semibold after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring">{order.orderNo}</button>
-              <strong className="justify-self-end text-base tabular-nums">¥{calcAmountDue(order, state.shipments).toFixed(2)}</strong>
-              <ChevronRight className="size-4 text-muted-foreground" />
-              <div className="min-w-0 text-sm">
-                {customer ? <button type="button" className="relative z-10 -mx-2 -my-1 min-h-[44px] max-w-full px-2 text-left font-medium text-primary underline-offset-4 hover:underline"
-                  onClick={() => setViewCustomerId(customer.id)}>{customer.name || "客户详情"}</button>
-                  : isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户"}
-                <span className="ml-2 text-xs text-muted-foreground">{order.isWholesaleOrder ? "批发" : orderSourceLabel(order.source)}</span>
-              </div>
-              <span className="justify-self-end text-xs text-muted-foreground">{order.date}</span>
-              <div className="col-span-full flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span>订单负责人 <span className="font-medium text-foreground">{orderOwnerName(order, state.personnel ?? [])}</span></span>
-                <span className="line-clamp-2">{order.items.length ? names.slice(0, 3).join("、") + (names.length > 3 ? "等" : "") + " · " + order.items.length + " 条" : "当前无商品"}</span>
-              </div>
-              <OrderStatusTags order={order} shipments={state.shipments} className="col-span-full mt-1" />
-            </article>;
-          })}
-        </div> : <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">{mobileSearch ? "没有找到相关订单" : "暂无订单"}</p>}
-        {mobileTotalPages > 1 && <nav aria-label="订单分页" className="flex items-center justify-between gap-3"><Button type="button" variant="outline" className="min-h-[44px]" disabled={currentMobilePage <= 1} onClick={() => changeMobilePage(currentMobilePage - 1)}><ChevronLeft className="size-4" />上一页</Button><span className="text-xs text-muted-foreground">{currentMobilePage} / {mobileTotalPages}</span><Button type="button" variant="outline" className="min-h-[44px]" disabled={currentMobilePage >= mobileTotalPages} onClick={() => changeMobilePage(currentMobilePage + 1)}>下一页<ChevronRight className="size-4" /></Button></nav>}
-      </section>
-      <NewOrderDialog open={newOpen} onOpenChange={setNewOpen} onCreated={setCreatedOrderId} />
-      <OrderDetailDialog order={syncedViewOrder} open={!!viewOrder} initialTab="info" allStock={allStock} allTankGroups={allTankGroups} onOpenChange={open => { if (!open) { setViewOrder(null); onOpenOrderRequestHandled?.(); } }} />
-    </div>
-  );
-
   return (
-    <div className="orders-management fr-stack">
+    <div className="orders-management fr-stack" data-order-layout={isMobile ? "phone" : "desktop"}>
       {personalWorkspace ? <>
         <SalesWorkbenchToolbar tab={salesTodo} onTabChange={setSalesTodo} counts={salesTodoCounts} search={mobileSearch} onSearchChange={setMobileSearch} onRefresh={() => setFollowupAttempt(value => value + 1)} />
         {salesTodo !== "followup" && followups.error && <p role="status" className="text-sm text-muted-foreground">回访待办暂时无法加载，请在「待回访」中重试；收款和发货待办仍可处理。</p>}
@@ -7957,6 +7783,7 @@ export function OrdersView({
           onDetails={id => { const order = orderList.find(entry => entry.id === id); if (order) { setDetailInitialTab("info"); setViewOrder(order); } }} />
       </> : <>
       <OrdersToolbar
+        mobile={isMobile}
         personalWorkspace={personalWorkspace}
         scope={ownerScope}
         onScopeChange={setOwnerScope}
@@ -7995,7 +7822,7 @@ export function OrdersView({
         onClaim={() => { setPaymentClaimOpen(true); void loadPaymentClaims(true); }}
       />
 
-      {selectedOrders.length > 0 && (
+      {!isMobile && selectedOrders.length > 0 && (
         <section aria-label="已选订单批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/20 bg-primary/5 px-4 py-3">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
             <span className="font-medium" role="status">已选 {selectedOrders.length} 个订单</span>
@@ -8011,12 +7838,18 @@ export function OrdersView({
         </section>
       )}
 
-      <div className="flex flex-col gap-3 pb-16 md:hidden">
-        <div className="flex items-center justify-between px-1">
-          {renderPageSelection(mobileVisibleOrders)}
-          <span className="text-xs text-muted-foreground">第 {currentMobilePage} / {mobileTotalPages} 页</span>
+      {isMobile ? <div ref={mobileListRef} className="mo-results">
+        <div className="mo-results-head">
+          {selectionMode ? <>
+            {renderPageSelection(mobileVisibleOrders)}
+            <span role="status">已选 {selectedOrders.length} 单</span>
+            <button type="button" onClick={() => { setSelectedOrderIds(new Set()); setChoosingOrders(false); }}>退出多选</button>
+          </> : <>
+            <span role="status">共 <strong>{matchingOrders.length.toLocaleString("zh-CN")}</strong> 单</span>
+            <button type="button" disabled={!matchingOrders.length} onClick={() => setChoosingOrders(true)}>多选导出</button>
+          </>}
         </div>
-        <div ref={mobileListRef} className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3">
           {mobileVisibleOrders.length === 0 ? (
             <div className="rounded-lg border bg-card px-4 py-10 text-center text-sm text-muted-foreground">
               没有符合条件的订单
@@ -8027,7 +7860,7 @@ export function OrdersView({
         </div>
 
         {matchingOrders.length > 0 && mobileTotalPages > 1 && (
-          <div className="grid grid-cols-[2.5rem_minmax(0,1fr)_2.5rem] items-center gap-2 rounded-lg border bg-card p-2">
+          <div className="mo-pager grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2 rounded-lg border bg-card p-2">
             <Button
               type="button"
               size="icon"
@@ -8067,9 +7900,15 @@ export function OrdersView({
             </Button>
           </div>
         )}
-      </div>
-
-	      <div className="hidden md:block [&_td]:px-2.5 [&_th]:px-2.5 2xl:[&_td]:px-4 2xl:[&_th]:px-4">
+        {selectionMode && <div className="mo-selection" aria-label="已选订单批量操作" role="group">
+          <Button variant="ghost" onClick={() => allMatchingSelected ? setSelectedOrderIds(new Set()) : selectOrderRows(matchingOrders, true)}>
+            {allMatchingSelected ? "清空选择" : "全选 " + matchingOrders.length + " 单"}
+          </Button>
+          <Button disabled={!selectedOrders.length} onClick={() => setExportFormatOpen(true)}>
+            <Download className="size-4" />{pendingTrackingOnly ? "导出发货表" : "导出订单"}（{selectedOrders.length}）
+          </Button>
+        </div>}
+      </div> : <div className="md:block [&_td]:px-2.5 [&_th]:px-2.5 2xl:[&_td]:px-4 2xl:[&_th]:px-4">
 	      <DataTable
 	        key={orderTableFilterKey}
 	        data={matchingOrders}
@@ -8215,11 +8054,11 @@ export function OrdersView({
           </div>
         )}
       />
-      </div>
+      </div>}
 	      </>}
 
       <Dialog open={exportFormatOpen} onOpenChange={setExportFormatOpen}>
-        <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
+        <DialogContent data-order-operation="" className="sm:max-w-md" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{pendingTrackingOnly ? "导出出库发货表" : "导出订单信息"}</DialogTitle>
           </DialogHeader>
@@ -8255,6 +8094,7 @@ export function OrdersView({
               <Button
                 type="button"
                 variant="outline"
+                disabled={!pendingTrackingOnly}
                 className="h-auto flex-col items-start gap-1 p-4 text-left"
                 onClick={() => {
                   if (!pendingTrackingOnly) {

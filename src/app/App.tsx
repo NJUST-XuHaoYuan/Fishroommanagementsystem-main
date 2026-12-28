@@ -2367,9 +2367,9 @@ function AdminApp() {
   }, [state, scopedSiteId, showOrderInventory]);
 
   const renderView = () => {
-    if (isMobileWorkbench && view === "finance") return <section className="mx-auto max-w-xl space-y-4 rounded-lg border bg-background p-5"><h2 className="text-base font-semibold">请在电脑端办理财务业务</h2><p className="text-sm leading-6 text-muted-foreground">手机端可创建订单。订单收银、付款凭证核验和发货，请登录电脑端继续办理。</p><button type="button" className="min-h-[44px] rounded-md border px-4 text-sm font-medium" onClick={() => handleSetView("orders")}>打开订单建单</button></section>;
+    if (isMobileWorkbench && view === "finance") return <section className="mx-auto max-w-xl space-y-4 rounded-lg border bg-background p-5"><h2 className="text-base font-semibold">请在电脑端办理财务业务</h2><p className="text-sm leading-6 text-muted-foreground">手机端可在订单管理中收银、发货。付款凭证核验请在电脑端财务管理办理。</p><button type="button" className="min-h-[44px] rounded-md border px-4 text-sm font-medium" onClick={() => handleSetView("orders")}>打开订单管理</button></section>;
     if (view === "workbench" || view === "workbenchSales" || view === "workbenchInventory") {
-      if (!isMobileWorkbench) return <div className="rounded-lg border bg-background p-6"><h2 className="font-semibold">请在手机上打开工作台</h2><p className="mt-2 text-sm text-muted-foreground">手机工作台可记录维护、拍摄鱼只和创建订单。订单收银、出库和发货在电脑端办理。</p><button type="button" className="mt-4 min-h-11 rounded-md border px-4" onClick={() => handleSetView("daily")}>打开日常管理</button></div>;
+      if (!isMobileWorkbench) return <div className="rounded-lg border bg-background p-6"><h2 className="font-semibold">请在手机上打开工作台</h2><p className="mt-2 text-sm text-muted-foreground">手机工作台可记录维护、拍摄鱼只和管理订单。</p><button type="button" className="mt-4 min-h-11 rounded-md border px-4" onClick={() => handleSetView("daily")}>打开日常管理</button></div>;
       if (view === "workbench") return <MobileWorkbenchView key={`${currentUserKey}:${scopedSiteId}`} onOpenOrders={() => handleSetView("orders")} />;
       if (view === "workbenchSales") return <OrdersView key={`workbench-sales:${currentUserKey}:${scopedSiteId}`} allStock={state.stock} allTankGroups={state.tankGroups} />;
       return <WorkbenchView section="inventory" onSectionChange={next => handleSetView(next === "sales" ? "orders" : next === "inventory" ? "workbenchInventory" : "workbench")}>
