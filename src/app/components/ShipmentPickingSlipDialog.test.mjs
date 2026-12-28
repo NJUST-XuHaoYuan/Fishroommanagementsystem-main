@@ -44,7 +44,11 @@ test("transfer, changed carrier and cancelled tickets explain their operational 
   const html = render({ items: [fish("one", "", { locationKind: "transfer", location: "南京 · 移缸在途直接出库（未入缸）" })] }, { status: "preparing", carrier: "德邦" });
   assert.match(html, /转运人员核对实物/); assert.match(html, /请勿按此单捞鱼/);
   assert.match(html, /出库时承运方：顺丰/); assert.match(html, /德邦/);
-  assert.match(render({}, { shipMethod: "pickup" }), /上门自提/);
+  const pending = render({}, { shipMethod: "pickup" });
+  assert.match(pending, /上门自提/);
+  assert.match(pending, /待自提/);
+  assert.doesNotMatch(pending, /待打包发货/);
+  assert.match(render({}, { shipMethod: "pickup", status: "delivered" }), /已自提/);
 });
 
 test("response guard rejects another shipment or order, duplicate fish and incomplete records", () => {

@@ -291,7 +291,7 @@ export function ShipDialog({
             {pickupOnly ? (
               <div className="flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2.5 text-sm font-medium text-emerald-800">
                 <MapPin className="size-4" />
-                上门自取
+                上门自提
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2.5 text-sm font-medium text-sky-800">

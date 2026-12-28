@@ -15,12 +15,15 @@ const statusLabels: Record<string, string> = { preparing: "已取消出库", out
 export function ShipmentPickingSlipContent({ slip, shipment }: { slip: ShipmentPickingSlip; shipment: PickingSafeShipment }) {
   const groups = groupPickingItems(slip.items);
   const pickup = shipment.shipMethod === "pickup";
+  const status = pickup && shipment.status === "outbound" ? "待自提"
+    : pickup && shipment.status === "delivered" ? "已自提"
+    : statusLabels[shipment.status] || "状态待核对";
   const info = slip.orderInfo;
   return <article className="shipment-picking-content min-w-0 space-y-5 text-sm">
     <header className="space-y-3 border-b pb-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0"><h2 className="break-all text-xl font-semibold">{slip.orderNo || "订单编号未留存"}</h2></div>
-        <span className="rounded-md border px-2 py-1 text-sm">{statusLabels[shipment.status] || "状态待核对"}</span>
+        <span className="rounded-md border px-2 py-1 text-sm">{status}</span>
       </div>
       <dl className="shipment-picking-summary grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
         <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-muted-foreground">订单负责人</dt><dd className="min-w-0 break-words font-medium">{info?.ownerName || "未登记"}</dd></div>

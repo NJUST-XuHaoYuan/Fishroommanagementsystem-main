@@ -54,17 +54,19 @@ export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, sta
     correction.receiptStatus === "unknown" ? "收货情况" : "",
     correction.receiptStatus === "received" && !correction.actualDeliveredAt ? "实际签收时间" : "",
   ].filter(Boolean).join("、") : "";
-  const recordLabel = outbound ? "登记出库" : correction ? "原登记发货" : "登记发货";
-  const recordTime = outbound ? shipment.createdAt || shipment.outboundDate || shipment.shipDate : shipment.shippedAt || shipment.shipDate;
+  const recordLabel = outbound ? "登记出库" : pickup ? (correction ? "原登记自提" : "登记自提") : correction ? "原登记发货" : "登记发货";
+  const recordTime = outbound ? shipment.createdAt || shipment.outboundDate || shipment.shipDate
+    : (pickup && shipment.deliveredAt) || shipment.shippedAt || shipment.shipDate;
+  const documentName = pickup ? "自提单" : "发货单";
 
-  return <section aria-label={`发货单 ${number} 物流信息与操作`} className="min-w-0 space-y-3 border-t bg-muted/15 px-4 py-4">
+  return <section aria-label={`${documentName} ${number} 物流信息与操作`} className="min-w-0 space-y-3 border-t bg-muted/15 px-4 py-4">
     <div className="order-shipment-heading flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h4 className="flex items-center gap-2 text-sm font-semibold">{pickup ? <MapPin className="size-4 shrink-0" aria-hidden="true" /> : <Truck className="size-4 shrink-0" aria-hidden="true" />}发货单 {number}<span className="font-normal text-muted-foreground">{itemCount} 条鱼</span></h4>
+          <h4 className="flex items-center gap-2 text-sm font-semibold">{pickup ? <MapPin className="size-4 shrink-0" aria-hidden="true" /> : <Truck className="size-4 shrink-0" aria-hidden="true" />}{documentName} {number}<span className="font-normal text-muted-foreground">{itemCount} 条鱼</span></h4>
           <div className="flex items-center [&_.ml-auto]:ml-0">{statusBadge}</div>
         </div>
-        <p className="mt-2 break-words text-sm">{pickup ? "上门自取" : shipment.carrier || "承运方未登记"}{!pickup && <span className="ml-2 text-muted-foreground">{shipment.trackingNo ? `运单号 ${shipment.trackingNo}` : "运单号未填写"}</span>}</p>
+        <p className="mt-2 break-words text-sm">{pickup ? "上门自提" : shipment.carrier || "承运方未登记"}{!pickup && <span className="ml-2 text-muted-foreground">{shipment.trackingNo ? `运单号 ${shipment.trackingNo}` : "运单号未填写"}</span>}</p>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">{recordLabel}：{recordedTime(recordTime)}</p>
       </div>
       <div className="order-shipment-actions flex flex-wrap items-start gap-2">

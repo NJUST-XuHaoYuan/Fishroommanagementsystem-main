@@ -42,6 +42,9 @@ test("unknown freight and explicitly recorded zero remain different", () => {
 
 test("pickup and collect never offer freight editing despite a supplied callback", () => {
   const pickup = render({ shipMethod: "pickup", status: "delivered", packingProof: [] });
+  assert.match(pickup, /自提单/);
+  assert.match(pickup, /登记自提/);
+  assert.doesNotMatch(pickup, /登记发货/);
   assert.match(pickup, /自提无需运费/); assert.match(pickup, /未上传/); assert.doesNotMatch(pickup, /修改运费|补录运费|登记收货结果|运单号|无需上传/);
   const legacyPickup = render({ shipMethod: "pickup", status: "outbound", packingProof: [] });
   assert.ok(button(legacyPickup, "上传视频并确认自提")); assert.match(legacyPickup, /至少 1 段打包前鱼只视频/);

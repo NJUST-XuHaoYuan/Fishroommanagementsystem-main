@@ -147,7 +147,7 @@ const SHIPMENT_STATUS_LABEL: Record<ShipmentStatus, string> = {
 };
 const SHIP_METHOD_LABEL: Record<NonNullable<Shipment["shipMethod"]>, string> = {
   express: "物流发货",
-  pickup: "上门自取",
+  pickup: "上门自提",
 };
 const CUSTOMER_TYPE_OPTIONS: { value: Exclude<CustomerType, "">; label: string }[] = [
   { value: "B", label: "B端（批发）" },
@@ -731,6 +731,14 @@ function isPickupShipment(shipment: Shipment): boolean {
   return shipment.shipMethod === "pickup" || String(shipment.carrier ?? "").includes("上门自取");
 }
 
+function shipmentStatusText(shipment: Shipment) {
+  if (isPickupShipment(shipment)) {
+    if (shipment.status === "outbound") return "已出库/待自提";
+    if (shipment.status === "delivered") return "已自提";
+  }
+  return SHIPMENT_STATUS_LABEL[shipment.status];
+}
+
 function hasPendingTrackingShipmentOrder(order: Pick<Order, "id">, shipments: Shipment[]): boolean {
   return shipments.some((shipment) =>
     shipment.orderId === order.id &&
@@ -1215,7 +1223,7 @@ export function exportOrdersExcel(orders: Order[], state: Store) {
         stock?.lost
           ? "已损耗"
           : itemShipment?.status === "outbound"
-            ? "已出库待发货"
+            ? isPickupShipment(itemShipment) ? "已出库待自提" : "已出库待发货"
             : shippedItemIds.has(orderItem.stockItemId)
               ? isPickupOrderSource(order.source) ? "已自提" : "已发货"
               : isPickupOrderSource(order.source) ? "待自提" : "待发货",
@@ -1242,7 +1250,7 @@ export function exportOrdersExcel(orders: Order[], state: Store) {
       shipment.fulfillmentCorrection?.actualDeliveredAt || "",
       shipment.carrier || "—",
       shipment.trackingNo || "—",
-      SHIPMENT_STATUS_LABEL[shipment.status],
+      shipmentStatusText(shipment),
       shipment.damageResolution === "refund" ? "退款" : shipment.damageResolution === "reship" ? "补发" : "",
       shipmentHasPendingActualShippingFee(order, shipment) ? "待补运费" : money(shipment.actualShippingFee ?? 0),
       (shipment.itemStockIds ?? []).length,
@@ -1336,7 +1344,7 @@ export function ShipmentStatusBadge({
   if (shipment.status === "delivered") {
     return (
       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-700">
-        <CheckCircle className="size-3" /> 已签收
+        <CheckCircle className="size-3" /> {shipmentStatusText(shipment)}
       </span>
     );
   }
@@ -1351,15 +1359,15 @@ export function ShipmentStatusBadge({
   }
 
   if (shipment.status === "outbound") {
-    if (!onClick) return <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-1 text-xs font-semibold text-sky-800"><PackageCheck className="size-3" aria-hidden="true" />已出库/待发货</span>;
+    if (!onClick) return <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-1 text-xs font-semibold text-sky-800"><PackageCheck className="size-3" aria-hidden="true" />{shipmentStatusText(shipment)}</span>;
     return (
       <button
         type="button"
         onClick={onClick}
-        title="点击上传打包凭证并确认发货"
+        title={isPickupShipment(shipment) ? "上传打包前视频并确认自提" : "上传打包照片并确认发货"}
         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-100 text-sky-700 hover:bg-sky-200 transition-colors cursor-pointer"
       >
-        <PackageCheck className="size-3" /> 已出库/待发货
+        <PackageCheck className="size-3" /> {shipmentStatusText(shipment)}
       </button>
     );
   }
@@ -2150,7 +2158,7 @@ export function ShipmentActionDialog({
   }, [packingContext, mode]);
 
   if (!shipment) return null;
-  const method = shipment.shipMethod === "pickup" ? "上门自取" : (shipment.carrier || "快递");
+  const method = shipment.shipMethod === "pickup" ? "上门自提" : (shipment.carrier || "快递");
   const shippingFeeMode = orderShippingFeeMode(order);
   const shippingFeePending = !!order && shipmentHasPendingActualShippingFee(order, shipment);
   const actionLocked = saving || savingShippingFee || proofUploading || videoUploading || savingPackingProof;
@@ -2292,7 +2300,9 @@ export function ShipmentActionDialog({
             {packingError && <p role="alert" className="text-sm text-destructive">{packingError}</p>}
             {packingSaved && JSON.stringify(packingMedia) === JSON.stringify(savedPackingMedia) && <p role="status" className="text-sm text-emerald-700">凭证已保存，可稍后继续确认{shipment.shipMethod === "pickup" ? "自提" : "发货"}。</p>}
             <div className="rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-xs text-sky-800">
-              已出库的鱼已经不在缸内显示；如果出库点错，{onCancelShipment ? "可以在真正发货前取消出库。" : "请联系订单负责人或管理员取消出库。"}
+              已出库的鱼不再显示在原缸位。出库有误时，{onCancelShipment
+                ? isPickup ? "可在客户取走前取消出库。" : "可在实际发货前取消出库。"
+                : "请联系订单负责人或管理员取消出库。"}
               {shipment.transferDispatch && " 在途直接出库的鱼取消后恢复移缸在途，不会自动回到原缸。"}
             </div>
           </div>
@@ -4702,8 +4712,9 @@ function OrderDetailDialog({
         : `还有 ${unshippedItems.length} 件商品未${order && isPickupOrderSource(order.source) ? "自提" : "发货"}。`,
     },
     {
-      id: "delivery", label: "签收与报损已处理", complete: allShipmentsResolved, target: "logistics",
-      detail: allShipmentsResolved ? undefined : "所有发货需已签收，或已完成报损处理。",
+      id: "delivery", label: order && isPickupOrderSource(order.source) ? "客户已自提" : "签收与报损已处理", complete: allShipmentsResolved, target: "logistics",
+      detail: allShipmentsResolved ? undefined : order && isPickupOrderSource(order.source)
+        ? "请逐批上传打包前视频，并在客户取走后确认自提。" : "所有发货需已签收，或已完成报损处理。",
     },
     {
       id: "fulfillment", label: "实际履约信息已核实", complete: !pendingFulfillmentCorrection, target: "logistics",
@@ -4902,7 +4913,7 @@ function OrderDetailDialog({
       if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return;
       applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
       setShipmentAction(null);
-      toast.success(shipment.shipMethod === "pickup" ? "已上传凭证并确认自取完成" : "已上传凭证并确认发货");
+      toast.success(shipment.shipMethod === "pickup" ? "已上传凭证并确认自提完成" : "已上传凭证并确认发货");
     } catch (error) {
       if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
     } finally {
@@ -5575,17 +5586,19 @@ function OrderDetailDialog({
 
               <section aria-label="物流安排" className="space-y-3 rounded-lg border p-4">
                 <div className="flex items-center justify-between gap-3"><h3 className="text-base font-semibold">物流安排</h3><Badge variant="outline">{isPickupOrderSource(order.source) ? "上门自提" : "物流发货"}</Badge></div>
-                <dl className="order-shipping-info grid gap-3 text-sm sm:grid-cols-2">
-                  <div><dt className="text-muted-foreground">预计发货日期</dt><dd className="mt-1 font-medium">{isPickupOrderSource(order.source) ? "到店后确认自提" : order.plannedShipDate || "未设置"}</dd></div>
-                  {!isPickupOrderSource(order.source) && <div><dt className="text-muted-foreground">计划承运方</dt><dd className="mt-1 font-medium">{order.plannedCarrier || "出库时选择"}</dd></div>}
-                  {!isPickupOrderSource(order.source) && <div className="col-span-full"><dt className="text-muted-foreground">收货地址</dt><dd className="mt-1 break-words">{displayAddress || (isPlatformOrderSource(order.source) ? "以平台订单收货地址为准" : "未填写")}</dd></div>}
-                </dl>
-                <p className="border-t pt-3 text-xs leading-5 text-muted-foreground">可分批出库、发货和签收。实际运费可后补，收退款在收银台办理。</p>
+                {!isPickupOrderSource(order.source) && <dl className="order-shipping-info grid gap-3 text-sm sm:grid-cols-2">
+                  <div><dt className="text-muted-foreground">预计发货日期</dt><dd className="mt-1 font-medium">{order.plannedShipDate || "未设置"}</dd></div>
+                  <div><dt className="text-muted-foreground">计划承运方</dt><dd className="mt-1 font-medium">{order.plannedCarrier || "出库时选择"}</dd></div>
+                  <div className="col-span-full"><dt className="text-muted-foreground">收货地址</dt><dd className="mt-1 break-words">{displayAddress || (isPlatformOrderSource(order.source) ? "以平台订单收货地址为准" : "未填写")}</dd></div>
+                </dl>}
+                <p className="border-t pt-3 text-xs leading-5 text-muted-foreground">{isPickupOrderSource(order.source)
+                  ? "可分批自提。每次出库后，先拍摄打包前的鱼只视频，客户取走后再确认自提。"
+                  : "可分批出库、发货和签收。实际运费可后补，收退款在收银台办理。"}</p>
               </section>
             {/* ── Items table ── */}
             <div className="rounded-lg border flex flex-col">
               <div className="px-4 py-2 bg-muted/50 text-xs font-medium text-muted-foreground flex items-center justify-between shrink-0 border-b rounded-t-lg">
-                <span>出库与发货记录（{displayItems.length} 条商品）</span>
+                <span>{isPickupOrderSource(order.source) ? "出库与自提记录" : "出库与发货记录"}（{displayItems.length} 条商品）</span>
                 {editMode && editForm && (
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <span className="text-emerald-600">小计 ¥{displayItemsTotal.toFixed(2)}</span>

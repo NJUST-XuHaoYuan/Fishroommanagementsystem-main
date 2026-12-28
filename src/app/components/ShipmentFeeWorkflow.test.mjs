@@ -263,3 +263,13 @@ test("read-only status badges keep the real shipment status without exposing act
     if (status !== "outbound") assert.doesNotMatch(html, /待发货/);
   }
 });
+
+test("pickup shows the same handover status for operators and viewers", () => {
+  for (const [status, label] of [["outbound", "已出库/待自提"], ["delivered", "已自提"]]) {
+    for (const onClick of [undefined, () => {}]) {
+      const html = renderToStaticMarkup(createElement(orders.ShipmentStatusBadge, { shipment: { id: "s", status, shipMethod: "pickup" }, onClick }));
+      assert.ok(html.includes(label));
+      assert.doesNotMatch(html, /待发货|已签收|确认发货/);
+    }
+  }
+});
