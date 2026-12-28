@@ -2,6 +2,7 @@ import { paymentVerificationStatus, verifiedPaymentTotals } from "./payment-util
 import { buildBatchStockValuations, batchStockUnavailableIds } from "./batch-stock-valuations.mjs";
 import { isArrivalDeadStock } from "./batch-stock-counts.mjs";
 import { resolvePublicArrivalDate } from "./batch-public-arrival.mjs";
+import { detachedHistory } from "./bio-storage.mjs";
 
 const array = (value) => Array.isArray(value) ? value : [];
 const text = (value) => String(value ?? "").trim();
@@ -72,8 +73,10 @@ SELECT version,
          WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(order_item -> 'items', '[]'::jsonb)) AS items(item) WHERE item ->> 'stockItemId' IN (SELECT stock_id FROM candidate_ids))
          OR order_item ->> 'id' IN (SELECT shipment ->> 'orderId' FROM related_shipments)), '[]'::jsonb) AS orders,
        COALESCE((SELECT jsonb_agg(shipment) FROM related_shipments), '[]'::jsonb) AS shipments,
-       COALESCE((SELECT jsonb_agg(CASE WHEN $3::text <> '' THEN record ELSE record - 'photos' - 'videos' END)
-         FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record)
+       COALESCE((SELECT jsonb_agg(CASE WHEN $3::text <> '' THEN record ELSE record - 'photos' - 'videos' END${detachedHistory ? " ORDER BY position" : ""})
+         FROM ${detachedHistory
+           ? "(SELECT record, position FROM app_bio_records WHERE state_id=$1) AS records"
+           : "jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record)"}
          WHERE record ->> 'stockItemId' IN (SELECT stock_id FROM candidate_ids) AND ($3::text = '' OR record ->> 'stockItemId' = $3)), '[]'::jsonb) AS bio_records,
        COALESCE((SELECT jsonb_agg(CASE WHEN $3::text <> '' THEN record ELSE record - 'proofPhotos' END)
          FROM jsonb_array_elements(COALESCE(data -> 'lossRecords', '[]'::jsonb)) AS records(record)

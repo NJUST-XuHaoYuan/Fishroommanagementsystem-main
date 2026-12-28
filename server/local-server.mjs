@@ -1,3 +1,4 @@
+import { detachedHistory, appendHistory, deleteHistory, updateHistory, historyRead, loadHistory, splitHistory, replaceHistory } from "./bio-storage.mjs";
 import { orderMutationResponse } from "./order-mutation-delta.mjs";
 import { preserveLegacyStockCondition, stockFeeding, stockFeedingType, stockDiseaseNote, applyStockCondition } from "./stock-condition.mjs";
 import { assertBucketRecordMembers, createTreatmentBucketsHandler } from "./treatment-bucket-records.mjs";
@@ -239,9 +240,11 @@ import {
   resolveUniqueShipmentMutationTarget,
 } from "./order-shipment-mutation-targets.mjs";
 import { assertDailyLogSyncIdentity, planDailyLogSave } from "./daily-log-save-rules.mjs";
+import { createPublicRedis } from "./public-redis.mjs";
 import { planMaintenancePublicVisibility } from "./maintenance-public-visibility.mjs";
 import { comparableMaintenanceLocation, isSharedWaterAction } from "./maintenance-scope-rules.mjs";
 import {
+  PUBLIC_MEDIA_TOKEN_TTL_MS,
   isSafePublicMediaMime,
   publicMediaCacheMaxAgeSeconds,
   publicMediaProxyPath,
@@ -488,7 +491,10 @@ const streamPublicCosObject = createPublicCosStreamHandler({
     mediaId: createHash("sha256").update(key).digest("hex").slice(0, 16),
   })),
 });
-const PUBLIC_PROJECTION_CACHE_TTL_MS = 5 * 60 * 1000;
+// Never reissue an L2 entry with a fresh L1 lifetime. Its media URLs were
+// signed when the public projection was first built.
+const PUBLIC_PROJECTION_CACHE_TTL_MS = Math.min(5 * 60 * 1000, PUBLIC_MEDIA_TOKEN_TTL_MS / 2);
+const PUBLIC_REDIS_CHECK_MS = 30_000;
 const PUBLIC_BIO_CACHE_MAX_ENTRIES = 2_000;
 const publicCatalogCache = new Map();
 const publicBioRecordsCache = new Map();
@@ -510,6 +516,7 @@ if (process.env.NODE_ENV === "production" && !configuredAuthTokenSecret) {
   throw new Error("AUTH_SESSION_SECRET or SESSION_SECRET must be set in production");
 }
 const authTokenSecret = configuredAuthTokenSecret || randomBytes(32).toString("hex");
+const publicRedis = createPublicRedis({ secret: authTokenSecret, stateId });
 const configuredPersonnelDataKeyring = process.env.PERSONNEL_DATA_KEYRING_JSON || "";
 if (process.env.NODE_ENV === "production" && !configuredPersonnelDataKeyring) {
   throw new Error("PERSONNEL_DATA_KEYRING_JSON must be set in production");
@@ -1628,19 +1635,51 @@ function cachedPublicProjection(cache, key, revision, now = Date.now()) {
   return { hit: true, value: entry.value };
 }
 
+function projectionKind(cache) {
+  return cache === publicCatalogCache ? "catalog" : "bio-records";
+}
+
+async function readPublicProjection(cache, key, revision, res) {
+  const local = cachedPublicProjection(cache, key, revision);
+  if (local.hit) {
+    const entry = cache.get(key);
+    if (entry.redisCheckAt > Date.now()) {
+      res?.setHeader("X-Fishroom-Cache", "memory");
+      return local;
+    }
+    // One reader refreshes L1. Other readers can still serve this exact
+    // revision if Redis is slow, down or has evicted the projection.
+    entry.redisCheckAt = Date.now() + PUBLIC_REDIS_CHECK_MS;
+  }
+  const shared = await publicRedis.get(projectionKind(cache), key, revision);
+  if (!shared) {
+    const fallback = cachedPublicProjection(cache, key, revision);
+    if (fallback.hit) res?.setHeader("X-Fishroom-Cache", "memory");
+    return fallback;
+  }
+  const maxEntries = cache === publicCatalogCache ? Math.max(8, cache.size) : PUBLIC_BIO_CACHE_MAX_ENTRIES;
+  rememberPublicProjection(cache, key, revision, shared.value, maxEntries, shared.expiresAt);
+  res?.setHeader("X-Fishroom-Cache", "redis");
+  return { hit: true, value: shared.value };
+}
+
 function storePublicProjection(cache, key, revision, value, maxEntries) {
+  if (!revision) return;
+  const expiresAt = Date.now() + PUBLIC_PROJECTION_CACHE_TTL_MS;
+  rememberPublicProjection(cache, key, revision, value, maxEntries, expiresAt);
+  // A slow/unavailable Redis must not hold a projection slot or delay the reply.
+  void publicRedis.set(projectionKind(cache), key, revision, value, expiresAt);
+}
+
+function rememberPublicProjection(cache, key, revision, value, maxEntries, expiresAt) {
   cache.delete(key);
-  cache.set(key, {
-    revision: String(revision ?? ""),
-    expiresAt: Date.now() + PUBLIC_PROJECTION_CACHE_TTL_MS,
-    value,
-  });
+  const redisCheckAt = publicRedis.enabled && value != null ? Date.now() + PUBLIC_REDIS_CHECK_MS : expiresAt;
+  cache.set(key, { revision: String(revision), expiresAt, redisCheckAt, value });
   while (cache.size > maxEntries) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey === undefined) break;
     cache.delete(oldestKey);
   }
-  return value;
 }
 
 function publicCatalogProjectionFromRow(row = {}) {
@@ -7394,8 +7433,8 @@ async function requireBioRecordMediaDownloadAccess(req, {
      ),
      target_record AS MATERIALIZED (
        SELECT record_item
-       FROM source,
-         LATERAL jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS record_rows(record_item)
+       ${detachedHistory ? `FROM (SELECT record AS record_item FROM app_bio_records WHERE state_id=$1) AS record_rows` : `FROM source,
+         LATERAL jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS record_rows(record_item)`}
        WHERE btrim(COALESCE(record_item ->> 'id', '')) = $3
          AND btrim(COALESCE(record_item ->> 'stockItemId', '')) = $2
      )
@@ -8323,6 +8362,37 @@ async function externalizeDataUrls(value) {
 }
 
 async function externalizePersistedUploads() {
+  if (detachedHistory) {
+    // Keep historical base64 and local upload migration working without
+    // materializing the entire collection. Do file I/O outside the writer lock.
+    const candidates = await pool.query(
+      `SELECT position,record FROM app_bio_records WHERE state_id=$1 AND
+       (record::text LIKE '%"data:%;base64,%' OR ($2::boolean AND record::text LIKE '%"/uploads/%'))`,
+      [stateId, Boolean(cosReady())]);
+    const updates = [];
+    for (const row of candidates.rows) {
+      const next = await externalizeDataUrls(row.record);
+      if (JSON.stringify(next) !== JSON.stringify(row.record)) updates.push({ ...row, next });
+    }
+    if (updates.length) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT id FROM app_state WHERE id=$1 FOR UPDATE", [stateId]);
+        for (const row of updates) {
+          const change = await client.query(
+            "UPDATE app_bio_records SET record=$3::jsonb WHERE state_id=$1 AND position=$2 AND record=$4::jsonb",
+            [stateId, row.position, JSON.stringify(row.next), JSON.stringify(row.record)]);
+          if (change.rowCount !== 1) throw new Error("迁移附件时维护历史已变化，请重试");
+        }
+        await client.query("UPDATE app_state SET updated_at=now() WHERE id=$1", [stateId]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally { client.release(); }
+    }
+  }
   const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
   const current = rows[0]?.data;
   if (!current) return;
@@ -8345,6 +8415,11 @@ async function backfillDailyLogBioRecords() {
     const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
     const state = rows[0]?.data ?? {};
     const logs = Array.isArray(state.logs) ? state.logs : [];
+    if (detachedHistory && logs.some(log => !Array.isArray(log?.syncedStockItemIds) &&
+        !isLegacyRoomId(state.tankGroups, log?.tankGroupId) && !log?.inheritedTankGroupIds?.length &&
+        dailyLogGroupId(state, log) && log.date && log.action && log.operator)) {
+      await loadHistory(client, stateId, state);
+    }
     const bioRecords = Array.isArray(state.bioRecords) ? state.bioRecords : [];
     let nextBioRecords = bioRecords;
     let changed = false;
@@ -8390,7 +8465,7 @@ async function backfillDailyLogBioRecords() {
     };
     await client.query(
       "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
-      [stateId, JSON.stringify(nextState)]
+      [stateId, JSON.stringify(await splitHistory(client, stateId, state, nextState))]
     );
     await client.query("COMMIT");
     console.log(`Backfilled daily logs into bio records: ${nextBioRecords.length - bioRecords.length} records added`);
@@ -8460,6 +8535,7 @@ async function readBody(req, maxBytes = Number.POSITIVE_INFINITY) {
 
 async function importLegacyStateIfPresent() {
   const existing = await pool.query("SELECT 1 FROM app_state WHERE id = $1", [stateId]);
+  if (detachedHistory && !existing.rowCount) throw new Error("独立存储需要先导入并迁移主数据");
   if (existing.rowCount > 0 || !existsSync(legacyStateFile)) return;
 
   const legacyState = JSON.parse(await readFile(legacyStateFile, "utf8"));
@@ -8953,6 +9029,12 @@ async function ensureSchema() {
         ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT nextval('app_state_revision_seq')
       `);
       await revisionMigrationClient.query("LOCK TABLE app_state IN ACCESS EXCLUSIVE MODE");
+      const storageMode = await revisionMigrationClient.query(`
+        SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app_state'::regclass
+          AND conname='app_state_history_detached') AS detached`);
+      if (Boolean(storageMode.rows[0]?.detached) !== detachedHistory) {
+        throw new Error("鱼只维护记录存储方式与数据库不一致，请核对 FISHROOM_BIO_STORAGE 及迁移状态");
+      }
       await revisionMigrationClient.query("DROP TRIGGER IF EXISTS app_state_revision_trigger ON app_state");
       await revisionMigrationClient.query(`
         CREATE OR REPLACE FUNCTION bump_app_state_revision()
@@ -9858,10 +9940,12 @@ async function handleApi(req, res, url) {
         const previewResult = await pool.query(
           `WITH picker_records AS MATERIALIZED (
              SELECT record_item, record_position
-             FROM app_state,
+             ${detachedHistory ? `FROM (SELECT state_id AS id,record AS record_item,position AS record_position
+                      FROM app_bio_records WHERE state_id=$1) AS records
+             WHERE id=$1 AND record_item ->> 'stockItemId' = ANY($2::text[])` : `FROM app_state,
                   jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb))
                     WITH ORDINALITY AS records(record_item, record_position)
-             WHERE id = $1 AND record_item ->> 'stockItemId' = ANY($2::text[])
+             WHERE id = $1 AND record_item ->> 'stockItemId' = ANY($2::text[])`}
            ), picker_media AS (
              SELECT record_item ->> 'stockItemId' AS stock_item_id,
                     record_item ->> 'date' AS recorded_at, record_position,
@@ -9917,7 +10001,7 @@ async function handleApi(req, res, url) {
       );
       const observedRevision = String(versionResult.rows[0]?.version ?? "");
       const cacheKey = requestedSiteId;
-      const cached = cachedPublicProjection(publicCatalogCache, cacheKey, observedRevision);
+      const cached = await readPublicProjection(publicCatalogCache, cacheKey, observedRevision, res);
       if (cached.hit) {
         sendJson(req, res, 200, { ok: true, catalog: cached.value });
         return;
@@ -9953,8 +10037,9 @@ async function handleApi(req, res, url) {
            ${PUBLIC_BATCH_ARRIVALS_SQL} AS public_batch_arrivals,
            ${PUBLIC_SPECIMEN_HISTORY_SQL} AS specimen_history_digests,
            COALESCE((
-             SELECT jsonb_agg(record_item)
-             FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record_item)
+             ${detachedHistory ? `SELECT jsonb_agg(record_item ORDER BY position)
+             FROM (SELECT record AS record_item,position FROM app_bio_records WHERE state_id=$1) AS bio_rows` : `SELECT jsonb_agg(record_item)
+             FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record_item)`}
              WHERE record_item -> 'publicHidden' IS DISTINCT FROM 'true'::jsonb
                AND (
                CASE WHEN jsonb_typeof(record_item -> 'photos') = 'array'
@@ -10013,7 +10098,7 @@ async function handleApi(req, res, url) {
       const replyTimeline = records => records
         ? sendJson(req, res, 200, { ok: true, bioRecords: records })
         : sendJson(req, res, 404, { ok: false, error: "Stock item is not public" });
-      const cached = cachedPublicProjection(publicBioRecordsCache, cacheKey, observedRevision);
+      const cached = await readPublicProjection(publicBioRecordsCache, cacheKey, observedRevision, res);
       if (cached.hit) {
         replyTimeline(cached.value);
         return;
@@ -10029,7 +10114,7 @@ async function handleApi(req, res, url) {
       // The matching catalog has already enforced visibility, order status,
       // display caps and site. Pin the read to that exact state revision.
       // A concurrent edit or a cold catalog requires the full selection below.
-      const catalog = cachedPublicProjection(publicCatalogCache, requestedSiteId, observedRevision);
+      const catalog = await readPublicProjection(publicCatalogCache, requestedSiteId, observedRevision);
       if (catalog.hit && observedRevision) {
         if (!catalog.value.stock.some(item => item.id === stockItemId)) {
           replyTimeline(null);
@@ -10037,10 +10122,11 @@ async function handleApi(req, res, url) {
         }
         const { rows: [snapshot] } = await pool.query(
           `SELECT revision::text AS version, COALESCE((
-             SELECT jsonb_agg(item)
+             ${detachedHistory ? `SELECT jsonb_agg(item ORDER BY position)
+             FROM (SELECT record AS item,position FROM app_bio_records WHERE state_id=$1) AS records` : `SELECT jsonb_agg(item)
              FROM jsonb_array_elements(jsonb_path_query_array(
                data, '$.bioRecords[*] ? (@.stockItemId == $target)', jsonb_build_object('target', $2::text)
-             )) AS records(item)
+             )) AS records(item)`}
              WHERE item ->> 'stockItemId' = $2 AND item -> 'publicHidden' IS DISTINCT FROM 'true'::jsonb
            ), '[]'::jsonb) AS visible_timeline
            FROM app_state WHERE id = $1 AND revision::text = $3`,
@@ -10156,8 +10242,9 @@ async function handleApi(req, res, url) {
              FROM candidate_stock
            ), '[]'::jsonb) AS stock,
            COALESCE((
-             SELECT jsonb_agg(record_item)
-             FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(record_item)
+             ${detachedHistory ? `SELECT jsonb_agg(record_item ORDER BY position)
+             FROM (SELECT record AS record_item,position FROM app_bio_records WHERE state_id=$1) AS bio_rows` : `SELECT jsonb_agg(record_item)
+             FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(record_item)`}
              WHERE record_item -> 'publicHidden' IS DISTINCT FROM 'true'::jsonb
                AND (record_item ->> 'stockItemId' = $2
                OR (
@@ -12079,7 +12166,7 @@ async function handleApi(req, res, url) {
       if (target.accessRole === "admin" && isPersonnelAccountEnabled(target) && countAdmins(personnel, target.id) === 0) {
         throw new Error("至少需要保留一个管理员账号");
       }
-      if (personnelHasBusinessHistory(state, target) || (await client.query(
+      if (personnelHasBusinessHistory(await loadHistory(client, stateId, { ...state }), target) || (await client.query(
         "SELECT 1 FROM customer_service_owners WHERE state_id=$1 AND owner_id=$2 LIMIT 1", [stateId, deleteId]
       )).rowCount) {
         throw new Error("该人员已有业务或操作历史，不能彻底删除，请改为办理离职");
@@ -12891,7 +12978,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/state" && req.method === "GET") {
-    const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
+    const { rows } = await pool.query(historyRead("SELECT data FROM app_state WHERE id = $1"), [stateId]);
     sendJson(req, res, 200, { data: sanitizeStateForResponse(rows[0]?.data ?? null, req) });
     return;
   }
@@ -12995,8 +13082,9 @@ async function handleApi(req, res, url) {
            (SELECT count(*)::int FROM target_stock) AS stock_item_count,
            (SELECT stock_item FROM target_stock LIMIT 1) AS stock_item,
            COALESCE((
-             SELECT jsonb_agg(record_item)
-             FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(record_item)
+             ${detachedHistory ? `SELECT jsonb_agg(record_item ORDER BY position)
+             FROM (SELECT record AS record_item,position FROM app_bio_records WHERE state_id=$1) AS bio_rows` : `SELECT jsonb_agg(record_item)
+             FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(record_item)`}
              WHERE record_item ->> 'stockItemId' = $2
            ), '[]'::jsonb) AS bio_records
          FROM source`,
@@ -13061,6 +13149,7 @@ async function handleApi(req, res, url) {
         data -> 'logs' AS logs, data -> 'bioRecords' AS bio_records
         FROM app_state WHERE id = $1 FOR UPDATE`, [stateId]);
       const row = rows[0];
+      if (detachedHistory && row) row.bio_records = (await loadHistory(client, stateId, {})).bioRecords;
       if (!row) throw httpError(404, "系统状态不存在");
       const state = { sites: row.sites ?? [], personnel: row.personnel ?? [], tankGroups: row.tank_groups ?? [],
         stock: row.stock ?? [], logs: row.logs ?? [], bioRecords: row.bio_records ?? [] };
@@ -13081,7 +13170,11 @@ async function handleApi(req, res, url) {
       const operationLog = { id: uid("log"), time: new Date().toISOString(), operator: authenticatedOperator(req),
         module: "日常管理", action: "修改记录",
         detail: `${plan.hidden ? "小程序隐藏" : "恢复小程序展示"}${plan.kind === "daily" ? "养护日志" : "单鱼维护记录"}（${plan.recordId}）；展示状态：${plan.previousHidden ? "隐藏" : "显示"} → ${plan.hidden ? "隐藏" : "显示"}` };
-      await client.query(`UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{logs}', $2::jsonb, true),
+      if (detachedHistory) {
+        await replaceHistory(client, stateId, state.bioRecords, plan.bioRecords);
+        await client.query("UPDATE app_state SET data=jsonb_set(data,'{logs}',$2::jsonb,true), updated_at=now() WHERE id=$1",
+          [stateId, JSON.stringify(plan.logs)]);
+      } else await client.query(`UPDATE app_state SET data = jsonb_set(jsonb_set(data, '{logs}', $2::jsonb, true),
         '{bioRecords}', $3::jsonb, true), updated_at = now() WHERE id = $1`,
         [stateId, JSON.stringify(plan.logs), JSON.stringify(plan.bioRecords)]);
       await client.query(`UPDATE app_state SET data = jsonb_set(data, '{operationLogs}', (
@@ -13159,9 +13252,10 @@ async function handleApi(req, res, url) {
          ) AS stock_target
          CROSS JOIN LATERAL (
            SELECT COALESCE(jsonb_agg(record_item ORDER BY ordinality), '[]'::jsonb) AS bio_records,
-             (min(ordinality) - 1)::int AS bio_index
+             ${detachedHistory ? `min(ordinality) AS bio_index
+           FROM (SELECT record AS record_item, position AS ordinality FROM app_bio_records WHERE state_id=$1) AS record_row` : `(min(ordinality) - 1)::int AS bio_index
            FROM jsonb_array_elements(COALESCE(parts."bioRecords", '[]'::jsonb))
-             WITH ORDINALITY AS record_row(record_item, ordinality)
+             WITH ORDINALITY AS record_row(record_item, ordinality)`}
            WHERE $3 <> '' AND btrim(COALESCE(record_item ->> 'id', '')) = $3
          ) AS record_target
          CROSS JOIN LATERAL (
@@ -13296,7 +13390,12 @@ async function handleApi(req, res, url) {
         fields.push("stock jsonb");
         changes.push(`'stock', jsonb_set(parts.stock, ARRAY[${stockIndex}::int::text], ${stockItemParam}::jsonb, false)`);
       }
-      if (plan.changedKeys.includes("bioRecords")) {
+      if (plan.changedKeys.includes("bioRecords") && detachedHistory) {
+        const position = Number(rows[0].bio_index);
+        if (action === "delete") await deleteHistory(client, stateId, position);
+        else if (action === "updateTime") await updateHistory(client, stateId, position, plan.record);
+        else await appendHistory(client, stateId, [plan.record]);
+      } else if (plan.changedKeys.includes("bioRecords")) {
         fields.push('"bioRecords" jsonb');
         const records = appendBioRecordsMutationSql({
           action, recordIndex: rows[0].bio_index, record: plan.record, bindValue,
@@ -13318,7 +13417,7 @@ async function handleApi(req, res, url) {
       await client.query(
         `UPDATE app_state SET data = data || (
            SELECT jsonb_build_object(
-             ${changes.join(", ")},
+             ${changes.length ? changes.join(", ") + "," : ""}
              'operationLogs', jsonb_build_array($2::jsonb) || (
                SELECT COALESCE(jsonb_agg(entry ORDER BY position), '[]'::jsonb)
                FROM jsonb_array_elements(COALESCE(parts."operationLogs", '[]'::jsonb))
@@ -15198,7 +15297,8 @@ async function handleApi(req, res, url) {
 
   if (["/api/shipping-workbench", "/api/shipments/picking-slip", "/api/shipments/picking-slip.pdf"].includes(url.pathname) && req.method === "GET") {
     try {
-      const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
+      const read = "SELECT data FROM app_state WHERE id = $1";
+      const { rows } = await pool.query(url.pathname.endsWith(".pdf") ? historyRead(read) : read, [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       if (!orderPermissionAllowedForAccount(req.auth.account, "update")) throw httpError(403, "当前账号没有发货操作权限", "SHIPMENT_PERMISSION_REQUIRED");
@@ -15438,7 +15538,7 @@ async function handleApi(req, res, url) {
       }, { operator, createId: uid, date: nowDatetimeInChina(), shippedIds: shippedOutStockIds({ ...state, shipments: nextShipments, orders: nextOrders }) });
       const nextState = treatmentLifecycle.state;
       const persisted = await commissionStateForMutation(client, state, nextState);
-      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(await splitHistory(client, stateId, state, persisted))]);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
       sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
@@ -15953,6 +16053,7 @@ async function handleApi(req, res, url) {
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
+      await loadHistory(client, stateId, state);
       refreshLockedOrderMutationAuth(req, state);
       requireModulePermissionForAuth(req, "orders", "update");
       const { shipment, order } = resolveAuthorizedLockedShipmentTarget(req, state, url.searchParams.get("shipmentId"));
@@ -15978,6 +16079,7 @@ async function handleApi(req, res, url) {
       await client.query("BEGIN");
       const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
+      await loadHistory(client, stateId, state);
       refreshLockedOrderMutationAuth(req, state);
       requireModulePermissionForAuth(req, "orders", "update");
 
@@ -16066,7 +16168,7 @@ async function handleApi(req, res, url) {
         shipmentCancellationAudits: [...(Array.isArray(state.shipmentCancellationAudits) ? state.shipmentCancellationAudits : []), cancellationAudit],
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await splitHistory(client, stateId, state, await commissionStateForMutation(client, state, nextState)))]);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
       sendJson(req, res, 200, {
@@ -16327,7 +16429,9 @@ async function handleApi(req, res, url) {
           updateValues.push(JSON.stringify(nextState[key] ?? null));
           dataExpression = `jsonb_set(${dataExpression}, '{${key}}', $${updateValues.length}::jsonb, true)`;
         }
-        if (treatmentLifecycle.bioRecords.length > 0) {
+        if (detachedHistory) {
+            await appendHistory(client, stateId, treatmentLifecycle.bioRecords);
+          } else if (treatmentLifecycle.bioRecords.length > 0) {
           updateValues.push(JSON.stringify(treatmentLifecycle.bioRecords));
           dataExpression = `jsonb_set(${dataExpression}, '{bioRecords}', COALESCE(data -> 'bioRecords', '[]'::jsonb) || $${updateValues.length}::jsonb, true)`;
         }
@@ -16542,7 +16646,7 @@ async function handleApi(req, res, url) {
       };
       await client.query(
         "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
-        [stateId, JSON.stringify(nextState)]
+        [stateId, JSON.stringify(await splitHistory(client, stateId, state, nextState))]
       );
       await client.query("COMMIT");
       const mutationDelta = mutation
@@ -16646,7 +16750,7 @@ async function handleApi(req, res, url) {
 			                data -> 'stock' AS stock
 			                ${recent ? `, COALESCE((
                       SELECT jsonb_agg(transfer_record - 'photos' - 'videos' - 'text')
-                      FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS transfer_record
+                      ${detachedHistory ? `FROM (SELECT record AS transfer_record FROM app_bio_records WHERE state_id=$1) AS transfer_rows` : `FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS transfer_record`}
                       WHERE transfer_record ->> 'sourceType' IN ('stockTransferReceived', 'stockTransferDispatched', 'stockTransferDispatchCancelled')
                         AND COALESCE(transfer_record ->> 'cancelledAt', transfer_record ->> 'dispatchedAt', transfer_record ->> 'receivedAt', '') >= $2
                     ), '[]'::jsonb) AS transfer_records` : ""}
@@ -16983,7 +17087,7 @@ async function handleApi(req, res, url) {
 	        };
         await client.query(
           "UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1",
-          [stateId, JSON.stringify(nextState)]
+          [stateId, JSON.stringify(await splitHistory(client, stateId, state, nextState))]
         );
         await client.query("COMMIT");
         const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
@@ -17123,9 +17227,15 @@ async function handleApi(req, res, url) {
 		            requireVisibleStockItems(requestedItems);
 		          }
 		          // Only a retry needs old records. Resolve current versions under the same lock.
-          const replay = await client.query(
-            `SELECT fields.* ${stateProjection(["bioRecords", "batches", "lossRecords"])}`, [stateId]
-          );
+          const replay = detachedHistory
+            ? await client.query(
+              `SELECT fields.*, (SELECT COALESCE(jsonb_agg(record ORDER BY position),'[]'::jsonb)
+                FROM app_bio_records WHERE state_id=$1 AND btrim(COALESCE(record->>'id','')) = ANY($2::text[]))
+                AS "bioRecords" ${stateProjection(["batches", "lossRecords"])}`,
+              [stateId, priorMutation.deltaIds.bioRecordUpdateIds])
+            : await client.query(
+              `SELECT fields.* ${stateProjection(["bioRecords", "batches", "lossRecords"])}`, [stateId]
+            );
           const replayState = { ...state, ...replay.rows[0] };
           const priorDelta = resolveMaintenanceDeltaByIds(replayState, priorMutation.deltaIds);
 		          return {
@@ -17446,12 +17556,15 @@ async function handleApi(req, res, url) {
             ...(stockUpdates.length && { stock: nextStock }),
             ...(conditionNotices.added.length && { notifications: conditionNotices.notifications }),
           };
-          const updateValues = [stateId, JSON.stringify(patch), JSON.stringify(nextBioRecords)];
+          const updateValues = [stateId, JSON.stringify(patch)];
+          if (detachedHistory) await appendHistory(client, stateId, nextBioRecords);
+          else updateValues.push(JSON.stringify(nextBioRecords));
           const changes = appendStockStatusHistorySql("$2::jsonb", statusChanges, value => {
             updateValues.push(value); return `$${updateValues.length}`;
           });
-          await client.query(
-            `UPDATE app_state SET data = data || jsonb_set(${changes}, '{bioRecords}',
+          await client.query(detachedHistory
+            ? `UPDATE app_state SET data = data || ${changes}, updated_at=now() WHERE id=$1`
+            : `UPDATE app_state SET data = data || jsonb_set(${changes}, '{bioRecords}',
               COALESCE(data -> 'bioRecords', '[]'::jsonb) || $3::jsonb, true),
               updated_at = now() WHERE id = $1`, updateValues
           );
@@ -17815,10 +17928,11 @@ async function handleApi(req, res, url) {
                  AND btrim(COALESCE(order_item.item ->> 'stockItemId', '')) <> ''
              ), prior_bio_records AS MATERIALIZED (
                SELECT bio_row.item, bio_row.ordinality
-               FROM app_state source,
+               ${detachedHistory ? `FROM (SELECT record AS item,position AS ordinality FROM app_bio_records WHERE state_id=$1) AS bio_row
+               WHERE TRUE` : `FROM app_state source,
                     jsonb_array_elements(COALESCE(source.data -> 'bioRecords', '[]'::jsonb))
                       WITH ORDINALITY AS bio_row(item, ordinality)
-               WHERE source.id = $1
+               WHERE source.id = $1`}
                  AND COALESCE(bio_row.item ->> 'sourceType', '') = 'dailyLog'
                  AND btrim(COALESCE(bio_row.item ->> 'sourceLogId', '')) = $2
              ), prior_synced_stock_ids AS MATERIALIZED (
@@ -17913,9 +18027,10 @@ async function handleApi(req, res, url) {
                ), '{}'::jsonb) AS stock_id_counts,
                COALESCE((
                  SELECT jsonb_agg(bio_row.item)
-                 FROM app_state source,
+                 ${detachedHistory ? `FROM (SELECT record AS item FROM app_bio_records WHERE state_id=$1) AS bio_row
+                 WHERE TRUE` : `FROM app_state source,
                       jsonb_array_elements(COALESCE(source.data -> 'bioRecords', '[]'::jsonb)) AS bio_row(item)
-                 WHERE source.id = $1
+                 WHERE source.id = $1`}
                    AND btrim(COALESCE(bio_row.item ->> 'id', '')) = ANY($3::text[])
                ), '[]'::jsonb) AS global_bio_records`,
             [stateId, checkedStockIds, checkedBioIds]
@@ -17967,7 +18082,14 @@ async function handleApi(req, res, url) {
             [stateId, targetId, JSON.stringify(storedLog), plan.mode]
           );
           if (existingBioRecords.length > 0 || bioRecordUpdates.length > 0) {
-            await client.query(
+            if (detachedHistory) {
+              if (existingBioRecords.length) {
+                const deleted = await client.query(`DELETE FROM app_bio_records WHERE state_id=$1
+                  AND record->>'sourceType'='dailyLog' AND btrim(COALESCE(record->>'sourceLogId',''))=$2`, [stateId, targetId]);
+                if (deleted.rowCount !== existingBioRecords.length) throw new Error("养护日志关联的鱼只记录已变化");
+              }
+              await appendHistory(client, stateId, bioRecordUpdates);
+            } else await client.query(
               `UPDATE app_state
                SET data = jsonb_set(
                  data,

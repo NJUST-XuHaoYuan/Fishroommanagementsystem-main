@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { appendHistory, detachedHistory } from "./bio-storage.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -124,7 +125,11 @@ export function createOffTankTreatmentHandler({ pool, stateId, readBody, sendJso
       const operator = operatorFor(req);
       const digest = createHash("sha256").update(JSON.stringify({ stockItemId, action, bucketNo, expectedRevision: input.expectedRevision,
         expectedSubTankId: input.expectedSubTankId })).digest("hex");
-      const replay = list(state.bioRecords).find(record => record.sourceType === "offTankTreatment" && record.operator === operator && record.clientMutationId === clientMutationId);
+      const replay = detachedHistory
+        ? (await client.query(`SELECT record FROM app_bio_records WHERE state_id=$1
+            AND record ->> 'sourceType'='offTankTreatment' AND record ->> 'operator'=$2 AND record ->> 'clientMutationId'=$3
+            ORDER BY position LIMIT 1`, [stateId, operator, clientMutationId])).rows[0]?.record
+        : list(state.bioRecords).find(record => record.sourceType === "offTankTreatment" && record.operator === operator && record.clientMutationId === clientMutationId);
       if (replay) {
         if (replay.mutationDigest !== digest) fail("操作编号已使用，请重新提交", 409, "OFF_TANK_STALE");
         await client.query("COMMIT"); sendJson(req, res, 200, { ok: true, idempotent: true, stockItem: safe(current), bioRecord: replay,
@@ -164,7 +169,9 @@ export function createOffTankTreatmentHandler({ pool, stateId, readBody, sendJso
       bioRecord = { ...bioRecord, clientMutationId, mutationDigest: digest, operationLogId: logId };
       const operationLog = { id: logId, time: now, operator, module: "日常管理", action: "缸外治疗", detail: `${text(current.code) || stockItemId}：${bioRecord.text}`, maintenanceSiteIds: [siteId] };
       const nextState = { ...state, stock: list(state.stock).map(item => text(item.id) === stockItemId ? stockItem : item),
-        bioRecords: [...list(state.bioRecords), bioRecord], operationLogs: [operationLog, ...list(state.operationLogs)].slice(0, maxOperationLogs) };
+        operationLogs: [operationLog, ...list(state.operationLogs)].slice(0, maxOperationLogs) };
+      if (detachedHistory) await appendHistory(client, stateId, [bioRecord]);
+      else nextState.bioRecords = [...list(state.bioRecords), bioRecord];
       await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(nextState)]);
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, stockItem: safe(stockItem), bioRecord, operationLog });

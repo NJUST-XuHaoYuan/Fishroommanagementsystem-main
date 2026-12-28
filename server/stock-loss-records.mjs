@@ -1,4 +1,5 @@
 import { soldFishConditionNotifications } from "./sold-fish-condition-notifications.mjs";
+import { appendHistory, detachedHistory, updateHistory } from "./bio-storage.mjs";
 import { endOffTankTreatment, treatmentRecordLocation } from "./off-tank-treatment.mjs";
 import { normalizeMaintenanceMedia } from "./daily-log-save-rules.mjs";
 import { assertMaintenanceExpectedItems, findMaintenanceMutationLog, resolveMaintenanceDeltaByIds, withMaintenanceMutationMetadata } from "./maintenance-save-rules.mjs";
@@ -30,6 +31,7 @@ export function createStockLossService(deps) {
     await client.query(`UPDATE app_state SET data=jsonb_set(data,'{${key}}',$2::jsonb,true), updated_at=now() WHERE id=$1`, [stateId, JSON.stringify(value)]);
   }
   async function append(client, key, records) {
+    if (detachedHistory && key === "bioRecords") return appendHistory(client, stateId, records);
     if (!["bioRecords", "lossRecords"].includes(key)) throw new Error("Unexpected loss collection");
     await client.query(`UPDATE app_state SET data=jsonb_set(data,'{${key}}',COALESCE(data -> '${key}','[]'::jsonb) || $2::jsonb,true), updated_at=now() WHERE id=$1`, [stateId, JSON.stringify(records)]);
   }
@@ -43,6 +45,11 @@ export function createStockLossService(deps) {
   }
   async function linkedBio(client, recordIds) {
     if (!recordIds.length) return [];
+    if (detachedHistory) {
+      const { rows } = await client.query(`SELECT record FROM app_bio_records
+        WHERE state_id=$1 AND record ->> 'id' = ANY($2::text[]) ORDER BY position`, [stateId, recordIds]);
+      return rows.map(row => row.record);
+    }
     return list((await client.query(`SELECT COALESCE((SELECT json_agg(item) FROM jsonb_array_elements(COALESCE(data -> 'bioRecords','[]'::jsonb)) AS records(item)
       WHERE item ->> 'id' = ANY($2::text[])), '[]'::json) AS loss_linked_bio_records FROM app_state WHERE id=$1`, [stateId, recordIds])).rows[0]?.loss_linked_bio_records);
   }
@@ -154,7 +161,10 @@ export function createStockLossService(deps) {
       if (!idempotent && reasonBefore !== input.expectedReason) fail("损耗原因已被修改，请刷新后核对", 409, "LOSS_REASON_STALE");
       const rows = (await client.query(`SELECT
         COALESCE((SELECT json_agg(json_build_object('record', item, 'index', ordinality-1)) FROM jsonb_array_elements(COALESCE(data -> 'stock','[]'::jsonb)) WITH ORDINALITY AS records(item,ordinality) WHERE item ->> 'id'=$2), '[]'::json) AS loss_reason_stock,
-        COALESCE((SELECT json_agg(json_build_object('record', item, 'index', ordinality-1)) FROM jsonb_array_elements(COALESCE(data -> 'bioRecords','[]'::jsonb)) WITH ORDINALITY AS records(item,ordinality) WHERE $3 <> '' AND item ->> 'id'=$3), '[]'::json) AS loss_reason_bio,
+        COALESCE((${detachedHistory
+          ? `SELECT json_agg(json_build_object('record', record, 'position', position::text) ORDER BY position)
+             FROM app_bio_records WHERE state_id=$1 AND $3 <> '' AND record ->> 'id'=$3`
+          : `SELECT json_agg(json_build_object('record', item, 'index', ordinality-1)) FROM jsonb_array_elements(COALESCE(data -> 'bioRecords','[]'::jsonb)) WITH ORDINALITY AS records(item,ordinality) WHERE $3 <> '' AND item ->> 'id'=$3`}), '[]'::json) AS loss_reason_bio,
         (SELECT count(*) FROM jsonb_array_elements(COALESCE(data -> 'lossRecords','[]'::jsonb)) AS records(item) WHERE item ->> 'stockItemId'=$2) AS loss_reason_count
         FROM app_state WHERE id=$1`, [stateId, text(current.stockItemId), text(current.sourceBioRecordId)])).rows[0] ?? {};
       const stockRows = list(rows.loss_reason_stock), bioRows = list(rows.loss_reason_bio);
@@ -176,7 +186,9 @@ export function createStockLossService(deps) {
       }
       if (bioRows.length) {
         const changed = { ...bioRows[0].record, text: lossBioText(updated, bioRows[0].record.lossReasonSupplement === true), reasonUpdatedBy: operator, reasonUpdatedAt: changedAt };
-        await replaceByIndex(client, "bioRecords", Number(bioRows[0].index), changed); bioRecordUpdates.push(changed);
+        if (detachedHistory) await updateHistory(client, stateId, Number(bioRows[0].position), changed);
+        else await replaceByIndex(client, "bioRecords", Number(bioRows[0].index), changed);
+        bioRecordUpdates.push(changed);
       } else {
         updated.sourceBioRecordId = createId("bio");
         const supplement = { id: updated.sourceBioRecordId, siteId: recordSiteId, stockItemId: current.stockItemId, date: nowLocal(), text: lossBioText(updated, true), photos: [], videos: [],

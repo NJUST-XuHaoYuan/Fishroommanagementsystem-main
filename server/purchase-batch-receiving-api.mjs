@@ -2,6 +2,7 @@ import { normalizePackingInput, planPackingAssignment, packingSnapshot } from '.
 import { normalizeDirectIntakeInput, planBatchDirectIntake, directIntakeBlockedReason } from './purchase-batch-direct-intake.mjs';
 import { normalizeReceivingInput, planBatchReceiving, receivingDigest, receivingSnapshot, receivingFail } from './purchase-batch-receiving-rules.mjs';
 import { refreshBatchStockCounts } from './batch-stock-counts.mjs';
+import { appendHistory, detachedHistory } from './bio-storage.mjs';
 const list=value=>Array.isArray(value)?value:[];
 const fail=receivingFail;
 const snapshot=(state,batch,permissions)=>({...receivingSnapshot(state,batch,permissions),intakeMode:batch.intakeMode==='direct'?'direct':'manifest',directIntakeAllowed:!directIntakeBlockedReason(state,batch),directIntakeBlockedReason:directIntakeBlockedReason(state,batch)});
@@ -57,7 +58,11 @@ export function createBatchReceivingHandler({pool,stateId,readBody,sendJson,refr
    const saved=refreshBatchStockCounts([mutation.batch],stock.filter(item=>item.batchId===batchId))[0];
    const batches=list(state.batches).map(b=>b.id===batchId?saved:b);
    await client.query("UPDATE app_state SET data=jsonb_set(jsonb_set(data,'{stock}',$2::jsonb,true),'{batches}',$3::jsonb,true),updated_at=now() WHERE id=$1",[stateId,JSON.stringify(stock),JSON.stringify(batches)]);
-   for(const key of ['bioRecords','lossRecords']) if(mutation[key].length) await client.query(`UPDATE app_state SET data=jsonb_set(data,'{${key}}',COALESCE(data -> '${key}','[]'::jsonb) || $2::jsonb,true),updated_at=now() WHERE id=$1`,[stateId,JSON.stringify(mutation[key])]);
+   for(const key of ['bioRecords','lossRecords']) {
+    if(!mutation[key].length) continue;
+    if(detachedHistory && key==='bioRecords') await appendHistory(client,stateId,mutation[key]);
+    else await client.query(`UPDATE app_state SET data=jsonb_set(data,'{${key}}',COALESCE(data -> '${key}','[]'::jsonb) || $2::jsonb,true),updated_at=now() WHERE id=$1`,[stateId,JSON.stringify(mutation[key])]);
+   }
    await client.query(`UPDATE app_state SET data=jsonb_set(data,'{operationLogs}',(
     SELECT COALESCE(json_agg(entry ORDER BY ordering),'[]'::json)::jsonb FROM (
      SELECT $2::jsonb AS entry,0::bigint AS ordering UNION ALL

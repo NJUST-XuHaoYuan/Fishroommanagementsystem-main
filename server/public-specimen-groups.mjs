@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { detachedHistory } from "./bio-storage.mjs";
 
 // Hash complete JSON history in Postgres so the compact catalog projection does
 // not start transferring every text-only maintenance record to the API process.
@@ -12,7 +13,9 @@ export const PUBLIC_SPECIMEN_HISTORY_SQL = `COALESCE((
         (record_item - 'id' - 'stockItemId')::text, E'\\n'
         ORDER BY (record_item - 'id' - 'stockItemId')::text
       ), 'UTF8')), 'hex') AS digest
-    FROM jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record_item)
+    FROM ${detachedHistory
+      ? "(SELECT record AS record_item FROM app_bio_records WHERE state_id=$1) AS records"
+      : "jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS records(record_item)"}
     WHERE COALESCE(record_item ->> 'stockItemId', '') <> ''
     GROUP BY record_item ->> 'stockItemId'
   ) AS history

@@ -1,4 +1,5 @@
 import { stockFeeding } from "./stock-condition.mjs";
+import { detachedHistory } from "./bio-storage.mjs";
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
@@ -83,7 +84,9 @@ export function createMobileMaintenanceHistoryHandler({ pool, stateId, sendJson,
               OR (jsonb_typeof(entry -> 'inheritedTankGroupIds') = 'array' AND entry -> 'inheritedTankGroupIds' ? $6))
           UNION ALL
           SELECT 'fish' AS kind, entry FROM source,
-            LATERAL jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(entry)
+            ${detachedHistory
+              ? "(SELECT record AS entry FROM app_bio_records WHERE state_id=$1) AS bio_rows"
+              : "LATERAL jsonb_array_elements(COALESCE(data -> 'bioRecords', '[]'::jsonb)) AS bio_rows(entry)"}
           WHERE $7::text = '' AND ($2::text = '' OR entry ->> 'stockItemId' = $2)
             AND ($2::text <> '' OR COALESCE(entry ->> 'sourceType', 'manual') IN ('manual', ''))
             AND (($4 = '' AND $6 = '') OR COALESCE(entry ->> 'bucketNo', '') = '')

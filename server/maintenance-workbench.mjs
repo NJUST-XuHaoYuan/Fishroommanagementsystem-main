@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { detachedHistory } from "./bio-storage.mjs";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { projectedShippedOutStockIds } from "./shipment-inventory-integrity.mjs";
 import { isStockInTransfer } from "./stock-transfer-rules.mjs";
@@ -359,7 +360,10 @@ export function createMaintenanceWorkbenchHandler({ pool, stateId, readBody, sen
           const collection = recordCollections[body.completion.kind];
           if (!collection) fail("请选择有效的执行记录类型");
           const recordId = string(body.completion.recordId, "执行记录", 120, true);
-          const records = (await client.query(`SELECT record AS maintenance_completion_record
+          const records = (await client.query(detachedHistory && collection === "bioRecords"
+            ? `SELECT record AS maintenance_completion_record FROM app_bio_records
+               WHERE state_id=$1 AND record->>'id'=$2 ORDER BY position LIMIT 2`
+            : `SELECT record AS maintenance_completion_record
             FROM app_state CROSS JOIN LATERAL jsonb_array_elements(COALESCE(data->'${collection}','[]'::jsonb)) record
             WHERE id=$1 AND record->>'id'=$2 LIMIT 2`, [stateId, recordId])).rows;
           if (records.length !== 1) fail("执行记录不存在或编号不唯一", 409, "MAINTENANCE_COMPLETION_RECORD_INVALID");

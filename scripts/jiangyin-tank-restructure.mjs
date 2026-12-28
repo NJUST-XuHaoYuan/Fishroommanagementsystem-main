@@ -4,6 +4,10 @@ import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+// The maintenance script may be copied to the database host on its own.
+const detachedHistory = process.env.FISHROOM_BIO_STORAGE === 'records';
+const snapshotSource = detachedHistory ? 'app_state_history' : 'app_state';
+const collectionSource = key => key === 'bioRecords' ? snapshotSource : 'app_state';
 export const MIGRATION_ID = 'jiangyin-room-to-waterbody-20261128-v1';
 const EXPECTED_ROOM_IDS = ['group-rbtduba3','group-k7jcv64d','group-te0kzlak','group-pjdacjtn','group-espiothr','group-uk3wemf2','group-t0d0eyq8','group-poyj14js','group-7r7kr6rm','group-4fkru97w','group-f6leqri2','group-n4875ygr'];
 const list = value => Array.isArray(value) ? value : [];
@@ -43,14 +47,14 @@ export function planJiangyinTankGroups(tankGroups, { enforceProductionShape = tr
 }
 
 async function rootHashes(client) {
-  const rows = (await client.query("SELECT key,md5(value::text) hash FROM app_state,LATERAL jsonb_each(data) e(key,value) WHERE id='main' ORDER BY key")).rows;
+  const rows = (await client.query(`SELECT key,md5(value::text) hash FROM ${snapshotSource},LATERAL jsonb_each(data) e(key,value) WHERE id='main' ORDER BY key`)).rows;
   return Object.fromEntries(rows.map(row => [row.key,row.hash]));
 }
 async function historyFingerprint(client, key) {
   assert(['bioRecords','lossRecords'].includes(key));
   return (await client.query(`SELECT count(*)::int count,count(DISTINCT entry->>'id')::int distinct_ids,
     md5(COALESCE(json_agg(entry-'tankGroupId' ORDER BY ordinality),'[]'::json)::text) content_without_group
-    FROM app_state,LATERAL jsonb_array_elements(data->'${key}') WITH ORDINALITY r(entry,ordinality) WHERE id='main'`)).rows[0];
+    FROM ${collectionSource(key)},LATERAL jsonb_array_elements(data->'${key}') WITH ORDINALITY r(entry,ordinality) WHERE id='main'`)).rows[0];
 }
 async function summarize(client, plan) {
   const gids=plan.oldRoomIds, subs=plan.mapping.map(row=>row.subTankId), result={};
@@ -60,7 +64,7 @@ async function summarize(client, plan) {
       count(*) FILTER(WHERE COALESCE(entry->>'siteId','')<>'jiangyin')::int non_jiangyin,
       count(*) FILTER(WHERE entry->>'tankGroupId'=ANY($3::text[]))::int empty_room_refs,
       count(*) FILTER(WHERE jsonb_typeof(entry->'syncedStockItemIds')='array')::int frozen
-      FROM app_state,LATERAL jsonb_array_elements(data->'${key}') entry WHERE id='main' AND entry->>'tankGroupId'=ANY($1::text[])`,[gids,subs,plan.emptyRoomIds])).rows[0];
+      FROM ${collectionSource(key)},LATERAL jsonb_array_elements(data->'${key}') entry WHERE id='main' AND entry->>'tankGroupId'=ANY($1::text[])`,[gids,subs,plan.emptyRoomIds])).rows[0];
     assert.equal(result[key].non_jiangyin,0,`${key}: unexpected site`);
     assert.equal(result[key].empty_room_refs,0,`${key}: empty room has history`);
   }
@@ -70,7 +74,7 @@ async function summarize(client, plan) {
   assert.equal(result.bioRecords.total,result.bioRecords.known_sub,'Unresolvable historical bio compartment');
   // Preserve unknown, deleted historical compartments in loss records; never infer from current fish location.
   for(const key of ['bioRecords','lossRecords']){
-    const pairs=(await client.query(`SELECT count(*)::int paired FROM app_state,LATERAL jsonb_array_elements(data->'${key}') entry WHERE id='main'
+    const pairs=(await client.query(`SELECT count(*)::int paired FROM ${collectionSource(key)},LATERAL jsonb_array_elements(data->'${key}') entry WHERE id='main'
       AND EXISTS(SELECT 1 FROM jsonb_array_elements($1::jsonb) map WHERE map->>'oldGroupId'=entry->>'tankGroupId' AND map->>'subTankId'=entry->>'subTankId')`,[JSON.stringify(plan.mapping)])).rows[0].paired;
     assert.equal(pairs,result[key].known_sub,`${key}: historical group/compartment pair mismatch`);result[key].paired=pairs;
   }
@@ -105,11 +109,17 @@ export async function runJiangyinTankMigration({ apply = false } = {}) {
       buckets:plan.mapping.filter(row=>row.bucket).length,removedEmptyRooms:plan.emptyRoomIds,summary,mapping:plan.mapping,beforeHashes:before,
       bioBefore,lossBefore,planSha256:createHash('sha256').update(JSON.stringify(plan)).digest('hex')};
     if(!apply){await c.query('COMMIT');return report;}
-    await c.query("INSERT INTO app_state_manual_backups(backup_id,reason,data) SELECT $1,$2,data FROM app_state WHERE id='main'",[MIGRATION_ID,'江阴房间/缸组层级更正：同事务完整原库快照，保留子缸ID与原房间历史']);
+    await c.query(`INSERT INTO app_state_manual_backups(backup_id,reason,data) SELECT $1,$2,data FROM ${snapshotSource} WHERE id='main'`,[MIGRATION_ID,'江阴房间/缸组层级更正：同事务完整原库快照，保留子缸ID与原房间历史']);
     await c.query("CREATE TEMP TABLE jy_tank_mapping(old_group_id text,sub_id text PRIMARY KEY,new_group_id text) ON COMMIT DROP");
     await c.query("INSERT INTO jy_tank_mapping SELECT row->>'oldGroupId',row->>'subTankId',row->>'newGroupId' FROM jsonb_array_elements($1::jsonb) row",[JSON.stringify(plan.mapping)]);
     // One large field per write avoids multiplying full-state JSONB copies in memory.
-    for(const key of ['bioRecords','lossRecords'])await c.query(`UPDATE app_state SET data=jsonb_set(data,'{${key}}',(
+    if(detachedHistory) {
+      const result=await c.query(`UPDATE app_bio_records b
+        SET record=jsonb_set(b.record,'{tankGroupId}',to_jsonb(m.new_group_id),false)
+        FROM jy_tank_mapping m WHERE b.state_id='main' AND m.old_group_id=b.record->>'tankGroupId' AND m.sub_id=b.record->>'subTankId'`);
+      assert.equal(result.rowCount,summary.bioRecords.paired,'Unexpected count of amended fish records');
+    }
+    for(const key of detachedHistory?['lossRecords']:['bioRecords','lossRecords'])await c.query(`UPDATE app_state SET data=jsonb_set(data,'{${key}}',(
       SELECT COALESCE(json_agg(CASE WHEN m.new_group_id IS NULL THEN entry ELSE jsonb_set(entry,'{tankGroupId}',to_jsonb(m.new_group_id),false) END ORDER BY ordinality),'[]'::json)::jsonb
       FROM jsonb_array_elements(data->'${key}') WITH ORDINALITY r(entry,ordinality)
       LEFT JOIN jy_tank_mapping m ON m.old_group_id=entry->>'tankGroupId' AND m.sub_id=entry->>'subTankId'
@@ -123,7 +133,7 @@ export async function runJiangyinTankMigration({ apply = false } = {}) {
     for(const key of Object.keys(before))if(!allowed.has(key))assert.equal(after[key],before[key],`${key} unexpectedly changed`);
     assert.deepEqual(await historyFingerprint(c,'bioRecords'),bioBefore,'Fish history altered beyond group reference');
     assert.deepEqual(await historyFingerprint(c,'lossRecords'),lossBefore,'Loss history altered beyond group reference');
-    const remaining=await c.query("SELECT count(*)::int count FROM app_state,LATERAL jsonb_array_elements(data->'bioRecords') entry WHERE id='main' AND entry->>'tankGroupId'=ANY($1::text[])",[plan.oldRoomIds]);assert.equal(remaining.rows[0].count,0);
+    const remaining=await c.query(`SELECT count(*)::int count FROM ${snapshotSource},LATERAL jsonb_array_elements(data->'bioRecords') entry WHERE id='main' AND entry->>'tankGroupId'=ANY($1::text[])`,[plan.oldRoomIds]);assert.equal(remaining.rows[0].count,0);
     const remainingLoss=(await c.query("SELECT entry->>'id' id FROM app_state,LATERAL jsonb_array_elements(data->'lossRecords') entry WHERE id='main' AND entry->>'tankGroupId'=ANY($1::text[]) ORDER BY entry->>'id'",[plan.oldRoomIds])).rows.map(row=>row.id);
     assert.deepEqual(remainingLoss,summary.unmappedLossRecordIds,'Unmapped historical loss set changed');
     const persisted=(await c.query("SELECT data->'tankGroups' groups FROM app_state WHERE id='main'")).rows[0].groups;

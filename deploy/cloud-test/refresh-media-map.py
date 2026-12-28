@@ -7,6 +7,19 @@ import subprocess
 import tempfile
 
 ROOT = Path('/home/ubuntu/fishroom-cloud-test/private/media')
+# The host timer does not inherit the backend container's environment. Select
+# the snapshot while holding a read lock across any storage migration/rollback.
+READ_STATE = rb"""
+BEGIN READ ONLY;
+LOCK TABLE public.app_state IN ACCESS SHARE MODE;
+SELECT to_regclass('public.app_state_history') IS NOT NULL AS detached \gset
+\if :detached
+  SELECT data FROM public.app_state_history WHERE id='main';
+\else
+  SELECT data FROM public.app_state WHERE id='main';
+\endif
+COMMIT;
+"""
 SIGNER = r'''
 const COS = require('cos-nodejs-sdk-v5');
 const fs = require('fs');
@@ -47,9 +60,9 @@ def collect_urls(value, result):
 
 def main():
     os.umask(0o077)
-    raw = subprocess.check_output(['docker', 'exec', 'fishroom-cloud-test-database', 'psql',
-                                  '-U', 'fishroom_test', '-d', 'fishroom_test', '-Atc',
-                                  "SELECT data FROM app_state WHERE id='main'"])
+    raw = subprocess.check_output(['docker', 'exec', '-i', 'fishroom-cloud-test-database', 'psql',
+                                  '-U', 'fishroom_test', '-d', 'fishroom_test', '-XqAt',
+                                  '-v', 'ON_ERROR_STOP=1'], input=READ_STATE)
     sources = set()
     collect_urls(json.loads(raw), sources)
     if len(sources) > 50000:

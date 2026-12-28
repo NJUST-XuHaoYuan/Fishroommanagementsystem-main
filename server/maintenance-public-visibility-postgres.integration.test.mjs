@@ -3,22 +3,26 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import vm from "node:vm";
+import { detachedHistory } from "./bio-storage.mjs";
 import { PUBLIC_BATCH_ARRIVALS_SQL } from "./public-catalog-arrivals.mjs";
 import { PUBLIC_SPECIMEN_HISTORY_SQL } from "./public-specimen-groups.mjs";
 
 const source = readFileSync(new URL("./local-server.mjs", import.meta.url), "utf8");
+// Evaluate the route's actual template, including the history storage branch.
+const renderSql = template => vm.runInNewContext(template, {
+  detachedHistory, PUBLIC_BATCH_ARRIVALS_SQL, PUBLIC_SPECIMEN_HISTORY_SQL,
+});
 const route = path => {
   const start = source.indexOf(`if (url.pathname === "${path}" && req.method === "GET") {`);
   assert(start >= 0, `${path} route found`);
   const body = source.slice(start);
   const match = body.match(/`(WITH source AS (?:NOT )?MATERIALIZED[\s\S]*?FROM source)`/);
   assert(match, `${path} projection found`);
-  return match[1].replace("${PUBLIC_BATCH_ARRIVALS_SQL}", PUBLIC_BATCH_ARRIVALS_SQL)
-    .replace("${PUBLIC_SPECIMEN_HISTORY_SQL}", PUBLIC_SPECIMEN_HISTORY_SQL);
+  return renderSql(match[0]);
 };
 const catalogSql = route("/api/public/catalog");
 const detailSql = route("/api/public/bio-records");
-const timelineSql = source.match(/`(SELECT revision::text AS version, COALESCE\(\([\s\S]*?AS visible_timeline\s+FROM app_state WHERE id = \$1 AND revision::text = \$3)`/)[1];
+const timelineSql = renderSql(source.match(/`(SELECT revision::text AS version, COALESCE\(\([\s\S]*?AS visible_timeline\s+FROM app_state WHERE id = \$1 AND revision::text = \$3)`/)[0]);
 const literal = value => `'${String(value).replaceAll("'", "''")}'`;
 const bio = (id, extra = {}) => ({ id, stockItemId: "fish-a", date: "2026-12-01T09:00:00", text: id, photos: [], videos: [], ...extra });
 const records = [
@@ -59,6 +63,11 @@ test("real PostgreSQL public projections omit hidden records before media select
   const sql = `BEGIN;
     CREATE TEMP TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, revision bigint DEFAULT 1) ON COMMIT DROP;
     INSERT INTO app_state (id,data) VALUES ('visibility-test',${literal(JSON.stringify(data))}::jsonb);
+    ${detachedHistory ? `
+      CREATE TEMP TABLE app_bio_records (state_id text, position bigint, record jsonb) ON COMMIT DROP;
+      INSERT INTO app_bio_records
+        SELECT id, i, value FROM app_state, jsonb_array_elements(data->'bioRecords') WITH ORDINALITY AS rows(value, i);
+      UPDATE app_state SET data=data-'bioRecords';` : ""}
     PREPARE visibility_catalog(text) AS SELECT jsonb_build_object('kind','catalog','projection',to_jsonb(p)) FROM (${catalogSql}) p;
     PREPARE visibility_detail(text,text) AS SELECT jsonb_build_object('kind','detail','projection',to_jsonb(p)) FROM (${detailSql}) p;
     PREPARE visibility_timeline(text,text,text) AS SELECT jsonb_build_object('kind','timeline','records',visible_timeline) FROM (${timelineSql}) p;
@@ -67,7 +76,9 @@ test("real PostgreSQL public projections omit hidden records before media select
     EXECUTE visibility_timeline('visibility-test','fish-a','1');
     UPDATE app_state SET revision=2 WHERE id='visibility-test';
     EXECUTE visibility_timeline('visibility-test','fish-a','1');
-    SELECT jsonb_build_object('kind','internal','records',data->'bioRecords') FROM app_state WHERE id='visibility-test';
+    SELECT jsonb_build_object('kind','internal','records',${detachedHistory
+      ? "(SELECT jsonb_agg(record ORDER BY position) FROM app_bio_records WHERE state_id=app_state.id)"
+      : "data->'bioRecords'"}) FROM app_state WHERE id='visibility-test';
     ROLLBACK;`;
   const output = String(execFileSync("docker", ["exec", "-i", process.env.FISHROOM_TEST_POSTGRES_CONTAINER, "sh", "-c",
     'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At'], { input: sql }));

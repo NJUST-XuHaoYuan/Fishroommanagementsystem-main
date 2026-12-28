@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
+import { detachedHistory } from './bio-storage.mjs';
 
 // Optional SQL integration against a caller-selected disposable Postgres container.
 // Every write targets a transaction-local TEMP app_state shadow, never application data.
@@ -12,7 +14,7 @@ const route = source.slice(start, end);
 const projection = route.match(/`(SELECT parts\.sites[\s\S]*?matching_water_records[\s\S]*?WHERE id = \$1)`/)[1];
 const mutation = route.match(/`(UPDATE app_state SET data = data \|\|[\s\S]*?WHERE id = \$1)`/)[1];
 const historySource = readFileSync(new URL('./mobile-maintenance-history.mjs', import.meta.url), 'utf8');
-const history = historySource.match(/`(WITH source AS MATERIALIZED[\s\S]*?AS history_rows)`/)[1];
+const history = runInNewContext(historySource.match(/`WITH source AS MATERIALIZED[\s\S]*?AS history_rows`/)[0], { detachedHistory });
 const literal = value => `'${String(value).replaceAll("'", "''")}'`;
 
 test('water save projects target, keeps unrelated large arrays and appends one bounded audit', () => {
@@ -43,9 +45,19 @@ test('real PostgreSQL executes locked target projection, create/update/delete an
     values: [{ parameterId: 'orp', parameterName: 'ORP', unit: 'mV', precision: 0, value: -10, testMethod: '仪器' },
       { parameterId: 'nitrate', parameterName: '硝酸盐', unit: 'mg/L', precision: 1, value: 0.01 }], photos: [], videos: [] };
   const changed = { ...record, notes: 'changed' };
+  const detach = detachedHistory ? `
+    CREATE TEMP TABLE app_bio_records (state_id text, position bigint, record jsonb, PRIMARY KEY(state_id,position)) ON COMMIT DROP;
+    INSERT INTO app_bio_records SELECT id, ordinality, value FROM app_state,
+      LATERAL jsonb_array_elements(data->'bioRecords') WITH ORDINALITY;
+    UPDATE app_state SET data=data-'bioRecords';
+    ALTER TABLE app_state ADD CHECK (NOT (data ? 'bioRecords'));` : '';
+  const snapshot = detachedHistory
+    ? "data || jsonb_build_object('bioRecords', (SELECT jsonb_agg(record ORDER BY position) FROM app_bio_records WHERE state_id='test'))"
+    : 'data';
   const sql = `BEGIN;
     CREATE TEMP TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz DEFAULT now()) ON COMMIT DROP;
     INSERT INTO app_state (id,data) VALUES ('test', ${literal(JSON.stringify(base))}::jsonb);
+    ${detach}
     SELECT 1 FROM app_state WHERE id='test' FOR UPDATE;
     PREPARE water_read(text,text) AS ${projection};
     PREPARE water_mutation(text,integer,jsonb,text,jsonb,integer) AS ${mutation};
@@ -54,9 +66,9 @@ test('real PostgreSQL executes locked target projection, create/update/delete an
     EXECUTE water_read('test','water');
     EXECUTE water_mutation('test',1,${literal(JSON.stringify(changed))}::jsonb,'update','{"id":"updated"}',1);
     EXECUTE own_history('test','','nanjing','s',10,'g','','',0);
-    SELECT jsonb_build_object('marker','before_delete','data',data) FROM app_state WHERE id='test';
+    SELECT jsonb_build_object('marker','before_delete','data',${snapshot}) FROM app_state WHERE id='test';
     EXECUTE water_mutation('test',1,'null'::jsonb,'delete','{"id":"deleted"}',1);
-    SELECT jsonb_build_object('marker','after_delete','data',data) FROM app_state WHERE id='test';
+    SELECT jsonb_build_object('marker','after_delete','data',${snapshot}) FROM app_state WHERE id='test';
     ROLLBACK;`;
   const output = String(execFileSync('docker', ['exec', '-i', process.env.FISHROOM_TEST_POSTGRES_CONTAINER, 'sh', '-c',
     'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At'], { input: sql }));

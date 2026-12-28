@@ -1,3 +1,5 @@
+import { historyRead } from "./bio-storage.mjs";
+
 // app_state is one large TOASTed JSONB value. Repeating data -> 'key'
 // decompresses the whole row once per key. Extract sibling fields together.
 export function stateProjection(keys) {
@@ -5,7 +7,8 @@ export function stateProjection(keys) {
     throw new Error("Invalid state projection");
   }
   const columns = keys.map(key => `"${key}" jsonb`).join(", ");
-  return `FROM app_state CROSS JOIN LATERAL jsonb_to_record(data) AS fields(${columns}) WHERE id = $1`;
+  const sql = `FROM app_state CROSS JOIN LATERAL jsonb_to_record(data) AS fields(${columns}) WHERE id = $1`;
+  return keys.includes("bioRecords") ? historyRead(sql) : sql;
 }
 
 // Only application connections opt in. Existing rows keep their format until

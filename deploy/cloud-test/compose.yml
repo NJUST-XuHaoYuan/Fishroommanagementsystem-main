@@ -50,6 +50,8 @@ services:
       PORT: 8787
       NODE_ENV: production
       AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:?Generate an independent test session secret}
+      FISHROOM_REDIS_URL: ${FISHROOM_REDIS_URL:-}
+      FISHROOM_BIO_STORAGE: ${FISHROOM_BIO_STORAGE:-inline}
       PERSONNEL_DATA_KEYRING_JSON: ${PERSONNEL_DATA_KEYRING_JSON:?Copied encrypted data needs its keyring}
       AUTH_COOKIE_SECURE: "true"
       PGHOST: database

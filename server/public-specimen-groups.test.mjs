@@ -57,8 +57,9 @@ test("Postgres compares full histories, ignores identity only, and rejects dupli
   records.push({ ...base, stockItemId: "with-older", id: "older", date: "2026-07-30", photos: [], videos: [], text: "Text-only treatment" });
   changed.forEach((change, index) => records.push({ ...base, ...change, stockItemId: `different-${index}`, id: `different-${index}` }));
   records.push({ ...base, stockItemId: "duplicate", id: "duplicate" }, { ...base, stockItemId: "duplicate", id: "duplicate" });
-  const sql = `WITH source AS (SELECT '${JSON.stringify({ bioRecords: records }).replaceAll("'", "''")}'::jsonb AS data)
-    SELECT ${PUBLIC_SPECIMEN_HISTORY_SQL} FROM source;`;
+  const sql = `WITH source AS (SELECT '${JSON.stringify({ bioRecords: records }).replaceAll("'", "''")}'::jsonb AS data),
+    app_bio_records AS (SELECT 'fixture'::text AS state_id, record FROM source, jsonb_array_elements(data->'bioRecords') record)
+    SELECT ${PUBLIC_SPECIMEN_HISTORY_SQL.replace("$1", "'fixture'")} FROM source;`;
   const result = execFileSync("docker", ["exec", "-i", process.env.FISHROOM_TEST_POSTGRES_CONTAINER,
     "sh", "-c", 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At'], { input: sql });
   const digests = JSON.parse(String(result));

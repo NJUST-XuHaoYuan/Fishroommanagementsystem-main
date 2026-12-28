@@ -1,4 +1,5 @@
 import { hasOffTankTreatment, normalizeTreatmentBucket } from "./off-tank-treatment.mjs";
+import { detachedHistory } from "./bio-storage.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -116,7 +117,7 @@ const bucketQuery = `
   WITH source AS (
     SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel, data -> 'tankGroups' AS tank_groups,
            data -> 'stock' AS stock, data -> 'orders' AS orders, data -> 'shipments' AS shipments,
-           data -> 'bioRecords' AS bio_records, data -> 'products' AS products
+           ${detachedHistory ? "" : "data -> 'bioRecords' AS bio_records,"} data -> 'products' AS products
     FROM app_state WHERE id = $1
   )
   SELECT sites, personnel, tank_groups,
@@ -129,7 +130,9 @@ const bucketQuery = `
     CASE WHEN $3::boolean THEN
       (SELECT jsonb_agg(jsonb_build_object('id', p -> 'id', 'name', p -> 'name')) FROM jsonb_array_elements(products) AS goods(p))
     END AS products,
-    (SELECT jsonb_agg(entry) FROM jsonb_array_elements(bio_records) AS history(entry)
+    (SELECT ${detachedHistory
+       ? "jsonb_agg(entry ORDER BY position) FROM (SELECT record AS entry, position FROM app_bio_records WHERE state_id=$1) AS history"
+       : "jsonb_agg(entry) FROM jsonb_array_elements(bio_records) AS history(entry)"}
        WHERE entry ->> 'siteId' = $2 AND NULLIF(entry ->> 'bucketNo', '') IS NOT NULL
          AND ($3::boolean OR entry ->> 'bucketRecordScope' = 'all')) AS bio_records
   FROM source`;
