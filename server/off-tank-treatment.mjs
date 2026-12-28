@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendHistory, detachedHistory } from "./bio-storage.mjs";
+import { readTreatmentState, saveLockedMaintenance, treatmentReplayLog } from "./maintenance-stock-storage.mjs";
+import { clientErrorText } from "./runtime-metrics.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -106,7 +108,8 @@ export function createOffTankTreatmentHandler({ pool, stateId, readBody, sendJso
       const stockItemId = text(req.method === "GET" ? url.searchParams.get("stockItemId") : input.stockItemId);
       if (!stockItemId || stockItemId.length > 160) fail("请选择有效鱼只");
       client = await pool.connect(); await client.query("BEGIN");
-      const state = (await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId])).rows[0]?.data || {};
+      const snapshot = detachedHistory ? await readTreatmentState(client, stateId, stockItemId, req.method === "POST") : null;
+      const state = snapshot?.state ?? (await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId])).rows[0]?.data ?? {};
       refreshAuth(req, state); requirePermission(req, "daily", "update");
       const matches = list(state.stock).filter(item => text(item.id) === stockItemId);
       if (matches.length !== 1) fail("鱼只已删除或编号不唯一，请刷新", 409, "OFF_TANK_STALE");
@@ -132,8 +135,10 @@ export function createOffTankTreatmentHandler({ pool, stateId, readBody, sendJso
         : list(state.bioRecords).find(record => record.sourceType === "offTankTreatment" && record.operator === operator && record.clientMutationId === clientMutationId);
       if (replay) {
         if (replay.mutationDigest !== digest) fail("操作编号已使用，请重新提交", 409, "OFF_TANK_STALE");
+        const operationLog = detachedHistory ? await treatmentReplayLog(client, stateId, replay.operationLogId)
+          : list(state.operationLogs).find(log => log.id === replay.operationLogId) || null;
         await client.query("COMMIT"); sendJson(req, res, 200, { ok: true, idempotent: true, stockItem: safe(current), bioRecord: replay,
-          operationLog: list(state.operationLogs).find(log => log.id === replay.operationLogId) || null }); return true;
+          operationLog }); return true;
       }
       if (text(current.offTankTreatmentRevision) !== input.expectedRevision || text(current.subTankId) !== input.expectedSubTankId) fail("鱼只位置或治疗信息已变化，请刷新后核对", 409, "OFF_TANK_STALE");
       const active = hasOffTankTreatment(current);
@@ -168,16 +173,22 @@ export function createOffTankTreatmentHandler({ pool, stateId, readBody, sendJso
       }
       bioRecord = { ...bioRecord, clientMutationId, mutationDigest: digest, operationLogId: logId };
       const operationLog = { id: logId, time: now, operator, module: "日常管理", action: "缸外治疗", detail: `${text(current.code) || stockItemId}：${bioRecord.text}`, maintenanceSiteIds: [siteId] };
-      const nextState = { ...state, stock: list(state.stock).map(item => text(item.id) === stockItemId ? stockItem : item),
-        operationLogs: [operationLog, ...list(state.operationLogs)].slice(0, maxOperationLogs) };
-      if (detachedHistory) await appendHistory(client, stateId, [bioRecord]);
-      else nextState.bioRecords = [...list(state.bioRecords), bioRecord];
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(nextState)]);
+      if (detachedHistory) {
+        await appendHistory(client, stateId, [bioRecord]);
+        await saveLockedMaintenance(client, stateId, { kind: "treatment", version: snapshot.version,
+          operationLog, maxOperationLogs, correction: { stock: { index: snapshot.indexOf(current), record: stockItem } } });
+      } else {
+        const nextState = { ...state, stock: list(state.stock).map(item => text(item.id) === stockItemId ? stockItem : item),
+          operationLogs: [operationLog, ...list(state.operationLogs)].slice(0, maxOperationLogs),
+          bioRecords: [...list(state.bioRecords), bioRecord] };
+        await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(nextState)]);
+      }
       await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, stockItem: safe(stockItem), bioRecord, operationLog });
     } catch (error) {
       await client?.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, error.statusCode || 400, { ok: false, error: error.message, code: error.code || "OFF_TANK_INVALID",
+      sendJson(req, res, error.statusCode || 400, { ok: false, error: clientErrorText(error) || "缸外治疗保存失败",
+        code: (error.statusCode && error.code) || "OFF_TANK_INVALID",
         ...(error.occupants ? { occupants: error.occupants, bucketNo: error.bucketNo } : {}) });
     } finally { client?.release(); }
     return true;

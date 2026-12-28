@@ -1,5 +1,6 @@
 import { hasOffTankTreatment, normalizeTreatmentBucket } from "./off-tank-treatment.mjs";
 import { detachedHistory } from "./bio-storage.mjs";
+import { stateProjection } from "./state-projection.mjs";
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => String(value ?? "").trim();
@@ -115,10 +116,12 @@ export function recentBucketRecords(records, siteId, bucketNo, fishById, product
 // customers, all inventory and years of records) to the Node process on each tap.
 const bucketQuery = `
   WITH source AS (
+    ${detachedHistory ? `SELECT sites, personnel, "tankGroups" AS tank_groups, stock, orders, shipments, products
+      ${stateProjection(["sites", "personnel", "tankGroups", "stock", "orders", "shipments", "products"])}` : `
     SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel, data -> 'tankGroups' AS tank_groups,
            data -> 'stock' AS stock, data -> 'orders' AS orders, data -> 'shipments' AS shipments,
-           ${detachedHistory ? "" : "data -> 'bioRecords' AS bio_records,"} data -> 'products' AS products
-    FROM app_state WHERE id = $1
+           data -> 'bioRecords' AS bio_records, data -> 'products' AS products
+    FROM app_state WHERE id = $1`}
   )
   SELECT sites, personnel, tank_groups,
     (SELECT jsonb_agg(item) FROM jsonb_array_elements(stock) AS fish(item)

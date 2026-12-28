@@ -1,4 +1,8 @@
 import { soldFishConditionNotifications } from "./sold-fish-condition-notifications.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { stateProjection } from "./state-projection.mjs";
+import { readLossTargets, saveLockedMaintenance } from "./maintenance-stock-storage.mjs";
+import { clientErrorText } from "./runtime-metrics.mjs";
 import { appendHistory, detachedHistory, updateHistory } from "./bio-storage.mjs";
 import { endOffTankTreatment, treatmentRecordLocation } from "./off-tank-treatment.mjs";
 import { normalizeMaintenanceMedia } from "./daily-log-save-rules.mjs";
@@ -62,18 +66,12 @@ export function createStockLossService(deps) {
     const { change, clientMutationId, digest } = preparedMutation;
     const operator = operatorFor(req);
     await client.query("SELECT 1 FROM app_state WHERE id=$1 FOR UPDATE", [stateId]);
-    const row = (await client.query(`SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel, data -> 'tankGroups' AS tank_groups,
-      data -> 'stock' AS stock, data -> 'batches' AS batches, data -> 'products' AS products,
-      data -> 'orders' AS orders, data -> 'shipments' AS shipments, data -> 'notifications' AS notifications,
-      COALESCE((SELECT json_agg(item) FROM jsonb_array_elements(COALESCE(data -> 'operationLogs','[]'::jsonb)) AS records(item)
-        WHERE item ->> 'operator'=$2 AND item ->> 'clientMutationId'=$3), '[]'::json) AS loss_mutation_logs,
-      COALESCE((SELECT json_agg(item) FROM jsonb_array_elements(COALESCE(data -> 'lossRecords','[]'::jsonb)) AS records(item)
-        WHERE item ->> 'stockItemId'=ANY($4::text[])), '[]'::json) AS loss_matching_records
-      FROM app_state WHERE id=$1`, [stateId, operator, clientMutationId, change.itemIds])).rows[0] ?? {};
-    const state = { sites: list(row.sites), personnel: list(row.personnel), tankGroups: list(row.tank_groups), stock: list(row.stock), batches: list(row.batches),
+    const row = await readLossTargets(client, stateId, operator, clientMutationId, change.itemIds);
+    const state = { sites: list(row.sites), personnel: list(row.personnel), tankGroups: list(row.tankGroups), stock: list(row.stock), batches: list(row.batches),
       products: list(row.products), orders: list(row.orders), notifications: list(row.notifications), shipments: list(row.shipments), operationLogs: list(row.loss_mutation_logs), lossRecords: list(row.loss_matching_records), bioRecords: [] };
     refreshAuth(req, state); requirePermission(req, "daily", "delete"); requirePermission(req, "lossRecords", "create");
-    const targets = state.stock.filter(item => change.itemIds.includes(text(item.id)));
+    const selected = new Set(change.itemIds);
+    const targets = state.stock.filter(item => selected.has(text(item.id)));
     if (targets.length !== change.itemIds.length || new Set(targets.map(item => text(item.id))).size !== targets.length) fail("库存鱼已变化，请重新核对选鱼", 409, "MAINTENANCE_STALE");
     for (const item of targets) authorizeSite(req, state, findTank(state, item.subTankId)?.group?.siteId ?? item.siteId);
     const replay = findMaintenanceMutationLog({ operationLogs: state.operationLogs, operator, clientMutationId, digest });
@@ -110,26 +108,44 @@ export function createStockLossService(deps) {
         sourceType: "stockLoss", sourceLossRecordId: record.id, operator, tankGroupId: record.tankGroupId, subTankId: record.subTankId,
         tankGroupName: record.tankGroupName, subTankName: record.subTankName, tankLocation: record.tankLocation });
     }
+    const stockUpdates = [];
     const nextStock = state.stock.map(item => {
-      if (!change.itemIds.includes(text(item.id))) return item;
+      if (!selected.has(text(item.id))) return item;
       const ended = endOffTankTreatment(item, { reason: "损耗", operator, now: createdAt, date: nowLocal(), createId });
       if (ended.bioRecord) bioRecordUpdates.push(ended.bioRecord);
-      return { ...ended.stockItem, lost: true, lossDate: date, lossReason: reason, lossProof: proof };
+      const updated = { ...ended.stockItem, lost: true, lossDate: date, lossReason: reason, lossProof: proof };
+      stockUpdates.push(updated);
+      return updated;
     });
-    const stockUpdates = nextStock.filter(item => change.itemIds.includes(text(item.id)));
     const nextBatches = refreshBatches(state.batches, nextStock), affectedBatches = new Set(targets.map(item => item.batchId));
     const batchUpdates = nextBatches.filter(batch => affectedBatches.has(batch.id));
     const operationLog = withMaintenanceMutationMetadata({ id: createId("log"), time: createdAt, operator, module: "日常管理", action: "删除记录",
       detail: `登记损耗 ${targets.length} 条${reason ? `：${reason}` : ""}`, maintenanceSiteIds: [...new Set(lossRecordUpdates.map(record => record.siteId))] },
       { clientMutationId, digest, delta: { stockUpdates, batchUpdates, bioRecordUpdates, lossRecordUpdates } });
+    // Only a linked order can produce a notice. Always load the complete
+    // inbox under this same lock before merging a new reminder.
+    if (state.orders.length) {
+      const inbox = await client.query("SELECT data -> 'notifications' AS notifications FROM app_state WHERE id=$1", [stateId]);
+      state.notifications = list(inbox.rows[0]?.notifications);
+    }
     const conditionNotices = soldFishConditionNotifications({ state, before: targets, after: stockUpdates,
       account: req.auth.account, eventId: operationLog.id, changedAt: operationLog.time });
-    await writeSmall(client, "stock", nextStock);
-    if (conditionNotices.added.length) await writeSmall(client, "notifications", conditionNotices.notifications);
-    if (batchUpdates.length) await writeSmall(client, "batches", nextBatches);
-    await append(client, "bioRecords", bioRecordUpdates);
-    await append(client, "lossRecords", lossRecordUpdates);
-    await audit(client, operationLog);
+    if (detachedHistory) {
+      const patch = { stock: nextStock };
+      if (conditionNotices.added.length) patch.notifications = conditionNotices.notifications;
+      if (batchUpdates.length) patch.batches = nextBatches.map((batch, i) =>
+        isDeepStrictEqual(batch, state.batches[i]) ? state.batches[i] : batch);
+      await appendHistory(client, stateId, bioRecordUpdates);
+      await saveLockedMaintenance(client, stateId, { kind: "loss", version: row.version, before: state, patch,
+        additions: lossRecordUpdates, operationLog, maxOperationLogs });
+    } else {
+      await writeSmall(client, "stock", nextStock);
+      if (conditionNotices.added.length) await writeSmall(client, "notifications", conditionNotices.notifications);
+      if (batchUpdates.length) await writeSmall(client, "batches", nextBatches);
+      await append(client, "bioRecords", bioRecordUpdates);
+      await append(client, "lossRecords", lossRecordUpdates);
+      await audit(client, operationLog);
+    }
     return { ok: true, idempotent: false, ...sanitizeDelta({ ...state, stock: nextStock, batches: nextBatches, lossRecords: lossRecordUpdates, bioRecords: bioRecordUpdates },
       { stockUpdates, batchUpdates, bioRecordUpdates, lossRecordUpdates }, req.auth.account), operationLog };
   }
@@ -141,10 +157,11 @@ export function createStockLossService(deps) {
       if (req.method !== "POST") fail("不支持的请求方式", 405);
       const input = normalizeLossReasonRequest(JSON.parse(await readBody(req, 64 * 1024) || "{}"));
       client = await pool.connect(); await client.query("BEGIN"); await client.query("SELECT 1 FROM app_state WHERE id=$1 FOR UPDATE", [stateId]);
-      const row = (await client.query(`SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel, data -> 'tankGroups' AS tank_groups,
-        COALESCE((SELECT json_agg(json_build_object('record', item, 'index', ordinality-1)) FROM jsonb_array_elements(COALESCE(data -> 'lossRecords','[]'::jsonb)) WITH ORDINALITY AS records(item,ordinality)
-          WHERE item ->> 'id'=$2), '[]'::json) AS loss_reason_targets FROM app_state WHERE id=$1`, [stateId, input.recordId])).rows[0] ?? {};
-      const state = { sites: list(row.sites), personnel: list(row.personnel), tankGroups: list(row.tank_groups) };
+      const row = (await client.query(`SELECT revision::text AS version, sites, personnel, "tankGroups",
+        COALESCE((SELECT json_agg(json_build_object('record', item, 'index', ordinality-1)) FROM jsonb_array_elements("lossRecords") WITH ORDINALITY AS records(item,ordinality)
+          WHERE item ->> 'id'=$2), '[]'::json) AS loss_reason_targets
+        ${stateProjection(["sites","personnel","tankGroups","lossRecords"])}`, [stateId, input.recordId])).rows[0] ?? {};
+      const state = { sites: list(row.sites), personnel: list(row.personnel), tankGroups: list(row.tankGroups) };
       refreshAuth(req, state);
       const visibleDelta = (stockUpdates, lossRecordUpdates, bioRecordUpdates, operationLog = null) => ({
         ...sanitizeDelta({ ...state, stock: stockUpdates, lossRecords: lossRecordUpdates, bioRecords: bioRecordUpdates },
@@ -182,7 +199,8 @@ export function createStockLossService(deps) {
       const stockUpdates = [], bioRecordUpdates = [];
       if (stockIsSameLoss) {
         const changed = { ...stockRows[0].record, lossReason: input.reason };
-        await replaceByIndex(client, "stock", Number(stockRows[0].index), changed); stockUpdates.push(changed);
+        if (!detachedHistory) await replaceByIndex(client, "stock", Number(stockRows[0].index), changed);
+        stockUpdates.push(changed);
       }
       if (bioRows.length) {
         const changed = { ...bioRows[0].record, text: lossBioText(updated, bioRows[0].record.lossReasonSupplement === true), reasonUpdatedBy: operator, reasonUpdatedAt: changedAt };
@@ -199,14 +217,22 @@ export function createStockLossService(deps) {
           subTankName: current.subTankName, tankLocation: current.tankLocation };
         await append(client, "bioRecords", [supplement]); bioRecordUpdates.push(supplement);
       }
-      await replaceByIndex(client, "lossRecords", Number(matches[0].index), updated);
       const operationLog = { id: createId("log"), time: changedAt, operator, module: "损耗记录", action: "修改记录",
         detail: `修改损耗原因（记录 ${current.id}，鱼只 ${current.fishCode || current.stockItemId}）：${reasonBefore || "未填写"} → ${input.reason}` };
-      await audit(client, operationLog); await client.query("COMMIT");
+      if (detachedHistory) {
+        await saveLockedMaintenance(client, stateId, { kind: "reason", version: row.version, operationLog, maxOperationLogs,
+          correction: { lossRecords: { index: Number(matches[0].index), record: updated },
+            stock: stockIsSameLoss ? { index: Number(stockRows[0].index), record: stockUpdates[0] } : null } });
+      } else {
+        await replaceByIndex(client, "lossRecords", Number(matches[0].index), updated);
+        await audit(client, operationLog);
+      }
+      await client.query("COMMIT");
       sendJson(req, res, 200, { ok: true, idempotent: false, ...visibleDelta(stockUpdates, [updated], bioRecordUpdates, operationLog) });
     } catch (error) {
       await client?.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, Number(error.statusCode ?? 400), { ok: false, code: error.code || "LOSS_REASON_FAILED", error: error.message || "损耗原因保存失败" });
+      sendJson(req, res, Number(error.statusCode ?? 400), { ok: false, code: (error.statusCode && error.code) || "LOSS_REASON_FAILED",
+        error: clientErrorText(error) || "损耗原因保存失败" });
     } finally { client?.release(); }
     return true;
   }

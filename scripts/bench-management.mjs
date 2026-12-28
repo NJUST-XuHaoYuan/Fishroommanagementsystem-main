@@ -373,6 +373,84 @@ async function stopServer() {
   }
 }
 
+async function runTreatment(i) {
+  const path = "stock/off-tank-treatment";
+  const id = "fish" + (4300 + i);
+  const inspect = path + "?stockItemId=" + id;
+  const current = await call("bucket-info", inspect);
+  assert.equal(current.stockItem.id, id);
+  assert.equal(current.treatment, null);
+  const command = { stockItemId: id, action: "start", expectedRevision: current.revision,
+    expectedSubTankId: current.stockItem.subTankId, bucketNo: String(70 + i), clientMutationId: "treat-" + i };
+  const started = await call("bucket-start", path, command);
+  assert.equal(started.stockItem.offTankTreatment.bucketNo, command.bucketNo);
+  assert.equal(started.bioRecord.publicHidden, true);
+  const replay = await call("bucket-replay", path, command);
+  assert.ok(replay.idempotent);
+  assert.deepEqual(replay.operationLog, started.operationLog);
+  const occupied = await call(null, inspect);
+  assert.ok(occupied.buckets.some(row => row.bucketNo === command.bucketNo &&
+    row.occupants.some(item => item.stockItemId === id)));
+  const boardPath = "maintenance/treatment-buckets?siteId=nanjing";
+  const board = await call("bucket-board", boardPath);
+  const detail = await call("bucket-history", boardPath + "&bucketNo=" + command.bucketNo);
+  assert.deepEqual(detail.buckets, board.buckets.filter(bucket => bucket.bucketNo === command.bucketNo));
+  assert.equal(detail.buckets.length, 1);
+  assert.ok(Array.isArray(detail.records));
+  if (i === 0) {
+    const other = await call(null, path + "?stockItemId=fish4380");
+    const conflict = await call(null, path, { ...command, stockItemId: other.stockItem.id,
+      expectedSubTankId: other.stockItem.subTankId, clientMutationId: "occupied" }, {}, 409);
+    assert.equal(conflict.code, "OFF_TANK_BUCKET_OCCUPIED");
+    assert.equal(conflict.occupants[0].stockItemId, id);
+  }
+  const ended = await call("bucket-end", path, { ...command, expectedRevision: occupied.revision,
+    action: "end", clientMutationId: "return-" + i });
+  assert.ok(!ended.stockItem.offTankTreatment);
+  const check = await db.query(`SELECT
+    jsonb_array_length(data->'stock') AS fish, jsonb_array_length(data->'operationLogs') AS audits,
+    (SELECT count(*)::int FROM app_bio_records) AS history,
+    data->'stock'->$1::int->>'offTankTreatmentRevision' AS revision
+    FROM app_state WHERE id='main'`, [4300 + i]);
+  assert.deepEqual(check.rows[0], { fish: 15000, audits: 10000, history: 120002 + 2*i, revision: ended.stockItem.offTankTreatmentRevision });
+  console.log("Bucket", i + 1, "verified");
+}
+
+async function runLoss(i) {
+  const fishId = "fish" + (4200 + i);
+  const item = (await db.query("SELECT data->'stock'->$1::int AS item FROM app_state WHERE id='main'", [4200 + i])).rows[0].item;
+  assert.equal(item.id, fishId);
+  const mutation = { mode: "loss", itemIds: [fishId], expectedItems: [maintenanceExpectedStockSnapshot(item)],
+    lossDate: "2026-11-18", lossReason: "", lossProof: [photos[0]], clientMutationId: "qa-loss-" + i };
+  const result = await call("stock-loss", "maintenance/save", mutation);
+  assert.ok(result.ok && !result.idempotent && result.stockUpdates[0].lost);
+  const record = result.lossRecordUpdates[0];
+  assert.equal(record.stockItemId, fishId);
+  assert.equal(record.sourceBioRecordId, result.bioRecordUpdates[0].id);
+  const correction = { recordId: record.id, expectedReason: "", reason: "合成记录" + i };
+  const changed = await call("loss-reason", "stock-loss-records/reason", correction);
+  assert.equal(changed.stockUpdates[0].lossReason, correction.reason);
+  assert.ok(changed.bioRecordUpdates[0].text.includes(correction.reason));
+  const replay = await call("stock-loss-replay", "maintenance/save", mutation);
+  assert.ok(replay.idempotent);
+  assert.equal(replay.lossRecordUpdates[0].reason, correction.reason);
+  assert.equal(replay.bioRecordUpdates[0].id, record.sourceBioRecordId);
+  if (i === 0) {
+    assert.ok((await call(null, "stock-loss-records/reason", correction)).idempotent);
+    await call(null, "stock-loss-records/reason", { ...correction, reason: "冲突" }, {}, 409);
+    await call(null, "maintenance/save", { ...mutation, clientMutationId: "qa-loss-conflict" }, {}, 409);
+  }
+  const { rows: [check] } = await db.query(`SELECT
+    jsonb_array_length("lossRecords") AS loss_count, jsonb_array_length("operationLogs") AS audit_count,
+    "operationLogs"->1->>'clientMutationId' AS replay_id, "lossRecords"->-1->>'id' AS last_id,
+    stock->$1::int->>'lossReason' AS reason, (SELECT count(*)::int FROM app_bio_records) AS history
+    FROM app_state CROSS JOIN LATERAL jsonb_to_record(data) AS fields(stock jsonb, "operationLogs" jsonb, "lossRecords" jsonb)
+    WHERE id='main'`, [4200 + i]);
+  assert.deepEqual(check, { loss_count: 4501 + i, audit_count: 10000, last_id: record.id,
+    reason: correction.reason, replay_id: mutation.clientMutationId, history: 120001 + i });
+  console.log("Loss", i + 1, "verified");
+}
+
 async function restartChecks(start) {
   const fingerprint = async () => (await db.query(`
     SELECT md5(data::text) AS core,
@@ -393,6 +471,10 @@ try {
   const start = await bootstrap();
   if (process.argv[3] === "--restart") {
     await restartChecks(start);
+  } else if (process.argv[3] === "--loss") {
+    for (let i = 0; i < rounds; i++) await runLoss(i);
+  } else if (process.argv[3] === "--treatment") {
+    for (let i = 0; i < rounds; i++) await runTreatment(i);
   } else {
     await fetchList("order-list-first");
     let draft;

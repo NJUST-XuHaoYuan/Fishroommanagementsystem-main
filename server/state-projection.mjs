@@ -80,7 +80,7 @@ const lockedOrders = new WeakMap();
 // Match resolveExactlyOne's String.trim, preserving ALL duplicate candidates.
 // An evidence draft cannot change an order. Submission and review still need
 // every order for duplicate receipts, allocation, ownership and commission.
-const trimChars = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+export const trimChars = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
 
 // Picking slips include maintenance evidence only for their own fish. Both
 // the saved snapshot and legacy itemStockIds count. Read hidden records too:

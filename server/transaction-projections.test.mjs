@@ -9,6 +9,11 @@ import { PUBLIC_SPECIMEN_HISTORY_SQL } from "./public-specimen-groups.mjs";
 import { workbenchOrderLookup } from "./order-shipment-mutation-targets.mjs";
 import { readDailyTarget, saveDailyCore } from "./daily-log-storage.mjs";
 import { initializeOnce, migrateCoreUploads, readStartupSection, updateStartupSection } from "./startup-state.mjs";
+import { readLossTargets, readTreatmentState, saveLockedMaintenance, treatmentReplayLog } from "./maintenance-stock-storage.mjs";
+import { createStockLossService } from "./stock-loss-records.mjs";
+import { maintenanceExpectedStockSnapshot, prepareMaintenanceMutation } from "./maintenance-save-rules.mjs";
+import { refreshBatchStockCounts } from "./batch-stock-counts.mjs";
+import { projectedShippedOutStockIds } from "./shipment-inventory-integrity.mjs";
 
 test("database initialization coalesces concurrent callers, limits retries and recovers from transient failure", async () => {
   let clock = 0, calls = 0;
@@ -68,6 +73,150 @@ async function isolated(t) {
     CREATE TRIGGER rev BEFORE UPDATE ON app_state FOR EACH ROW EXECUTE FUNCTION inc()`);
   return pool;
 }
+
+test("treatment lookup preserves ambiguous IDs, shipping exclusions, bucket occupancy and absolute inventory positions", { skip }, async t => {
+  const pool = await isolated(t);
+  const state = {
+    stock: [{ id: "other" }, { id: "taken", offTankTreatment: { id: "a", bucketNo: "5" } },
+      { id: " \u3000target " }, { id: "target" }, { id: "other-again" }, { id: "ship" }],
+    personnel: [{ id: "staff" }], sites: [], products: [], tankGroups: [],
+    orders: [{ id: "hidden", customerId: "private", status: "completed", items: [
+      { stockItemId: "taken" }, { stockItemId: "target", inventoryRemovedAt: "earlier" }] },
+      { status: "pending", items: [{ stockItemId: "target" }] }],
+    shipments: [{ status: "preparing", itemStockIds: ["target"] }, { status: "shipped", itemStockIds: ["ship"], notes: "private" }],
+    operationLogs: [{ id: "prior" }], unrelated: { keep: true },
+  };
+  await pool.query("INSERT INTO app_state(id,data) VALUES('main',$1)", [state]);
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    const got = await readTreatmentState(db, "main", "target", false);
+    assert.deepEqual(got.state.stock, state.stock.slice(1, 4));
+    assert.deepEqual(got.state.stock.map(got.indexOf), [1, 2, 3]);
+    assert.deepEqual(projectedShippedOutStockIds(got.state), projectedShippedOutStockIds(state));
+    assert.equal(got.state.operationLogs, undefined);
+    assert.ok(!JSON.stringify(got.state).includes("private"));
+    await db.query("COMMIT");
+    await db.query("BEGIN");
+    const write = await readTreatmentState(db, "main", "ship", true);
+    const current = write.state.stock.at(-1);
+    assert.equal(write.indexOf(current), 5);
+    const record = { ...current, notes: "位置确认" };
+    const config = { kind: "treatment", version: write.version, operationLog: { id: "change" }, maxOperationLogs: 2 };
+    await assert.rejects(saveLockedMaintenance(db, "main", { ...config, correction: { stock: { index: 1, record } } }),
+      { code: "OFF_TANK_STALE" });
+    await saveLockedMaintenance(db, "main", { ...config, correction: { stock: { index: 5, record } } });
+    assert.deepEqual(await treatmentReplayLog(db, "main", "change"), config.operationLog);
+    assert.equal(await treatmentReplayLog(db, "main", "missing"), null);
+    await db.query("COMMIT");
+    const { rows: [row] } = await pool.query("SELECT revision::int, data FROM app_state");
+    assert.equal(row.revision, 2);
+    assert.deepEqual(row.data, { ...state, stock: [...state.stock.slice(0, 5), record],
+      operationLogs: [config.operationLog, ...state.operationLogs] });
+  } finally {
+    await db.query("ROLLBACK");
+    db.release();
+  }
+});
+
+test("loss, linked fish, batch, notifications and capped audit share one revision and reject a stale correction", { skip }, async t => {
+  const pool = await isolated(t);
+  const stock = Array.from({ length: 14 }, (_, i) => ({ id: "s" + i }));
+  const state = { stock, batches: [{ id: "b" }], notifications: [{ id: "old" }], orders: [{ id: "keep" }],
+    lossRecords: [{ id: "earlier" }], operationLogs: [{ id: "a" }, { id: "b" }, { id: "drop" }, { id: "drop-2" }] };
+  await pool.query("INSERT INTO app_state(id,data) VALUES('main',$1)", [state]);
+  const client = await pool.connect();
+  const other = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT 1 FROM app_state WHERE id='main' FOR UPDATE");
+    await other.query("BEGIN");
+    const waiting = readTreatmentState(other, "main", "s11", true);
+    const patch = { stock: stock.map((item, i) => i >= 11 ? { ...item, lost: true } : item),
+      notifications: [...state.notifications, { id: "notify" }], batches: [{ id: "b", lossCount: 3 }] };
+    const additions = stock.slice(11).map(item => ({ id: "loss-" + item.id, stockItemId: item.id }));
+    const config = { kind: "loss", version: "1", operationLog: { id: "change" }, maxOperationLogs: 3 };
+    await assert.rejects(saveLockedMaintenance(client, "main", { ...config, before: state, additions, patch: { orders: [] } }), /未声明/);
+    await saveLockedMaintenance(client, "main", { ...config, before: state, additions, patch });
+    await client.query("COMMIT");
+    const fresh = await waiting;
+    assert.equal(fresh.version, "2");
+    assert.equal(fresh.state.stock[0].lost, true);
+    const expected = { ...state, ...patch, lossRecords: [...state.lossRecords, ...additions],
+      operationLogs: [config.operationLog, ...state.operationLogs.slice(0, 2)] };
+    assert.deepEqual((await other.query("SELECT data FROM app_state")).rows[0].data, expected);
+    await other.query("INSERT INTO app_bio_records VALUES ('main',1,'{}')");
+    const correction = { lossRecords: { index: 2, record: { ...additions[1], reason: "新原因" } } };
+    await assert.rejects(saveLockedMaintenance(other, "main", { ...config, kind: "reason", correction }),
+      { code: "LOSS_REASON_STALE" });
+    await other.query("ROLLBACK");
+    assert.equal((await pool.query("SELECT * FROM app_bio_records")).rowCount, 0);
+    const { rows: [row] } = await pool.query("SELECT revision::int, data FROM app_state");
+    assert.deepEqual(row, { revision: 2, data: expected });
+  } finally {
+    await client.query("ROLLBACK");
+    await other.query("ROLLBACK");
+    client.release();
+    other.release();
+  }
+});
+
+test("a sold fish loss keeps order precedence, appends one notice and rolls history back if the core write fails", { skip }, async t => {
+  const pool = await isolated(t);
+  const siteId = "nanjing";
+  const fish = { id: "sold", subTankId: "t", siteId, batchId: "batch", sold: true, lost: false };
+  const actor = { id: "u", username: "staff", accountEnabled: true };
+  const owner = { id: "owner", username: "service", accountEnabled: true };
+  const order = { status: "confirmed", id: "original", orderNo: "o1", siteId, contactPersonnelId: owner.id, items: [{ stockItemId: fish.id }] };
+  const other = { status: "completed", id: "other", items: [{ stockItemId: "else" }] };
+  const state = { personnel: [actor, owner], sites: [{ id: siteId }], stock: [fish], batches: [{ id: "batch" }],
+    orders: [other, { ...order, id: "void", status: "cancelled" }, order,
+      { ...order, id: "removed", status: "completed", items: [{ stockItemId: "\u3000sold ", inventoryRemovedAt: "earlier" }] }],
+    shipments: [{ status: "preparing", itemStockIds: [fish.id], notes: "private" }], operationLogs: [],
+    notifications: [{ id: "existing", createdAt: "2026-01-01" }], lossRecords: [] };
+  await pool.query("INSERT INTO app_state(id,data) VALUES ('main',$1)", [state]);
+  const client = await pool.connect();
+  const day = "2026-12-01";
+  const service = createStockLossService({ stateId: "main", operatorFor: () => actor.username, refreshAuth() {},
+    requirePermission() {}, requireSite(_req, _state, site) { assert.equal(site, siteId); }, createId: () => randomUUID(),
+    normalizeSite: id => id, findTank: () => null, shippedIdsFor: projectedShippedOutStockIds,
+    isInTank: (item, shipped) => !shipped.has(item.id) && !item.lost, refreshBatches: refreshBatchStockCounts,
+    today: () => day, nowLocal: () => day, findOrder: s => s.orders.find(o => o.status !== "cancelled"),
+    sanitizeDelta: (_state, delta) => delta });
+  const preparedMutation = prepareMaintenanceMutation({ mode: "loss", itemIds: [fish.id],
+    expectedItems: [maintenanceExpectedStockSnapshot(fish)], clientMutationId: "sale-loss", lossDate: day,
+    lossReason: "测试", lossProof: ["/uploads/proof.jpg"] });
+  const save = async () => {
+    await client.query("BEGIN");
+    try {
+      const result = await service.saveLoss({ client, req: { auth: { account: actor } }, preparedMutation });
+      await client.query("COMMIT");
+      return result;
+    } catch (error) { await client.query("ROLLBACK"); throw error; }
+  };
+  try {
+    const projected = await readLossTargets(client, "main", actor.username, "sale-loss", [fish.id]);
+    assert.deepEqual(projected.orders, state.orders.slice(1));
+    assert.equal(projected.shipments[0].notes, undefined);
+    await pool.query("ALTER TABLE app_state ADD CONSTRAINT blocked CHECK (revision < 2)");
+    await assert.rejects(save(), { code: "23514" });
+    assert.deepEqual((await pool.query("SELECT data FROM app_state")).rows[0].data, state);
+    assert.equal((await pool.query("SELECT 1 FROM app_bio_records")).rowCount, 0);
+    await pool.query("ALTER TABLE app_state DROP CONSTRAINT blocked");
+    const result = await save();
+    assert.equal(result.lossRecordUpdates[0].relatedOrderNo, order.orderNo);
+    assert.ok((await save()).idempotent);
+    const { rows: [row] } = await pool.query("SELECT revision::int, data FROM app_state");
+    assert.equal(row.revision, 2);
+    assert.equal(row.data.batches[0].lossCount, 1);
+    assert.deepEqual(row.data.orders, state.orders);
+    assert.equal(row.data.notifications.length, 2);
+    assert.equal(row.data.notifications[0].recipientUsername, owner.username);
+    assert.equal(row.data.notifications[0].orderId, order.id);
+    assert.deepEqual(row.data.notifications[1], state.notifications[0]);
+    assert.equal((await pool.query("SELECT 1 FROM app_bio_records")).rowCount, 1);
+  } finally { client.release(); }
+});
 
 test("startup projects only declared fields and updates the registry without replacing unrelated data", { skip }, async t => {
   const pool = await isolated(t);
