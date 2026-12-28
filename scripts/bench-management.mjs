@@ -2,7 +2,7 @@
 // PostgreSQL only. No caller-supplied URL, production config, customer data or login.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { request } from "node:http";
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import pg from "pg";
-import { paymentProofFixture, evidencePng, EVIDENCE_TEST_KEYRING, PRICING_TEST_PASSWORD } from "../server/test-support/payment-proof-fixture.mjs";
+import { paymentProofFixture, evidencePng, PRICING_TEST_PASSWORD } from "../server/test-support/payment-proof-fixture.mjs";
 import { reconcileCommissionLedger } from "../server/commission-ledger.mjs";
 import { restoreSliceBlocks } from "../src/app/utils/stateSliceBlocks.ts";
 import { writePackingMedia } from "../server/test-support/packing-media.mjs";
@@ -119,11 +119,13 @@ async function bootstrap() {
   await new Promise(resolve => socket.close(resolve));
   await mkdir(join(work, "uploads"));
   await writePackingMedia(join(work, "uploads"), photos);
+  // Ephemeral credentials for the local example server only. No persistent key files.
+  const exampleKeyring = JSON.stringify({ activeKid: "bench", keys: { bench: randomBytes(32).toString("base64") } });
   child = spawn(process.execPath, [fileURLToPath(new URL("../server/local-server.mjs", import.meta.url))], {
     cwd: work, stdio: ["ignore", "pipe", "pipe"],
     env: { FISHROOM_BIO_STORAGE: "records", PATH: process.env.PATH, HOME: work, TMPDIR: work, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
       DATABASE_URL: connectionString, AUTH_SESSION_SECRET: randomUUID() + randomUUID(), UPLOAD_DIR: join(work, "uploads"),
-      PERSONNEL_DATA_KEYRING_JSON: EVIDENCE_TEST_KEYRING, FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },
+      PERSONNEL_DATA_KEYRING_JSON: exampleKeyring, FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },
   });
   let ready = false;
   child.stdout.on("data", chunk => { if (chunk.toString().includes("Local Fishroom API/static server:")) ready = true; });
