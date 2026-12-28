@@ -46,6 +46,7 @@ import { buildFinanceOrderNavigation, financeNavigationViewerKey, type FinanceOr
 import { isViewStateReady } from "./utils/viewReadiness";
 import type { LoadedViewState } from "./utils/viewReadiness";
 import { authJsonHeaders, clearAuthSession, getAuthSessionExpiresAt, getValidAuthSession, saveAuthSession } from "./utils/authSession";
+import { rememberOrderVersion, scopedOrderSnapshot } from "./utils/orderMutationDelta";
 import { orderInventoryForUser } from "./utils/orderInventory";
 import { DEFAULT_SITE_ID, DEFAULT_SITES, canUserAccessSite, getSites, matchesSite, normalizeSiteId, normalizeVisibleSiteIds, visibleSitesForUser } from "./utils/sites";
 import { changedObjectKeys, hasStateVersionChanged, isCurrentStateRequest, latestStateVersion, mapArrayCopyOnWrite } from "./utils/stateMutation";
@@ -209,14 +210,6 @@ function fillMissingSiteFields<T extends Partial<PersistedStore>>(data: T, siteI
   return next;
 }
 
-function stockMatchesSite(state: Store, item: StockItem, siteId: string): boolean {
-  const tankGroup = state.tankGroups.find((group) =>
-    group.subTanks.some((tank) => tank.id === item.subTankId)
-  );
-  if (tankGroup) return normalizeSiteId(tankGroup.siteId) === siteId;
-  return matchesSite(item, siteId);
-}
-
 function scopedStoreForSite(state: Store, siteId: string): Store {
   const normalizedSiteId = normalizeSiteId(siteId);
   const tankGroups = state.tankGroups.filter((item) => matchesSite(item, normalizedSiteId));
@@ -225,12 +218,19 @@ function scopedStoreForSite(state: Store, siteId: string): Store {
   );
   const orders = state.orders.filter((item) => matchesSite(item, normalizedSiteId));
   const orderIds = new Set(orders.map((order) => order.id));
-  const stock = state.stock.filter((item) => stockMatchesSite(state, item, normalizedSiteId));
+  const tankSite = new Map<string, string>();
+  for (const group of state.tankGroups) {
+    for (const tank of group.subTanks) {
+      if (!tankSite.has(tank.id)) tankSite.set(tank.id, normalizeSiteId(group.siteId));
+    }
+  }
+  const stock = state.stock.filter(item => tankSite.has(item.subTankId)
+    ? tankSite.get(item.subTankId) === normalizedSiteId : matchesSite(item, normalizedSiteId));
   const stockIds = new Set(stock.map((item) => String(item.id).trim()));
   const inventoryProjection = {
-    outStockIds: (state.inventoryProjection?.outStockIds ?? [])
+    outStockIds: [...new Set((state.inventoryProjection?.outStockIds ?? [])
       .map((id) => String(id ?? "").trim())
-      .filter((id, index, ids) => id && stockIds.has(id) && ids.indexOf(id) === index),
+      .filter(id => id && stockIds.has(id)))],
     outDateByStockId: Object.fromEntries(
       Object.entries(state.inventoryProjection?.outDateByStockId ?? {})
         .filter(([id]) => stockIds.has(String(id).trim()))
@@ -871,6 +871,11 @@ function AdminApp() {
           { ...withoutUser(current), ...data },
           current.user
         );
+        // Only a single, complete authorized snapshot can be used as a delta base.
+        if (Array.isArray(data.orders) && Array.isArray(data.stock) && Array.isArray(data.shipments)
+          && data.inventoryProjection && data.orders.every((order: unknown, i: number) => order === responseData.orders[i])) {
+          rememberOrderVersion(normalized, result.version);
+        }
         lastSavedState.current = withoutUser(normalized);
         return normalized;
       });
@@ -2314,7 +2319,7 @@ function AdminApp() {
   const visibleState = useMemo(() => {
     if (!state.user) return state;
     const scoped = scopedStoreForSite(state, scopedSiteId);
-    return showOrderInventory ? { ...scoped, ...orderInventoryForUser(state) } : scoped;
+    return showOrderInventory ? scopedOrderSnapshot(state, { ...scoped, ...orderInventoryForUser(state) }) : scoped;
   }, [state, scopedSiteId, showOrderInventory]);
 
   const renderView = () => {

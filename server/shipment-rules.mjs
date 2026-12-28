@@ -1,6 +1,18 @@
 const PICKUP_ORDER_SOURCES = new Set(["线下", "线下自提"]);
 const ACTUAL_SHIPPING_FEE_MODES = new Set(["prepaid", "free"]);
 
+// Build once per snapshot. Keep all split shipments in their original order,
+// leaving status, fee and exact ID checks to the existing settlement rules.
+export function shipmentLookup(shipments) {
+  const index = new Map();
+  for (const shipment of Array.isArray(shipments) ? shipments : []) {
+    const id = String(shipment?.orderId ?? "").trim();
+    if (!index.has(id)) index.set(id, []);
+    index.get(id).push(shipment);
+  }
+  return orderId => index.get(String(orderId ?? "").trim()) ?? [];
+}
+
 export function requiredShipMethodForOrderSource(source = "") {
   return PICKUP_ORDER_SOURCES.has(String(source ?? "").trim()) ? "pickup" : "express";
 }

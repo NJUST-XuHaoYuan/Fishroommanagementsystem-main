@@ -4,30 +4,19 @@ import test from "node:test";
 import { appendBioRecordsMutationSql } from "./bio-record-save-sql.mjs";
 
 function buildUpdate(action) {
-  const values = ["main", "stock-1", JSON.stringify({ id: "stock-1" })];
+  const values = ["main", JSON.stringify({ id: "log-1" }), 9_999];
   const bindValue = (value) => {
     values.push(value);
     return `$${values.length}`;
   };
-  let dataExpression = "jsonb_set(data, '{stock}', jsonb_build_object('id', $2, 'item', $3::jsonb), true)";
   const record = { id: "bio-1", stockItemId: "stock-1", date: "2026-08-28T10:00:00" };
-  dataExpression = appendBioRecordsMutationSql({
-    dataExpression,
+  const records = appendBioRecordsMutationSql({
     action,
-    targetRecordId: record.id,
+    recordIndex: 42,
     record,
     bindValue,
   });
-  const operationLogParam = bindValue(JSON.stringify({ id: "log-1" }));
-  const operationLogLimitParam = bindValue(9_999);
-  const sql = `UPDATE app_state
-    SET data = jsonb_set(
-      ${dataExpression},
-      '{operationLogs}',
-      jsonb_build_array(${operationLogParam}::jsonb) || COALESCE(data -> 'operationLogs', '[]'::jsonb),
-      true
-    )
-    WHERE id = $1 AND jsonb_array_length(COALESCE(data -> 'operationLogs', '[]'::jsonb)) <= ${operationLogLimitParam}`;
+  const sql = `SELECT $1, $2, $3, ${records}`;
   return { sql, values };
 }
 
@@ -42,13 +31,21 @@ for (const action of ["create", "saveDetails", "updateTime", "delete"]) {
     const update = buildUpdate(action);
     assertEveryBindingIsUsed(update);
     if (action === "create" || action === "saveDetails") {
-      assert.equal(update.values.filter((value) => value === "bio-1").length, 0);
+      assert.equal(update.values.includes(42), false);
       assert.match(update.sql, /jsonb_build_array\(\$4::jsonb\)/);
     } else {
-      assert.equal(update.values.filter((value) => value === "bio-1").length, 1);
+      assert.equal(update.values[3], 42);
+      assert.match(update.sql, action === "delete" ? /"bioRecords" - \$4::int/ : /ARRAY\[\$4::int::text\], \$5::jsonb/);
+      assert.doesNotMatch(update.sql, /jsonb_agg|jsonb_array_elements/);
     }
   });
 }
+
+test("an absent index cannot corrupt an unrelated history entry", () => {
+  for (const recordIndex of [null, undefined, -1, "1", 1.5]) {
+    assert.throws(() => appendBioRecordsMutationSql({ action: "delete", recordIndex, bindValue: () => assert.fail() }), /locked bio-record position/);
+  }
+});
 
 test("bio-record SQL builder rejects unknown actions before binding values", () => {
   const values = [];

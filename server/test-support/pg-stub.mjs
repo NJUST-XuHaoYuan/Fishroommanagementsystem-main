@@ -182,6 +182,22 @@ function appStateRow(sql, values = []) {
   const publicBioRow = publicBioProjectionRow(sql, values);
   if (publicBioRow) return publicBioRow;
   const row = {};
+  if (/\bAS matching_water_records\b|\border_target\.matching_orders\b/.test(sql)) {
+    row.sites = state.sites;
+    row.personnel = state.personnel;
+    row.tank_groups = state.tankGroups;
+    if (/\bAS matching_water_records\b/.test(sql)) {
+      row.system_settings = state.systemSettings;
+      row.water_index = state.waterQualityRecords?.findIndex(record => String(record.id ?? "").trim() === values[1]);
+    } else {
+      const stockId = values[1];
+      row.stock_index = state.stock?.findIndex(item => item.id === stockId);
+      row.bio_index = (state.bioRecords ?? []).findIndex(record => record.id === values[2]);
+      row.orders = values[3] ? (state.orders ?? []).filter(order => order.status !== "cancelled" &&
+        (order.items ?? []).some(item => item.stockItemId === stockId && !String(item.inventoryRemovedAt ?? "").trim())) : [];
+      if (values[4] && row.orders.length) row.notifications = state.notifications;
+    }
+  }
   if (/\bAS matching_logs\b/.test(sql)) row.matching_logs = (state.logs ?? []).filter(log => log.id === values[1]);
   if (/\bAS target_stock\b/.test(sql) && /\bAS existing_bio_records\b/.test(sql)) {
     const out = new Set((state.shipments ?? []).filter(shipment => shipment.status !== "preparing").flatMap(shipment => shipment.itemStockIds ?? []));
@@ -245,12 +261,20 @@ function appStateRow(sql, values = []) {
     row[alias] = (state[key] ?? []).filter(record => record.tankGroupId === values[1] && (record.siteId || values[3]) === values[2])
       .sort((a, b) => String(b[time] ?? "").localeCompare(String(a[time] ?? "")) || String(b.id).localeCompare(String(a.id))).slice(0, values[4]);
   }
-  if (/\bSELECT\s+data\s+FROM\s+app_state\b/i.test(sql)) row.data = state;
+  if (/\bSELECT\s+data(?:, revision::text AS version)?\s+FROM\s+app_state\b/i.test(sql)) row.data = state;
+  if (sql.includes("SELECT data - 'bioRecords' AS data,")) {
+    row.data = { ...state };
+    delete row.data.bioRecords;
+  }
   if (/\bSELECT\s+jsonb_build_object\([\s\S]*?\)\s+AS\s+data\s+FROM\s+app_state\b/i.test(sql)) {
     row.data = Object.fromEntries([...sql.matchAll(/'([A-Za-z]+)',\s*COALESCE\(data\s*->\s*'\1'/g)]
       .map((match) => [match[1], state[match[1]] ?? []]));
   }
   if (/\brevision::text\s+AS\s+version\b/i.test(sql)) row.version = revision;
+  const projection = sql.match(/jsonb_to_record\(data\) AS fields\(([^)]+)\)/);
+  if (projection) for (const [, key] of projection[1].matchAll(/"(\w+)" jsonb/g)) {
+    row[key] = state[key] ?? null;
+  }
   // The general state/slice route quotes camelCase aliases, unlike compact
   // endpoints that use unquoted snake_case projections below.
   for (const match of sql.matchAll(/data\s*->\s*'([A-Za-z][A-Za-z0-9_]*)'\s+AS\s+"([A-Za-z][A-Za-z0-9_]*)"/gi)) {
@@ -447,7 +471,39 @@ function runQuery(query, values = []) {
     if (persistWrites && /\b(?:UPDATE|INTO)\s+app_state\b/i.test(sql)) {
       if (/\bSET\s+data\s*=\s*\$2::jsonb/i.test(sql) || /\bVALUES\s*\(\$1,\s*\$2::jsonb/i.test(sql)) {
         state = JSON.parse(values[1]);
-      } else if (/\bUPDATE\s+app_state\s+SET\s+data\s*=\s*jsonb_set/i.test(sql)) {
+        if (/RETURNING revision::text AS version/i.test(sql)) return result([{ version: String(Number(revision) + 1) }], 1);
+      } else if (sql.includes("SET data = data || $2::jsonb,") && sql.includes("RETURNING revision::text AS version")) {
+        state = { ...state, ...JSON.parse(values[1]) };
+        return result([{ version: String(Number(revision) + 1) }], 1);
+      } else if (sql.includes("SET data = data || jsonb_set(") && sql.includes("'{bioRecords}'") && !sql.includes("'{}'::jsonb")) {
+        state = { ...state, ...JSON.parse(values[1]), bioRecords: [...(state.bioRecords ?? []), ...JSON.parse(values[2])] };
+        if (values.length === 4) state.stockStatusHistory = [...(state.stockStatusHistory ?? []), ...JSON.parse(values[3])];
+      } else if (/\bSET\s+data\s*=\s*data\s*\|\|/i.test(sql) && /'operationLogs', jsonb_build_array\(\$[25]::jsonb\)/.test(sql)
+        && /'waterQualityRecords', CASE|'bioRecords', |'stock', jsonb_set\(parts\.stock/.test(sql)) {
+        state = structuredClone(state);
+        const water = sql.includes("'waterQualityRecords', CASE");
+        const auditIndex = water ? 4 : 1;
+        state.operationLogs = [JSON.parse(values[auditIndex]), ...(state.operationLogs ?? []).slice(0, values[auditIndex + 1])];
+        if (water) {
+          const [, index, stored, mode] = values;
+          const records = state.waterQualityRecords ??= [];
+          if (mode === "delete") records.splice(index, 1);
+          else if (mode === "create") records.push(JSON.parse(stored));
+          else records[index] = JSON.parse(stored);
+        } else {
+          for (const match of sql.matchAll(/jsonb_set\(parts\."?(stock|bioRecords)"?, ARRAY\[\$(\d+)::int::text\], \$(\d+)::jsonb/g)) {
+            state[match[1]][values[match[2] - 1]] = JSON.parse(values[match[3] - 1]);
+          }
+          const append = sql.match(/"bioRecords", '\[\]'::jsonb\) \|\| jsonb_build_array\(\$(\d+)::jsonb\)/);
+          if (append) (state.bioRecords ??= []).push(JSON.parse(values[append[1] - 1]));
+          const remove = sql.match(/parts\."bioRecords" - \$(\d+)::int/);
+          if (remove) state.bioRecords.splice(values[remove[1] - 1], 1);
+          const history = sql.match(/"stockStatusHistory", '\[\]'::jsonb\) \|\| \$(\d+)::jsonb/);
+          if (history) (state.stockStatusHistory ??= []).push(...JSON.parse(values[history[1] - 1]));
+          const notifications = sql.match(/'notifications', \$(\d+)::jsonb/);
+          if (notifications) state.notifications = JSON.parse(values[notifications[1] - 1]);
+        }
+      } else if (/\bUPDATE\s+app_state\s+SET\s+data\s*=\s*(?:data\s*\|\|\s*)?jsonb_set/i.test(sql)) {
         state = structuredClone(state);
         const indexedLossWrite = sql.match(/ARRAY\['(stock|lossRecords|bioRecords)',\$2::text\],\$3::jsonb,false/);
         if (indexedLossWrite) { state[indexedLossWrite[1]][Number(values[1])] = JSON.parse(values[2]); return result([],1); }

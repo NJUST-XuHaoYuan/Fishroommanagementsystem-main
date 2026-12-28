@@ -114,7 +114,7 @@ test("order detail uses authorized all-site inventory and passes opening-locatio
   assert.match(dialog, /visibleSitesForUser\(state.user, state\)/);
   assert.match(dialog, /if \(!transferConfirmed\) return toast.error/);
   assert.match(dialog, /setDispatchSiteId\(id\); setConfirmedTransferKey\(""\)/);
-  assert.match(source, /if \(Array\.isArray\(result.stock\)\) notifyStockTransfersChanged\(\)/);
+  assert.match(source, /if \(Array\.isArray\(result.stock\) \|\| result.orderDelta\?\.stock.updates.length \|\| result.orderDelta\?\.stock.removed.length\) notifyStockTransfersChanged\(\)/);
   assert.match(source, /if \(s.tankTransfer\?\.status === "in_transit"\) return "移缸在途，签收入缸后才可选鱼"/);
   assert.match(source, /fetch\(`\/api\/orders\/transfer-items\?orderId=\$\{encodeURIComponent\(requestedOrderId\)\}/);
   assert.match(source, /setOrderTransferSnapshot\(\{ orderId: requestedOrderId, viewerKey: orderTransferViewerKey, items: data.items \}\)/);

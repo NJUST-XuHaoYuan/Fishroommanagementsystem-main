@@ -1,3 +1,4 @@
+import { orderMutationResponse } from "./order-mutation-delta.mjs";
 import { preserveLegacyStockCondition, stockFeeding, stockFeedingType, stockDiseaseNote, applyStockCondition } from "./stock-condition.mjs";
 import { assertBucketRecordMembers, createTreatmentBucketsHandler } from "./treatment-bucket-records.mjs";
 import { createOffTankTreatmentHandler, hasOffTankTreatment, preserveServerOwnedOffTankTreatment, reconcileOffTankTreatmentLifecycle, fishRecordLocation } from "./off-tank-treatment.mjs";
@@ -39,6 +40,7 @@ import { normalizeLegacyDouyinOrderRequest } from "./order-source-compat.mjs";
 import { assertOrderBusinessMutationOwner, isOrderBusinessMutationOwner } from "./order-mutation-ownership.mjs";
 import { createPurchaseBatchHandler, assertPurchaseBatchCostingPatch } from "./purchase-batch-api.mjs";
 import { BATCH_RECEIVED_IDS_SQL, batchEditLocksForResponse } from "./purchase-batch-access-projection.mjs";
+import { configureStateConnection, lockOrderEdit, readOrderPanel, saveOrderEdit, stateProjection } from "./state-projection.mjs";
 import { createBatchReceivingHandler } from "./purchase-batch-receiving-api.mjs";
 import { preserveReceivingStockIdentity, assertGenericReceivingStockPatch } from "./purchase-batch-receiving-rules.mjs";
 import { refreshBatchStockCounts as calculateBatchStockCounts, batchStockCounts } from "./batch-stock-counts.mjs";
@@ -99,6 +101,7 @@ import {
 } from "./order-refund-rules.mjs";
 import {
   requiredShipMethodForOrderSource,
+  shipmentLookup,
   shipmentsHavePendingActualShippingFee,
 } from "./shipment-rules.mjs";
 import {
@@ -712,11 +715,10 @@ const pgConfig = {
 };
 
 const { Pool } = pg;
-const pool = new Pool(
-  process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL }
-    : pgConfig
-);
+const pool = new Pool({
+  ...(process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : pgConfig),
+  onConnect: configureStateConnection,
+});
 let schemaReady;
 const miniProgramAppId = process.env.WECHAT_MINIPROGRAM_APP_ID || "";
 const miniIdentitySecret = process.env.WECHAT_MINIPROGRAM_IDENTITY_SECRET || configuredAuthTokenSecret;
@@ -951,6 +953,12 @@ function siteFilteredState(state = {}, siteId = ALL_SITE_ID) {
   });
 }
 
+function sendOrderMutation(req, res, state, visible, base, version, payload) {
+  const response = orderMutationResponse(req.headers["x-fishroom-order-base"], base, version,
+    () => siteVisibilityFilteredState(state, req.auth?.account), visible, payload);
+  sendJson(req, res, 200, response);
+}
+
 function siteVisibilityFilteredState(state = {}, account = {}) {
   if (!account || account.accessRole === "admin") {
     return stateWithInventoryProjection(state);
@@ -966,9 +974,19 @@ function siteVisibilityFilteredState(state = {}, account = {}) {
     matchesAnyVisibleSite(item, visibleSiteIds)
   );
   const orderIds = new Set(orders.map((order) => String(order?.id ?? "")).filter(Boolean));
-  const stock = (Array.isArray(state.stock) ? state.stock : []).filter((item) =>
-    stockMatchesAnyVisibleSite(state, item, visibleSiteIds)
-  );
+  // Resolve against all sites (including hidden ones), preserving the first
+  // match used by findSubTank even if legacy data contains duplicate IDs.
+  const tankSites = new Map();
+  for (const group of Array.isArray(state.tankGroups) ? state.tankGroups : []) {
+    for (const tank of Array.isArray(group?.subTanks) ? group.subTanks : []) {
+      const id = String(tank?.id ?? "").trim();
+      if (id && !tankSites.has(id)) tankSites.set(id, group.siteId);
+    }
+  }
+  const stock = (Array.isArray(state.stock) ? state.stock : []).filter(item => {
+    const site = tankSites.get(String(item?.subTankId ?? "").trim());
+    return site ? visibleSiteIds.includes(normalizeSiteId(site)) : matchesAnyVisibleSite(item, visibleSiteIds);
+  });
   const stockIds = new Set(stock.map((item) => String(item?.id ?? "")).filter(Boolean));
   return stateWithInventoryProjection(state, stock, {
     tankGroups,
@@ -6100,6 +6118,7 @@ async function commissionStateForMutation(client, before, after) {
   // Routes also return their nextOrder object. Fill the same objects before
   // persisting so a response cannot immediately become a stale snapshot client.
   for (let index = 0; index < (after.orders ?? []).length; index += 1) {
+    if (captured.orders[index] === after.orders[index]) continue;
     for (const key of ORDER_SALES_METADATA_FIELDS) {
       if (captured.orders[index]?.[key] !== undefined) after.orders[index][key] = captured.orders[index][key];
     }
@@ -6115,6 +6134,8 @@ async function commissionJournalForOrders(client, before, after) {
   );
   const now = new Date();
   const initial = reconcileCommissionLedger(before, rows, now);
+  const previousShipments = shipmentLookup(before.shipments);
+  const nextShipments = after.shipments === before.shipments ? previousShipments : shipmentLookup(after.shipments);
   const previousOrders = new Map((before.orders ?? []).map((order) => [order.id, order]));
   const repricedOrders = (after.orders ?? []).filter((order) => {
     const previous = previousOrders.get(order.id);
@@ -6124,7 +6145,7 @@ async function commissionJournalForOrders(client, before, after) {
     // must wait for verification. Explicit price/fee corrections are different.
     return ["discount", "packagingFee", "shippingFee", "shippingFeeMode"].some((key) => String(previous[key] ?? "") !== String(order[key] ?? "")) ||
       (order.items ?? []).some((item) => prices.has(item.stockItemId) && prices.get(item.stockItemId) !== Number(item.price)) ||
-      getBillableShippingFeeForOrder(previous, before.shipments ?? []) !== getBillableShippingFeeForOrder(order, after.shipments ?? []);
+      getBillableShippingFeeForOrder(previous, previousShipments(previous.id)) !== getBillableShippingFeeForOrder(order, nextShipments(order.id));
   }).map((order) => order.id);
   const journal = repricedOrders.length ? invalidateCommissionAllocations(initial.ledger, repricedOrders) : initial.ledger;
   const updated = reconcileCommissionLedger({ ...after, commissionLedgerV1: journal }, rows, now);
@@ -9364,10 +9385,15 @@ async function handleMiniMembershipManagement(req, res, url) {
     await client.query("BEGIN");
     const useCustomerProjection = listing || activeMembers || relinkRequests || relinkSubmit || relinkReview || pointMembers || pointMember || pointRequests || pointRequestReview;
     const lock = gift || pointRequestReview || relinkSubmit || relinkReview ? "FOR UPDATE" : "FOR SHARE";
-    const { rows } = await client.query(useCustomerProjection
-      ? `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state WHERE id = $1 ${lock}`
-      : "SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-    const state = (useCustomerProjection ? rows[0] : rows[0]?.data) ?? {};
+    let state;
+    if (orderPoints) {
+      state = await readOrderPanel(client, stateId, { forShare: true });
+    } else {
+      const { rows } = await client.query(useCustomerProjection
+        ? `SELECT data->'customers' AS customers, data->'personnel' AS personnel FROM app_state WHERE id = $1 ${lock}`
+        : "SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      state = (useCustomerProjection ? rows[0] : rows[0]?.data) ?? {};
+    }
     refreshLockedMutationAuth(req, state);
     authorize();
     const actor = authenticatedOperator(req);
@@ -12886,11 +12912,9 @@ async function handleApi(req, res, url) {
         return;
       }
       const plan = planStateSliceDependencies(keys);
-      const columns = plan.queryKeys
-        .map((key) => `data -> '${key}' AS "${key}"`)
-        .join(",\n           ");
       const { rows } = await pool.query(
-        `SELECT revision::text AS version,\n           ${columns}${keys.includes("batches") ? `,\n           ${BATCH_RECEIVED_IDS_SQL}` : ""}\n         FROM app_state\n         WHERE id = $1`,
+        `SELECT revision::text AS version, fields.*${keys.includes("batches") ? `, ${BATCH_RECEIVED_IDS_SQL}` : ""}
+         ${stateProjection(plan.queryKeys)}`,
         [stateId]
       );
       const lite = new Set(String(url.searchParams.get("lite") ?? "").split(",").map((item) => item.trim()).filter(Boolean));
@@ -13091,40 +13115,29 @@ async function handleApi(req, res, url) {
       const stockItemId = String(body?.stockItemId ?? "").trim();
       if (!stockItemId) throw new Error("缺少库存鱼编号");
       const targetRecordId = String(
-        action === "create" || (action === "saveDetails" && body?.record)
-          ? body?.record?.id
-          : body?.recordId
+        action === "create" || action === "saveDetails"
+          ? body?.record?.id ?? ""
+          : body?.recordId ?? ""
       ).trim();
 
       await client.query("BEGIN");
       await client.query("SELECT 1 FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const { rows } = await client.query(
         `SELECT
-           data -> 'sites' AS sites,
-           data -> 'tankGroups' AS tank_groups,
-           data -> 'personnel' AS personnel,
-           data -> 'orders' AS orders,
-           data -> 'notifications' AS notifications,
-           stock_target.stock_item_count,
-           stock_target.stock_item,
-           (SELECT product_row.product_item
-              FROM jsonb_array_elements(COALESCE(data -> 'products', '[]'::jsonb)) AS product_row(product_item)
-              WHERE product_row.product_item ->> 'id' = stock_target.stock_item ->> 'productId'
+           parts.sites, parts."tankGroups" AS tank_groups, parts.personnel,
+           order_target.matching_orders AS orders,
+           CASE WHEN $5::boolean AND order_target.matching_orders IS NOT NULL THEN parts.notifications END AS notifications,
+           stock_target.stock_item_count, stock_target.stock_item, stock_target.stock_index,
+           (SELECT product_item
+              FROM jsonb_array_elements(COALESCE(parts.products, '[]'::jsonb)) AS products(product_item)
+              WHERE product_item ->> 'id' = stock_target.stock_item ->> 'productId'
               LIMIT 1) AS stock_product,
-           record_target.bio_records,
-           ($4::boolean AND EXISTS (
-             SELECT 1 FROM jsonb_array_elements(COALESCE(data -> 'orders', '[]'::jsonb)) AS price_orders(price_order)
-             WHERE COALESCE(price_order ->> 'status', '') <> 'cancelled'
-               AND EXISTS (
-                 SELECT 1 FROM jsonb_array_elements(COALESCE(price_order -> 'items', '[]'::jsonb)) AS price_items(price_item)
-                 WHERE btrim(COALESCE(price_item ->> 'stockItemId', '')) = $2
-                   AND btrim(COALESCE(price_item ->> 'inventoryRemovedAt', '')) = ''
-               )
-           )) AS stock_price_protected,
+           record_target.bio_records, record_target.bio_index,
+           (order_target.matching_orders IS NOT NULL) AS stock_price_protected,
            ($4::boolean AND (
-             EXISTS (
+             COALESCE(order_target.completed, false) OR EXISTS (
                SELECT 1
-               FROM jsonb_array_elements(COALESCE(data -> 'shipments', '[]'::jsonb)) AS shipment_rows(shipment_item)
+               FROM jsonb_array_elements(COALESCE(parts.shipments, '[]'::jsonb)) AS shipments(shipment_item)
                WHERE COALESCE(shipment_item ->> 'status', '') <> 'preparing'
                  AND EXISTS (
                    SELECT 1
@@ -13132,35 +13145,39 @@ async function handleApi(req, res, url) {
                    WHERE btrim(shipment_stock.stock_id) = $2
                  )
              )
-             OR EXISTS (
-               SELECT 1
-               FROM jsonb_array_elements(COALESCE(data -> 'orders', '[]'::jsonb)) AS order_rows(order_item)
-               WHERE order_item ->> 'status' = 'completed'
-                 AND EXISTS (
-                   SELECT 1
-                   FROM jsonb_array_elements(COALESCE(order_item -> 'items', '[]'::jsonb)) AS order_stock(order_stock_item)
-                   WHERE btrim(COALESCE(order_stock_item ->> 'stockItemId', '')) = $2
-                     AND btrim(COALESCE(order_stock_item ->> 'inventoryRemovedAt', '')) = ''
-                 )
-             )
            )) AS stock_is_out
          FROM app_state
+         CROSS JOIN LATERAL jsonb_to_record(data) AS parts(
+           sites jsonb, "tankGroups" jsonb, personnel jsonb, orders jsonb, notifications jsonb,
+           stock jsonb, products jsonb, "bioRecords" jsonb, shipments jsonb)
          CROSS JOIN LATERAL (
-           SELECT
-             count(*)::int AS stock_item_count,
-             (jsonb_agg(stock_row.stock_item ORDER BY stock_row.ordinality) -> 0) AS stock_item
-           FROM jsonb_array_elements(COALESCE(app_state.data -> 'stock', '[]'::jsonb))
+           SELECT count(*)::int AS stock_item_count, (min(ordinality) - 1)::int AS stock_index,
+             (jsonb_agg(stock_item ORDER BY ordinality) -> 0) AS stock_item
+           FROM jsonb_array_elements(COALESCE(parts.stock, '[]'::jsonb))
              WITH ORDINALITY AS stock_row(stock_item, ordinality)
-           WHERE btrim(COALESCE(stock_row.stock_item ->> 'id', '')) = $2
+           WHERE btrim(COALESCE(stock_item ->> 'id', '')) = $2
          ) AS stock_target
          CROSS JOIN LATERAL (
-           SELECT COALESCE(jsonb_agg(record_row.record_item ORDER BY record_row.ordinality), '[]'::jsonb) AS bio_records
-           FROM jsonb_array_elements(COALESCE(app_state.data -> 'bioRecords', '[]'::jsonb))
+           SELECT COALESCE(jsonb_agg(record_item ORDER BY ordinality), '[]'::jsonb) AS bio_records,
+             (min(ordinality) - 1)::int AS bio_index
+           FROM jsonb_array_elements(COALESCE(parts."bioRecords", '[]'::jsonb))
              WITH ORDINALITY AS record_row(record_item, ordinality)
-           WHERE $3 <> '' AND btrim(COALESCE(record_row.record_item ->> 'id', '')) = $3
+           WHERE $3 <> '' AND btrim(COALESCE(record_item ->> 'id', '')) = $3
          ) AS record_target
+         CROSS JOIN LATERAL (
+           SELECT jsonb_agg(order_item ORDER BY ordinality) AS matching_orders,
+             bool_or(order_item ->> 'status' = 'completed') AS completed
+           FROM jsonb_array_elements(COALESCE(parts.orders, '[]'::jsonb))
+             WITH ORDINALITY AS order_rows(order_item, ordinality)
+           WHERE $4::boolean AND COALESCE(order_item ->> 'status', '') <> 'cancelled'
+             AND EXISTS (
+               SELECT 1 FROM jsonb_array_elements(COALESCE(order_item -> 'items', '[]'::jsonb)) AS lines(line)
+               WHERE btrim(COALESCE(line ->> 'stockItemId', '')) = $2
+                 AND btrim(COALESCE(line ->> 'inventoryRemovedAt', '')) = ''
+             )
+         ) AS order_target
          WHERE id = $1`,
-        [stateId, stockItemId, targetRecordId, ["create", "saveDetails"].includes(action)]
+        [stateId, stockItemId, targetRecordId, ["create", "saveDetails"].includes(action), action === "saveDetails"]
       );
       const stockItemCount = Number(rows[0]?.stock_item_count ?? 0);
       if (stockItemCount > 1) {
@@ -13264,68 +13281,51 @@ async function handleApi(req, res, url) {
         action: action === "delete" ? "删除记录" : action === "create" ? "添加记录" : "修改记录",
         detail: `${operationParts.join("并")}（库存鱼 ${stockItemId}${plan.record?.date ? `，${plan.record.date}` : ""}）`,
       };
-      let dataExpression = "data";
-      const updateValues = [stateId];
-      const bindValue = (value) => {
+      // All positions below were read under the same row lock. Build a patch
+      // containing only the changed arrays and rewrite the state document once.
+      const updateValues = [stateId, JSON.stringify(operationLog), Math.max(0, MAX_OPERATION_LOGS - 1)];
+      const bindValue = value => {
         updateValues.push(value);
         return `$${updateValues.length}`;
       };
+      const fields = ['"operationLogs" jsonb'];
+      const changes = [];
       if (plan.changedKeys.includes("stock")) {
-        const stockIdParam = bindValue(stockItemId);
+        const stockIndex = bindValue(rows[0].stock_index);
         const stockItemParam = bindValue(JSON.stringify(plan.stockItem));
-        dataExpression = `jsonb_set(
-          ${dataExpression},
-          '{stock}',
-          (
-            SELECT COALESCE(jsonb_agg(
-              CASE WHEN btrim(COALESCE(stock_row.stock_item ->> 'id', '')) = ${stockIdParam} THEN ${stockItemParam}::jsonb ELSE stock_row.stock_item END
-              ORDER BY stock_row.ordinality
-            ), '[]'::jsonb)
-            FROM jsonb_array_elements(COALESCE(data -> 'stock', '[]'::jsonb))
-              WITH ORDINALITY AS stock_row(stock_item, ordinality)
-          ),
-          true
-        )`;
+        fields.push("stock jsonb");
+        changes.push(`'stock', jsonb_set(parts.stock, ARRAY[${stockIndex}::int::text], ${stockItemParam}::jsonb, false)`);
       }
       if (plan.changedKeys.includes("bioRecords")) {
-        dataExpression = appendBioRecordsMutationSql({
-          dataExpression,
-          action,
-          targetRecordId,
-          record: plan.record,
-          bindValue,
+        fields.push('"bioRecords" jsonb');
+        const records = appendBioRecordsMutationSql({
+          action, recordIndex: rows[0].bio_index, record: plan.record, bindValue,
         });
+        changes.push(`'bioRecords', ${records}`);
       }
-      dataExpression = appendStockStatusHistorySql(dataExpression, stockStatusChanges({
+      const history = stockStatusChanges({
         before: [stockItem], after: plan.changedKeys.includes("stock") ? [plan.stockItem] : [],
         account: req.auth.account, source: "bio_details", changedAt: operationLog.time,
-      }), bindValue);
+      });
+      if (history.length) {
+        fields.push('"stockStatusHistory" jsonb');
+        changes.push(`'stockStatusHistory', COALESCE(parts."stockStatusHistory", '[]'::jsonb) || ${bindValue(JSON.stringify(history))}::jsonb`);
+      }
       const conditionNotices = soldFishConditionNotifications({ state, before: [stockItem],
         after: plan.changedKeys.includes("stock") ? [plan.stockItem] : [], account: req.auth.account,
         eventId: operationLog.id, changedAt: operationLog.time });
-      if (conditionNotices.added.length) dataExpression = `jsonb_set(${dataExpression}, '{notifications}', ${bindValue(JSON.stringify(conditionNotices.notifications))}::jsonb, true)`;
-      const operationLogParam = bindValue(JSON.stringify(operationLog));
-      const maxExistingOperationLogsParam = bindValue(Math.max(0, MAX_OPERATION_LOGS - 1));
-      dataExpression = `jsonb_set(
-        ${dataExpression},
-        '{operationLogs}',
-        (
-          SELECT COALESCE(jsonb_agg(entries.entry ORDER BY entries.position), '[]'::jsonb)
-          FROM (
-            SELECT ${operationLogParam}::jsonb AS entry, 0::bigint AS position
-            UNION ALL
-            SELECT operation_row.operation_item, operation_row.ordinality
-            FROM jsonb_array_elements(COALESCE(data -> 'operationLogs', '[]'::jsonb))
-              WITH ORDINALITY AS operation_row(operation_item, ordinality)
-            WHERE operation_row.ordinality <= ${maxExistingOperationLogsParam}
-          ) AS entries
-        ),
-        true
-      )`;
+      if (conditionNotices.added.length) changes.push(`'notifications', ${bindValue(JSON.stringify(conditionNotices.notifications))}::jsonb`);
       await client.query(
-        `UPDATE app_state
-         SET data = ${dataExpression}, updated_at = now()
-         WHERE id = $1`,
+        `UPDATE app_state SET data = data || (
+           SELECT jsonb_build_object(
+             ${changes.join(", ")},
+             'operationLogs', jsonb_build_array($2::jsonb) || (
+               SELECT COALESCE(jsonb_agg(entry ORDER BY position), '[]'::jsonb)
+               FROM jsonb_array_elements(COALESCE(parts."operationLogs", '[]'::jsonb))
+                 WITH ORDINALITY AS prior(entry, position) WHERE position <= $3
+             )
+           ) FROM jsonb_to_record(data) AS parts(${fields.join(", ")})
+         ), updated_at = now() WHERE id = $1`,
         updateValues
       );
       await client.query("COMMIT");
@@ -14122,7 +14122,7 @@ async function handleApi(req, res, url) {
       );
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await lockOrderEdit(client, stateId);
       const state = rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "create");
@@ -14170,10 +14170,11 @@ async function handleApi(req, res, url) {
         notifications: ownerAssignmentNotifications(currentStationNotifications(state), order, { now: new Date().toISOString(), actor: req.auth.account, createId: () => uid("notice") }),
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await saveOrderEdit(client, stateId, persisted);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         order,
         orders: visibleNextState.orders,
@@ -14203,7 +14204,7 @@ async function handleApi(req, res, url) {
       );
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await lockOrderEdit(client, stateId);
       const state = rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -14293,10 +14294,11 @@ async function handleApi(req, res, url) {
         ...orderReleaseHistoryPatch(req, state, { orders: nextOrders, stock: nextStock }, "order_update", operationLog.time),
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await saveOrderEdit(client, stateId, persisted);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         order: nextOrder,
         orders: visibleNextState.orders,
@@ -14321,8 +14323,9 @@ async function handleApi(req, res, url) {
   if (url.pathname === "/api/orders/payment-candidates" && req.method === "GET") {
     try {
       requireOrderPermissionForAuth(req, "update");
-      const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
-      const state = rows[0]?.data ?? {};
+      const state = await readOrderPanel(pool, stateId);
+      refreshLockedOrderMutationAuth(req, state);
+      requireOrderPermissionForAuth(req, "update");
       const visibleState = siteVisibilityFilteredState(state, req.auth?.account);
       const requestedSiteId = normalizeSiteScope(url.searchParams.get("siteId") ?? ALL_SITE_ID);
       const visibleOrders = requestedSiteId === ALL_SITE_ID
@@ -14680,8 +14683,7 @@ async function handleApi(req, res, url) {
 
   if (url.pathname === "/api/orders/shipping-settlement" && req.method === "GET") {
     try {
-      const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
-      const state = rows[0]?.data ?? {};
+      const state = await readOrderPanel(pool, stateId);
       refreshLockedOrderMutationAuth(req, state);
       if (!["orders", "finance"].some(module => ["create", "update", "delete"].some(action => hasModulePermission(req.auth.account, module, action)))) {
         throw httpError(403, "当前账号没有订单或财务模块的操作权限", "SHIPPING_SETTLEMENT_FORBIDDEN");
@@ -14791,7 +14793,7 @@ async function handleApi(req, res, url) {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req)));
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -14862,13 +14864,11 @@ async function handleApi(req, res, url) {
         orders: nextOrders,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [
-        stateId,
-        JSON.stringify(await commissionStateForMutation(client, state, nextState)),
-      ]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, { ok: true, order: nextOrder, orders: visibleNextState.orders, operationLog });
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, { ok: true, order: nextOrder, orders: visibleNextState.orders, operationLog });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {
@@ -14888,7 +14888,7 @@ async function handleApi(req, res, url) {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req)));
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await lockOrderEdit(client, stateId);
       const state = rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -14985,10 +14985,11 @@ async function handleApi(req, res, url) {
         ...orderReleaseHistoryPatch(req, state, { orders: nextOrders, stock: nextStock }, "order_return_item", operationLog.time),
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await saveOrderEdit(client, stateId, persisted);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         order: nextOrder,
         orders: visibleNextState.orders,
@@ -15014,7 +15015,7 @@ async function handleApi(req, res, url) {
       const body = JSON.parse(await readBody(req) || "{}");
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15056,10 +15057,11 @@ async function handleApi(req, res, url) {
         orders: nextOrders,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         order: nextOrder,
         orders: visibleNextState.orders,
@@ -15086,7 +15088,7 @@ async function handleApi(req, res, url) {
       const body = JSON.parse(await readBody(req));
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = rows[0]?.data ?? {};
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "delete");
@@ -15139,10 +15141,11 @@ async function handleApi(req, res, url) {
         ...orderReleaseHistoryPatch(req, state, { orders: nextOrders, stock: nextStock }, "order_delete", operationLog.time),
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         orders: visibleNextState.orders,
         shipments: visibleNextState.shipments,
@@ -15292,7 +15295,7 @@ async function handleApi(req, res, url) {
       const body = await externalizeDataUrls(JSON.parse(await readBody(req)));
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15434,10 +15437,11 @@ async function handleApi(req, res, url) {
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       }, { operator, createId: uid, date: nowDatetimeInChina(), shippedIds: shippedOutStockIds({ ...state, shipments: nextShipments, orders: nextOrders }) });
       const nextState = treatmentLifecycle.state;
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         shipment,
         orders: visibleNextState.orders,
@@ -15523,7 +15527,7 @@ async function handleApi(req, res, url) {
       if (!requestedShipmentId) throw new Error("缺少发货单信息，请刷新后重试");
 
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15615,10 +15619,11 @@ async function handleApi(req, res, url) {
         notifications: nextNotifications,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         shipment: updatedShipment,
         orders: visibleNextState.orders,
@@ -15645,7 +15650,7 @@ async function handleApi(req, res, url) {
       const body = JSON.parse(await readBody(req) || "{}");
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15696,10 +15701,11 @@ async function handleApi(req, res, url) {
         shipments: nextShipments,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(nextState)]);
+      const persisted = nextState;
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         shipment: nextShipment,
         orders: visibleNextState.orders,
@@ -15726,7 +15732,7 @@ async function handleApi(req, res, url) {
       const body = await externalizeDataUrls(rawBody);
       const operator = authenticatedOperator(req);
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       refreshLockedOrderMutationAuth(req, state);
       requireOrderPermissionForAuth(req, "update");
@@ -15883,10 +15889,11 @@ async function handleApi(req, res, url) {
         stock: nextStock,
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await commissionStateForMutation(client, state, nextState))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version", [stateId, JSON.stringify(persisted)]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
+      sendOrderMutation(req, res, state, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
         ok: true,
         shipment: nextShipment,
         order: nextOrder,
@@ -16097,6 +16104,7 @@ async function handleApi(req, res, url) {
 	      const rawPatch = parsed?.patch && typeof parsed.patch === "object" ? parsed.patch : {};
 	      validateStatePatchAuthorization(req, rawPatch);
 	      validateStatePatchShapes(rawPatch);
+	      if (!Object.keys(rawPatch).length) throw new Error("请提供要保存的内容");
 	      if (
 	        rawPatch.systemSettings &&
 	        typeof rawPatch.systemSettings === "object" &&
@@ -16137,18 +16145,12 @@ async function handleApi(req, res, url) {
 	      await client.query("BEGIN");
 	      const projectedKeys = planGenericStatePatchReadKeys(Object.keys(rawPatch));
 	      const batchEditEvidence = Object.hasOwn(rawPatch, "batches");
-	      const projectedColumns = [...projectedKeys
-	        .map((key) => `data -> '${key}' AS "${key}"`),
-            ...(batchEditEvidence ? [BATCH_RECEIVED_IDS_SQL] : [])]
-	        .join(",\n                 ");
 	      const { rows } = await client.query(
-	        `SELECT ${projectedColumns}
-	         FROM app_state
-	         WHERE id = $1
-	         FOR UPDATE`,
-	        [stateId]
-	      );
-	      if (!rows[0]) throw new Error("系统状态不存在");
+          `SELECT fields.*${batchEditEvidence ? `, ${BATCH_RECEIVED_IDS_SQL}` : ""}
+           ${stateProjection(projectedKeys)} FOR UPDATE OF app_state`,
+          [stateId]
+        );
+        if (!rows[0]) throw new Error("系统状态不存在");
 	      const persistedCurrent = Object.fromEntries(projectedKeys.map((key) => [key, rows[0][key]]));
 	      const current = normalizePickupShipmentsForState(persistedCurrent);
           if (batchEditEvidence) current.batchEditLocks = Array.isArray(rows[0].batch_received_ids) ? rows[0].batch_received_ids : [];
@@ -16302,15 +16304,13 @@ async function handleApi(req, res, url) {
           const added = nextState.customers.filter(customer => !previous.has(customer.id));
           await bindCreatedCustomers(client, stateId, current, added, req.auth.account);
         }
-        let dataExpression = "data";
+        // Build only the modified keys before overlaying them on the locked row.
+        // Nested jsonb_set(data, ...) would copy the full history for every key.
+        let dataExpression = "'{}'::jsonb";
         const updateValues = [stateId];
         if (persistedKeys.some((key) => ["orders", "shipments", "customers", "personnel"].includes(key))) {
           const { rows: commissionRows } = await client.query(
-            `SELECT data -> 'orders' AS orders, data -> 'shipments' AS shipments,
-                    data -> 'personnel' AS personnel, data -> 'customers' AS customers,
-                    data -> 'notifications' AS notifications,
-                    data -> 'commissionLedgerV1' AS "commissionLedgerV1"
-             FROM app_state WHERE id = $1`, [stateId]);
+            `SELECT fields.* ${stateProjection(["orders", "shipments", "personnel", "customers", "notifications", "commissionLedgerV1"])}`, [stateId]);
           const before = commissionRows[0] ?? {};
           const after = { ...before, ...Object.fromEntries(persistedKeys.map((key) => [key, nextState[key]])) };
           const commissionState = await commissionStateForMutation(client, before, after);
@@ -16352,7 +16352,7 @@ async function handleApi(req, res, url) {
         }
         await client.query(
           `UPDATE app_state
-           SET data = ${dataExpression}, updated_at = now()
+           SET data = data || ${dataExpression}, updated_at = now()
            WHERE id = $1`,
           updateValues
         );
@@ -17054,14 +17054,19 @@ async function handleApi(req, res, url) {
 	      try {
 	        const responseBody = await withMaintenanceTransaction(client, async () => {
           if (mode === "loss") return stockLossService.saveLoss({ client, req, preparedMutation });
-	        const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-	        const state = rows[0]?.data ?? {};
+	        // These modes append history only. Leave old bio records in PostgreSQL.
+          const fields = ["personnel", "sites", "tankGroups", "stock", "orders", "shipments",
+            "products", "operationLogs", "notifications"];
+          const { rows } = await client.query(
+            `SELECT fields.* ${stateProjection(fields)} FOR UPDATE OF app_state`, [stateId]
+          );
+          const state = rows[0] ?? {};
 		        refreshLockedMaintenanceMutationAuth(req, state);
 		        for (const permission of maintenanceRequiredPermissions(mode)) {
 		          requireModulePermissionForAuth(req, permission.module, permission.action);
 		        }
 	        const stock = Array.isArray(state.stock) ? state.stock : [];
-	        const bioRecords = Array.isArray(state.bioRecords) ? state.bioRecords : [];
+	        const bioRecords = []; // Only this transaction’s new rows, in append order.
 	        const lossRecords = Array.isArray(state.lossRecords) ? state.lossRecords : [];
 		        const operationLogs = Array.isArray(state.operationLogs) ? state.operationLogs : [];
 		        const visibleSiteIds = visibleSiteIdsForAccount(req.auth?.account, state);
@@ -17117,11 +17122,16 @@ async function handleApi(req, res, url) {
 		          } else if (mode !== "transferReceive") {
 		            requireVisibleStockItems(requestedItems);
 		          }
-		          const priorDelta = resolveMaintenanceDeltaByIds(state, priorMutation.deltaIds);
+		          // Only a retry needs old records. Resolve current versions under the same lock.
+          const replay = await client.query(
+            `SELECT fields.* ${stateProjection(["bioRecords", "batches", "lossRecords"])}`, [stateId]
+          );
+          const replayState = { ...state, ...replay.rows[0] };
+          const priorDelta = resolveMaintenanceDeltaByIds(replayState, priorMutation.deltaIds);
 		          return {
 		            ok: true,
 		            idempotent: true,
-		            ...sanitizedMaintenanceDeltaForAuth(state, priorDelta, req.auth?.account),
+		            ...sanitizedMaintenanceDeltaForAuth(replayState, priorDelta, req.auth?.account),
 		            operationLog: priorMutation.operationLog,
 		          };
 		        }
@@ -17425,32 +17435,27 @@ async function handleApi(req, res, url) {
 		          },
 		        });
 		        const nextOperationLogs = pushOperationLog(operationLogs, operationLog);
-		        let dataExpression = "data";
-		        const updateValues = [stateId];
-		        const setJsonKey = (key, value) => {
-		          updateValues.push(JSON.stringify(value));
-		          dataExpression = `jsonb_set(${dataExpression}, '{${key}}', $${updateValues.length}::jsonb, true)`;
-		        };
-		        if (stockUpdates.length > 0) setJsonKey("stock", nextStock);
-		        if (batchUpdates.length > 0) setJsonKey("batches", nextBatches);
-		        if (bioRecordUpdates.length > 0) setJsonKey("bioRecords", nextBioRecords);
-		        if (lossRecordUpdates.length > 0) setJsonKey("lossRecords", nextLossRecords);
 		        const statusChanges = stockStatusChanges({ before: stock, after: stockUpdates,
-		          account: req.auth.account, source: "batch_status", changedAt: operationLog.time });
-		        dataExpression = appendStockStatusHistorySql(dataExpression, statusChanges, (value) => {
-		          updateValues.push(value); return `$${updateValues.length}`;
-		        });
-		        const conditionNotices = soldFishConditionNotifications({ state, before: stock, after: stockUpdates,
-		          account: req.auth.account, eventId: operationLog.id, changedAt: operationLog.time });
-		        if (conditionNotices.added.length) setJsonKey("notifications", conditionNotices.notifications);
-		        setJsonKey("operationLogs", nextOperationLogs);
-		        await client.query(
-		          `UPDATE app_state
-		           SET data = ${dataExpression}, updated_at = now()
-		           WHERE id = $1`,
-		          updateValues
-		        );
-		        const committedState = {
+            account: req.auth.account, source: "batch_status", changedAt: operationLog.time });
+          const conditionNotices = soldFishConditionNotifications({ state, before: stock, after: stockUpdates,
+            account: req.auth.account, eventId: operationLog.id, changedAt: operationLog.time });
+          // Assemble a small patch first. Merge once, without sending the old
+          // history over the wire or rewriting the whole document for each key.
+          const patch = {
+            operationLogs: nextOperationLogs,
+            ...(stockUpdates.length && { stock: nextStock }),
+            ...(conditionNotices.added.length && { notifications: conditionNotices.notifications }),
+          };
+          const updateValues = [stateId, JSON.stringify(patch), JSON.stringify(nextBioRecords)];
+          const changes = appendStockStatusHistorySql("$2::jsonb", statusChanges, value => {
+            updateValues.push(value); return `$${updateValues.length}`;
+          });
+          await client.query(
+            `UPDATE app_state SET data = data || jsonb_set(${changes}, '{bioRecords}',
+              COALESCE(data -> 'bioRecords', '[]'::jsonb) || $3::jsonb, true),
+              updated_at = now() WHERE id = $1`, updateValues
+          );
+          const committedState = {
 		          ...state,
 		          stock: nextStock,
 		          batches: nextBatches,
@@ -18083,11 +18088,19 @@ async function handleApi(req, res, url) {
           if (targetId.length > 160) throw new Error("水质记录编号无效");
           await client.query("BEGIN");
           await client.query("SELECT 1 FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-          const { rows } = await client.query(`SELECT data -> 'sites' AS sites, data -> 'personnel' AS personnel,
-            data -> 'tankGroups' AS tank_groups, data -> 'systemSettings' AS system_settings,
-            COALESCE((SELECT json_agg(item) FROM jsonb_array_elements(COALESCE(data -> 'waterQualityRecords', '[]'::jsonb)) AS records(item)
-              WHERE btrim(COALESCE(item ->> 'id', '')) = $2), '[]'::json) AS matching_water_records
-            FROM app_state WHERE id = $1`, [stateId, targetId]);
+          // Read the compressed state once and keep only the locked target and its
+          // array position. No writer can change that position before COMMIT.
+          const { rows } = await client.query(`SELECT parts.sites, parts.personnel,
+            parts."tankGroups" AS tank_groups, parts."systemSettings" AS system_settings,
+            matches.matching_water_records, matches.water_index
+            FROM app_state
+            CROSS JOIN LATERAL jsonb_to_record(data) AS parts(sites jsonb, personnel jsonb,
+              "tankGroups" jsonb, "systemSettings" jsonb, "waterQualityRecords" jsonb)
+            CROSS JOIN LATERAL (
+              SELECT json_agg(item) AS matching_water_records, (min(ordinality) - 1)::int AS water_index
+              FROM jsonb_array_elements(COALESCE(parts."waterQualityRecords", '[]'::jsonb)) WITH ORDINALITY AS records(item, ordinality)
+              WHERE btrim(COALESCE(item ->> 'id', '')) = $2
+            ) AS matches WHERE id = $1`, [stateId, targetId]);
           const row = rows[0] ?? {};
           const state = { sites: row.sites ?? [], personnel: row.personnel ?? [], tankGroups: row.tank_groups ?? [], systemSettings: row.system_settings ?? {} };
           refreshLockedMaintenanceMutationAuth(req, state);
@@ -18136,20 +18149,22 @@ async function handleApi(req, res, url) {
           const operationLog = { id: uid("log"), time: new Date().toISOString(), operator, module: "日常管理",
             action: mode === "delete" ? "删除记录" : mode === "update" ? "修改记录" : "添加记录",
             detail: `${mode === "delete" ? "删除" : mode === "update" ? "修改" : "新增"}水质记录（${(changedRecord ?? current).measuredAt}，缸组：${group?.name ?? "已删除缸组"}/${groupId}${(changedRecord ?? current).subTankId ? `，子缸：${(changedRecord ?? current).subTankId}` : ""}，${formatWaterQualityMeasurements((changedRecord ?? current).values)}）` };
-          await client.query(`UPDATE app_state SET data = jsonb_set(data, '{waterQualityRecords}',
-            CASE $4::text WHEN 'create' THEN COALESCE(data -> 'waterQualityRecords', '[]'::jsonb) || jsonb_build_array($3::jsonb)
-              WHEN 'update' THEN (SELECT COALESCE(json_agg(CASE WHEN btrim(COALESCE(water_row.item ->> 'id', '')) = $2 THEN $3::jsonb ELSE water_row.item END ORDER BY water_row.ordinality), '[]'::json)::jsonb
-                FROM jsonb_array_elements(COALESCE(data -> 'waterQualityRecords', '[]'::jsonb)) WITH ORDINALITY AS water_row(item, ordinality))
-              ELSE (SELECT COALESCE(json_agg(water_row.item ORDER BY water_row.ordinality), '[]'::json)::jsonb
-                FROM jsonb_array_elements(COALESCE(data -> 'waterQualityRecords', '[]'::jsonb)) WITH ORDINALITY AS water_row(item, ordinality)
-                WHERE btrim(COALESCE(water_row.item ->> 'id', '')) <> $2) END, true), updated_at = now() WHERE id = $1`,
-            [stateId, targetId, JSON.stringify(changedRecord), mode]);
-          await client.query(`UPDATE app_state SET data = jsonb_set(data, '{operationLogs}', (
-            SELECT COALESCE(json_agg(entries.entry ORDER BY entries.position), '[]'::json)::jsonb FROM (
-              SELECT $2::jsonb AS entry, 0::bigint AS position UNION ALL
-              SELECT operation_row.operation_item, operation_row.ordinality FROM jsonb_array_elements(COALESCE(data -> 'operationLogs', '[]'::jsonb))
-                WITH ORDINALITY AS operation_row(operation_item, ordinality) WHERE operation_row.ordinality <= $3
-            ) AS entries), true), updated_at = now() WHERE id = $1`, [stateId, JSON.stringify(operationLog), Math.max(0, MAX_OPERATION_LOGS - 1)]);
+          // Merge only the changed arrays. Writing the two keys separately
+          // recompresses the entire state and increments its revision twice.
+          await client.query(`UPDATE app_state SET data = data || (
+            SELECT jsonb_build_object(
+              'waterQualityRecords', CASE $4::text
+                WHEN 'create' THEN COALESCE(parts."waterQualityRecords", '[]'::jsonb) || jsonb_build_array($3::jsonb)
+                WHEN 'update' THEN jsonb_set(parts."waterQualityRecords", ARRAY[$2::int::text], $3::jsonb, false)
+                ELSE parts."waterQualityRecords" - $2::int END,
+              'operationLogs', jsonb_build_array($5::jsonb) || (
+                SELECT COALESCE(jsonb_agg(entry ORDER BY position), '[]'::jsonb)
+                FROM jsonb_array_elements(COALESCE(parts."operationLogs", '[]'::jsonb))
+                  WITH ORDINALITY AS prior(entry, position) WHERE position <= $6
+              )
+            ) FROM jsonb_to_record(data) AS parts("waterQualityRecords" jsonb, "operationLogs" jsonb)
+          ), updated_at = now() WHERE id = $1`,
+            [stateId, row.water_index, JSON.stringify(changedRecord), mode, JSON.stringify(operationLog), Math.max(0, MAX_OPERATION_LOGS - 1)]);
           await client.query("COMMIT");
           sendJson(req, res, 200, { ok: true, siteId, tankGroupId: groupId, ...(changedRecord ? { changedRecord } : { deletedRecordId: deleteId }), operationLog });
         } catch (error) {

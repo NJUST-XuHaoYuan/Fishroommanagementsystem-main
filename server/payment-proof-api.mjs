@@ -1,3 +1,4 @@
+import { lockOrderEdit, readOrderPanel, saveOrderEdit } from "./state-projection.mjs";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -43,7 +44,9 @@ export function createPaymentProofHandler(deps) {
   const { pool, stateId, uploadDir, keyring, readBody, readRawBody, sendJson, refreshAuth, resolveOrder,
     hasPermission, requirePermission, visibleState, amountDue, commissionMutation, createId, createLog,
     limiter, ffmpegPath, ffprobePath, nowInChina } = deps;
-  const readState = async (client, lock = false) => (await client.query(`SELECT data FROM app_state WHERE id = $1${lock ? " FOR UPDATE" : ""}`, [stateId])).rows[0]?.data ?? {};
+  const readState = async (client, lock = false) => lock
+    ? (await lockOrderEdit(client, stateId)).rows[0]?.data ?? {}
+    : readOrderPanel(client, stateId);
   const readImage = async record => {
     let handle;
     try {
@@ -61,7 +64,7 @@ export function createPaymentProofHandler(deps) {
   };
   const detail = (state, order, req) => ({ ...paymentProofDetail(state, order, req.auth.account, amountDue(order, state.shipments), hasPermission(req.auth.account, "finance", "update")),
     canSubmit: hasPermission(req.auth.account, "orders", "update") && canSubmitPaymentProof(state, order, req.auth.account) });
-  const save = (client, state) => client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(state)]);
+  const save = (client, state) => saveOrderEdit(client, stateId, state);
   const notify = (state, order, claim, req, reviewing) => {
     const now = new Date().toISOString();
     const old = list(state.notifications).map(notice => notice.type === "payment_proof" && notice.claimId === claim.id && notice.status === "pending"

@@ -59,7 +59,7 @@ test("desktop and mobile orders use the same cross-site inventory and changing t
   const view = await readFile(new URL("../components/OrdersView.tsx", import.meta.url), "utf8");
   const picker = view.split("function StockPickerDialog(")[1].split("function NewOrderDialog(")[0];
   assert.match(app, /showOrderInventory = view === "orders" \|\| view === "workbenchSales"/);
-  assert.match(app, /showOrderInventory \? \{ \.\.\.scoped, \.\.\.orderInventoryForUser\(state\) \} : scoped/);
+  assert.match(app, /showOrderInventory \? scopedOrderSnapshot\(state, \{ \.\.\.scoped, \.\.\.orderInventoryForUser\(state\) \}\) : scoped/);
   assert.match(picker, /orderGroupLabel\(state, g\)/);
   assert.doesNotMatch(picker, /set(?:Group|SubTank)Id\([^\n]*setPicked\(new Set\(\)\)/);
   assert.match(picker, /new Set\(\[\.\.\.current, \.\.\.availableItems\.map/);

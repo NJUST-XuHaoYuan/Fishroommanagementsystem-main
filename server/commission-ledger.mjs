@@ -3,7 +3,7 @@ import { hasShippingSettlement, shippingSettlementSummary, isShippingRefund, pay
 import { normalizeExternalOrderNo, normalizeShippingFeeMode } from "./finance-utils.mjs";
 import { commissionOrderCreatedAtMs, isCommissionEligibleOrder, resolveNewCustomerOrderOwner, NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE } from "./new-customer-approval.mjs";
 import { isWholesaleOrder } from "./order-wholesale-tag.mjs";
-import { shipmentsHavePendingActualShippingFee } from "./shipment-rules.mjs";
+import { shipmentLookup, shipmentsHavePendingActualShippingFee } from "./shipment-rules.mjs";
 
 export const COMMISSION_POLICY_EFFECTIVE_DATE = NEW_CUSTOMER_COMMISSION_POLICY_EFFECTIVE_DATE;
 const START = Date.parse(`${COMMISSION_POLICY_EFFECTIVE_DATE}T00:00:00+08:00`);
@@ -447,6 +447,7 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
   const targets = {};
   const orders = list(state.orders);
   const wholesaleStamps = new Map();
+  const shipmentsFor = shipmentLookup(state.shipments);
   const idCounts = new Map();
   orders.forEach((order) => idCounts.set(text(order?.id), (idCounts.get(text(order?.id)) || 0) + 1));
   for (const order of orders) {
@@ -457,7 +458,8 @@ export function reconcileCommissionLedger(state = {}, platformSettlementRows = [
       wholesaleStamps.set(text(order.id), text(order.wholesaleOrderUpdatedAt));
       continue;
     }
-    Object.assign(targets, desiredOrderTargets(state, order, platformByOrder.get(text(order.id)), nowMs, diagnostics, receiptSnapshots, refundSnapshots));
+    const orderState = { ...state, shipments: shipmentsFor(order.id) };
+    Object.assign(targets, desiredOrderTargets(orderState, order, platformByOrder.get(text(order.id)), nowMs, diagnostics, receiptSnapshots, refundSnapshots));
   }
   // An absent map means this is the first reconciliation under the new policy.
   // Freeze only previously posted targets for orders already wholesale. Keep an

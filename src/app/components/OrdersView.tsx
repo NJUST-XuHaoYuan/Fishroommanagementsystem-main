@@ -74,6 +74,7 @@ import { MediaPreviewTrigger } from "./MediaPreviewDialog";
 import { MediaVideo } from "./MediaVideo";
 import { authJsonHeaders } from "../utils/authSession";
 import { normalizeSiteId, siteName, visibleSitesForUser } from "../utils/sites";
+import { mergeOrderDelta, orderSnapshotVersion, protectOrderReply, rememberOrderVersion, type OrderMutationDelta } from "../utils/orderMutationDelta";
 import { indexOrderTanks, latestOrderStockPhotos, orderGroupLabel } from "../utils/orderInventory";
 import { orderFishSearchCodes, rankOrderSearchRows } from "../utils/orderSearch";
 import { paymentClaimsForOrderScope } from "../utils/personalOrderWorkspace";
@@ -268,10 +269,13 @@ class OrderApiError extends Error {
   }
 }
 
-async function postOrderApi(path: string, body: Record<string, unknown>) {
+async function postOrderApi(path: string, body: Record<string, unknown>, snapshot?: Store) {
+  const base = orderSnapshotVersion(snapshot);
+  const session = snapshot ? captureNewCustomerSession() : null;
+  if (snapshot && !isNewCustomerSessionCurrent(session, snapshot.user)) throw new Error("登录状态已变化，请重新登录");
   const response = await fetch(`/api/${path}`, {
     method: "POST",
-    headers: authJsonHeaders(),
+    headers: { ...authJsonHeaders(), ...(base ? { "X-Fishroom-Order-Base": base } : {}) },
     body: JSON.stringify(body),
   });
   const result = await response.json().catch(() => ({}));
@@ -281,13 +285,19 @@ async function postOrderApi(path: string, body: Record<string, unknown>) {
   if (!response.ok || !result.ok) {
     throw new OrderApiError(result.error || `HTTP ${response.status}`, result, response.status);
   }
+  if (session) result.orderRequestSession = session;
   return result;
 }
 
 function mergeOperationLog(current: Store, operationLog: Store["operationLogs"][number] | undefined) {
   if (!operationLog) return current.operationLogs;
+  const seen = new Set<string>();
   return [operationLog, ...(current.operationLogs ?? [])]
-    .filter((log, index, all) => all.findIndex((item) => item.id === log.id) === index)
+    .filter(log => {
+      if (seen.has(log.id)) return false;
+      seen.add(log.id);
+      return true;
+    })
     .slice(0, 10000);
 }
 
@@ -302,6 +312,9 @@ function mergeApiRecord<T extends { id: string }>(items: T[], record?: T): T[] {
 function applyOrderApiResult(
   setState: (value: Store | ((current: Store) => Store)) => void,
   result: {
+    orderDelta?: OrderMutationDelta;
+    orderReplyVersion?: string;
+    orderRequestSession?: NewCustomerSession;
     orders?: Store["orders"];
     shipments?: Store["shipments"];
     order?: Store["orders"][number];
@@ -320,26 +333,34 @@ function applyOrderApiResult(
   } = {}
 ) {
   setState((current) => {
+    if (result.orderRequestSession && !isNewCustomerSessionCurrent(result.orderRequestSession, current.user)) return current;
     if (options.session && !isNewCustomerSessionCurrent(options.session, current.user)) return current;
     if (options.shouldApply && !options.shouldApply(current)) return current;
     if (options.requireExistingShipmentId && !current.shipments.some(
       (shipment) => shipment.id === options.requireExistingShipmentId
     )) return current;
-    const orders = Array.isArray(result.orders) ? result.orders : current.orders;
-    const shipments = Array.isArray(result.shipments) ? result.shipments : current.shipments;
-    return {
+    const delta = result.orderDelta;
+    const changed = delta ? mergeOrderDelta(current, delta) : null;
+    if (delta && !changed) return current;
+    const orders = changed?.orders ?? (Array.isArray(result.orders) ? result.orders : current.orders);
+    const shipments = changed?.shipments ?? (Array.isArray(result.shipments) ? result.shipments : current.shipments);
+    const next = protectOrderReply(current, {
       ...current,
-      orders: retainNewerOwnerAssignments(current.orders, retainNewerWholesaleOrderTags(current.orders, mergeApiRecord(orders, result.order))),
-      shipments: mergeApiRecord(shipments, result.shipment),
-      stock: Array.isArray(result.stock) ? result.stock : current.stock,
+      orders: retainNewerOwnerAssignments(current.orders, retainNewerWholesaleOrderTags(current.orders, changed ? orders : mergeApiRecord(orders, result.order))),
+      shipments: changed ? shipments : mergeApiRecord(shipments, result.shipment),
+      stock: changed?.stock ?? (Array.isArray(result.stock) ? result.stock : current.stock),
       batches: Array.isArray(result.batches) ? result.batches : current.batches,
       bioRecords: Array.isArray(result.bioRecords) ? result.bioRecords : current.bioRecords,
       publicCatalogPolicy: result.publicCatalogPolicy ?? current.publicCatalogPolicy,
       inventoryProjection: result.inventoryProjection ?? current.inventoryProjection,
       operationLogs: mergeOperationLog(current, result.operationLog),
-    };
+    }, result);
+    if (delta && delta.base === orderSnapshotVersion(current) && next.orders.every((o, i) => o === orders[i])) {
+      rememberOrderVersion(next, delta.version);
+    }
+    return next;
   });
-  if (Array.isArray(result.stock)) notifyStockTransfersChanged();
+  if (Array.isArray(result.stock) || result.orderDelta?.stock.updates.length || result.orderDelta?.stock.removed.length) notifyStockTransfersChanged();
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -4479,7 +4500,7 @@ function OrderDetailDialog({
           commissionRate: 0,
         })),
         operator: state.user?.username ?? "system",
-      });
+      }, state);
       if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return;
       applyOrderApiResult(setState, result, { session: session!, shouldApply: () => businessContextRef.current === requestContext });
       pendingOwner = !ownerLocked && result.order?.ownerAssignment?.status === "pending" ? result.order.ownerAssignment.toName : "";
@@ -4695,7 +4716,7 @@ function OrderDetailDialog({
       const result = await postOrderApi("orders/return-item", {
         orderId: order.id,
         stockItemId: returnItem.stockItemId,
-      });
+      }, state);
       applyOrderApiResult(setState, result);
       setReturnItem(null);
       toast.success("商品已移除，订单应收已更新");
@@ -4720,7 +4741,7 @@ function OrderDetailDialog({
       const result = await postOrderApi("orders/refund", {
         orderId: order.id,
         ...draft,
-      });
+      }, state);
       if (!isNewCustomerSessionCurrent(session) || refundContextRef.current !== requestContext) return false;
       applyOrderApiResult(setState, result, { session: session!, shouldApply: () => refundContextRef.current === requestContext });
       toast.success(isPlatformOrderSource(order.source) || isPlatformPaymentChannel(order.paymentChannel)
@@ -4746,7 +4767,7 @@ function OrderDetailDialog({
     completionSaveLock.current = true;
     setCompletionSaving(true);
     try {
-      const result = await postOrderApi("orders/complete", { orderId: order.id });
+      const result = await postOrderApi("orders/complete", { orderId: order.id }, state);
       if (!isNewCustomerSessionCurrent(session) || refundContextRef.current !== requestContext) return false;
       applyOrderApiResult(setState, result, { session: session!, shouldApply: () => refundContextRef.current === requestContext });
       toast.success("订单已完成");
@@ -4769,7 +4790,7 @@ function OrderDetailDialog({
     if (!confirmWrite("修改", "将该发货单状态改为已签收。")) return;
     shipmentFeeRequestSequence.current += 1;
     try {
-      const result = await postOrderApi("shipments/deliver", { shipmentId: shipment.id });
+      const result = await postOrderApi("shipments/deliver", { shipmentId: shipment.id }, state);
       applyOrderApiResult(setState, result);
       setShipmentAction(null);
       toast.success("已确认收货");
@@ -4845,7 +4866,7 @@ function OrderDetailDialog({
         shipmentId: shipment.id,
         expectedPackingProof: packingProof,
         expectedPackingVideos: packingVideos,
-      });
+      }, state);
       if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return;
       applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
       setShipmentAction(null);
@@ -4877,7 +4898,7 @@ function OrderDetailDialog({
       const response = await postOrderApi("shipments/damage", {
         shipmentId: shipment.id,
         ...result,
-      });
+      }, state);
       applyOrderApiResult(setState, response);
       setShipmentAction(null);
       setDamageShipment(null);
@@ -4932,7 +4953,7 @@ function OrderDetailDialog({
         expectedStockLocations: data.expectedStockLocations,
         ...(transferDispatch ? { transferDispatch } : {}),
         operator: state.user?.username ?? "system",
-      });
+      }, state);
       if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return false;
       applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
       if (result.shipment?.id && result.shipment.orderId === order.id) setPickingShipmentId(result.shipment.id);
@@ -6714,7 +6735,7 @@ function NewOrderDialog({
         discount,
         notes,
         operator: state.user?.username ?? "system",
-      });
+      }, state);
       if (!isNewCustomerSessionCurrent(session)) return;
       applyOrderApiResult(setState, result, { session: session! });
       createdOrderNo = result.order?.orderNo ?? "";
@@ -7558,7 +7579,7 @@ export function OrdersView({
           shipment.trackingNo,
           shipment.notes,
         ]),
-        calcAmountDue(order, state.shipments).toFixed(2),
+        calcAmountDue(order, orderShipments).toFixed(2),
         ...itemSearchText,
       ].filter(Boolean).join(" ");
       return { ...order, searchText, fishSearchCodes, fishDisplayCodes };
@@ -7678,7 +7699,7 @@ export function OrdersView({
       const result = await postOrderApi("orders/delete", {
         orderId: deleteId,
         operator: state.user?.username ?? "system",
-      });
+      }, state);
       applyOrderApiResult(setState, result);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "删除失败，请重试");

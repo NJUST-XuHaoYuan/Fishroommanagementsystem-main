@@ -172,5 +172,8 @@ test("loss reason request and SQL keep bounded reads and one large JSON field up
   assert.match(source, /ARRAY\['\$\{key\}',\$2::text\]/); assert.match(source, /loss_reason_stock/);
   const route = await readFile(new URL("./local-server.mjs", import.meta.url), "utf8");
   const delegate = route.indexOf('if (mode === "loss") return stockLossService.saveLoss({ client, req, preparedMutation });');
-  assert.ok(delegate > 0); assert.ok(route.slice(delegate, delegate + 500).includes("SELECT data FROM app_state"));
+  assert.ok(delegate > 0);
+  const common = route.slice(delegate, route.indexOf("const priorMutation", delegate));
+  assert.match(common, /stateProjection\(fields\).*FOR UPDATE OF app_state/);
+  assert.doesNotMatch(common, /SELECT data FROM app_state|"bioRecords"/);
 });

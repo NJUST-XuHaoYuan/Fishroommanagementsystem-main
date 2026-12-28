@@ -1,6 +1,9 @@
 import { writePackingMedia } from "./test-support/packing-media.mjs";
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { evidencePng } from "./test-support/payment-proof-fixture.mjs";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
 import { crossSiteFulfillmentFixture, FULFILLMENT_TEST_PASSWORD } from "./test-support/cross-site-fulfillment-fixture.mjs";
 
@@ -16,6 +19,8 @@ function fixtureFor(mode, overrides = {}) {
   Object.assign(fixture.state.orders[0], { shippingFeeMode: mode, shippingFee: 20, ...overrides });
   fixture.state.orders.push({ ...structuredClone(fixture.state.orders[0]), id: "historical-order", orderNo: "HISTORICAL",
     status: "completed", items: [], date: "2026-09-01", shippingFee: 15 });
+  // The new order must satisfy the receipt-image gate independently of the shipping-fee checks.
+  for (const payment of fixture.state.orders[0].payments) payment.proof = ["/uploads/initial-receipt.png"];
   return fixture;
 }
 
@@ -24,6 +29,7 @@ async function setup(t, mode, overrides = {}) {
   const server = await startMutableRouteServer(fixture);
   t.after(() => server.stop());
   await writePackingMedia(server.uploadDir, proofs);
+  await writeFile(join(server.uploadDir, "initial-receipt.png"), evidencePng());
   const admin = await server.login("pricing-admin", FULFILLMENT_TEST_PASSWORD);
   return { ...server, fixture, admin };
 }
@@ -118,7 +124,11 @@ test("prepaid: later actual fee allows credit shipment but completion requires v
   } }));
   const blocked = await s.request("/api/orders/complete", { token: s.admin, body: { orderId: "moved-order" } });
   assert.equal(blocked.response.status, 409); assert.equal(blocked.body.completionFinancial.outstandingAmount, 10);
-  ok(await s.request("/api/orders/payment", { token: s.admin, body: { orderId: "moved-order", action: "add", payment: { id: "difference", type: "balance", amount: 10, time: "2026-10-23T12:00:00+08:00", paymentMethodId: "pm-cash" } } }));
+  await writeFile(join(s.uploadDir, "difference-receipt.png"), evidencePng({ width: 12 }));
+  ok(await s.request("/api/orders/payment", { token: s.admin, body: { orderId: "moved-order", action: "add", payment: {
+    id: "difference", type: "balance", amount: 10, time: "2026-10-23T12:00:00+08:00", paymentMethodId: "pm-cash",
+    proof: ["/uploads/difference-receipt.png"],
+  } } }));
   assert.equal((await s.request("/api/orders/complete", { token: s.admin, body: { orderId: "moved-order" } })).response.status, 409);
   ok(await s.request("/api/orders/payment", { token: s.admin, body: { orderId: "moved-order", action: "verify", paymentId: "difference" } }));
   const completed = await s.request("/api/orders/complete", { token: s.admin, body: { orderId: "moved-order" } }); ok(completed);

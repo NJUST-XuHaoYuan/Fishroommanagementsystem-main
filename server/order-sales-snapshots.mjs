@@ -143,7 +143,7 @@ export function preserveOrderSalesSnapshots(before = {}, after = {}, capturedAt)
     const old = previous.get(text(order.id));
     if (!old) return captureOrderSalesAmount(order, capturedAt, "created");
     // Unrelated orders need not acquire a misleading migration timestamp.
-    if (JSON.stringify(old) === JSON.stringify(order)) return order;
+    if (old === order || JSON.stringify(old) === JSON.stringify(order)) return order;
     const captured = captureOrderSalesAmount(old, capturedAt);
     // after is trusted server output: client writes have already passed
     // assertOrderSalesMetadataUnchanged. Keep a dedicated edit's new revision;

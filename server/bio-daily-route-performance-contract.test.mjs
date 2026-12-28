@@ -81,7 +81,13 @@ test("bio-record save never materializes full stock, history, order, shipment or
   assert.doesNotMatch(block, /sendJson\(req, res, 200,[\s\S]{0,700}?\bbioRecords\s*:/);
   assert.match(block, /CROSS JOIN LATERAL[\s\S]*?stock_target/);
   assert.match(block, /record_target\.bio_records/);
-  assert.match(block, /jsonb_set\([\s\S]*?'\{operationLogs\}'/);
+  assert.match(block, /CROSS JOIN LATERAL jsonb_to_record\(data\)/);
+  assert.match(block, /order_target\.matching_orders AS orders/);
+  assert.doesNotMatch(block, /parts\.orders\s+AS\s+orders/);
+  assert.match(block, /\$4::boolean AND COALESCE\(order_item[\s\S]*?stockItemId[\s\S]*?inventoryRemovedAt/);
+  assert.equal((block.match(/UPDATE app_state/g) || []).length, 1);
+  assert.match(block, /data = data \|\| \([\s\S]*?'operationLogs', jsonb_build_array/);
+  assert.doesNotMatch(block, /jsonb_set\(data,|jsonb_agg\(record_row\./);
   assert.match(block, /appendBioRecordsMutationSql\(\{/);
   assert.doesNotMatch(block, /recordIdParam\s*=\s*bindValue\(targetRecordId\)/);
   assert.match(block, /bioRecord: plan\.record/);
