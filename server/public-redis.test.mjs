@@ -12,11 +12,12 @@ import { stockPricingFixture, PRICING_TEST_PASSWORD } from "./test-support/stock
 
 const redisUrl = process.env.FISHROOM_TEST_REDIS_URL;
 const localRedis = { skip: !redisUrl && "Set FISHROOM_TEST_REDIS_URL to a disposable loopback Redis" };
+const exampleSessionSecret = () => `example-redis-test-${randomUUID()}`;
 function environment() {
   assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(new URL(redisUrl).hostname));
   return {
     FISHROOM_REDIS_URL: redisUrl, FISHROOM_REDIS_NAMESPACE: randomUUID(),
-    AUTH_SESSION_SECRET: randomUUID(), RELEASE_REVISION: "test-build",
+    AUTH_SESSION_SECRET: exampleSessionSecret(), RELEASE_REVISION: "test-build",
   };
 }
 
@@ -78,7 +79,7 @@ test("real Redis enforces original expiry, revision, environment, release and si
   assert.equal(await cache.set("catalog", "all", "12", value, expiresAt), true);
   assert.deepEqual(await create().get("catalog", "all", "12"), { value, expiresAt });
   for (const variant of [
-    { AUTH_SESSION_SECRET: randomUUID() }, { RELEASE_REVISION: "other" }, { FISHROOM_BIO_STORAGE: "records" },
+    { AUTH_SESSION_SECRET: exampleSessionSecret() }, { RELEASE_REVISION: "other" }, { FISHROOM_BIO_STORAGE: "records" },
     { FISHROOM_CLOUD_TEST: "true" }, { PGDATABASE: "other" }, { FISHROOM_REDIS_NAMESPACE: randomUUID() },
   ]) assert.equal(await create(variant).get("catalog", "all", "12"), null);
   assert.equal(await cache.get("catalog", "all", "13"), null);
