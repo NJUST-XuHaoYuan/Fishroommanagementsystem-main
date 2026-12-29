@@ -66,6 +66,14 @@ function pricedItem(item, available, selection = {}, retry = false) {
   };
 }
 
+// Keep the native search input as the only input in this WebView. Build a
+// bounded picker range for the open detail, never for every catalog item.
+function detailItem(item) {
+  const limit = item.retry || (item.voucherAmounts && !item.voucherAmount) ? 0 : item.maxQuantity;
+  const quantities = Array.from({ length: limit }, (_, index) => String(index + 1));
+  return { ...item, quantities };
+}
+
 function visibleItems(catalog, filter, category, available) {
   const terms = filter.query.trim().toLowerCase().split(/\s+/);
   const items = catalog.filter(item => {
@@ -282,7 +290,7 @@ Page({
     const item = faces.length === 1 && !selected.retry
       ? pricedItem(selected, this.context.available, { voucherAmount: faces[0].amount }) : selected;
     const photoIndex = item.voucherAmount ? Math.max(0, photos.indexOf(buildUrl(notePath(item.voucherAmount)))) : 0;
-    this.setData({ selected: { ...item, photos, photoIndex, faces } });
+    this.setData({ selected: detailItem({ ...item, photos, photoIndex, faces }) });
   },
   onPhotoChange(event) {
     const selected = this.data.selected;
@@ -294,7 +302,7 @@ Page({
       const amount = selected.voucherAmounts?.find(n => selected.photos[current] === buildUrl(notePath(n)));
       if (amount && this.context) {
         const next = pricedItem(selected, this.context.available, { voucherAmount: amount });
-        this.setData({ selected: { ...next, photoIndex: current } });
+        this.setData({ selected: detailItem({ ...next, photoIndex: current }) });
       } else this.setData({ "selected.photoIndex": current });
     }
   },
@@ -306,7 +314,7 @@ Page({
     const selected = pricedItem(item, this.context.available, { voucherAmount });
     const slide = item.photos.indexOf(buildUrl(notePath(voucherAmount)));
     if (slide >= 0) selected.photoIndex = slide;
-    this.setData({ selected });
+    this.setData({ selected: detailItem(selected) });
   },
   onViewWallet() {
     if (!this.context || this.hidden || this.sending || this.openingWallet || this.data.review || this.data.selected) return;
@@ -322,12 +330,12 @@ Page({
     const variantName = event.currentTarget.dataset.name;
     if (!this.context || !item || this.data.review || this.sending || item.retry || item.variantName === variantName
       || !item.variants.some(v => v.name === variantName && v.stock)) return;
-    this.setData({ selected: pricedItem(item, this.context.available, { variantName }) });
+    this.setData({ selected: detailItem(pricedItem(item, this.context.available, { variantName })) });
   },
   updateQuantity(quantity) {
     const item = this.data.selected;
     if (!this.context || !item || this.data.review || this.sending || item.retry || (item.voucherAmounts && !item.voucherAmount) || !item.optionStock
-      || !integer(quantity) || quantity > 99) return;
+      || !integer(quantity) || !quantity || quantity > item.maxQuantity || quantity === item.quantity) return;
     this.setData({ selected: pricedItem(item, this.context.available, { variantName: item.variantName, voucherAmount: item.voucherAmount, quantity }) });
   },
   onQuantityStep(event) {
@@ -336,9 +344,11 @@ Page({
     if (!item || ![1, -1].includes(step)) return;
     this.updateQuantity(Math.max(1, Math.min(item.maxQuantity, item.quantity + step)));
   },
-  onQuantityInput(event) {
-    const value = event.detail.value;
-    this.updateQuantity(/^\d{1,2}$/.test(value) ? Number(value) : 0);
+  onQuantityPick(event) {
+    const index = event.detail?.value;
+    if (integer(index) || (typeof index === "string" && /^(0|[1-9]\d?)$/.test(index))) {
+      this.updateQuantity(Number(index) + 1);
+    }
   },
   onCloseItem() {
     if (!this.sending && (this.data.review || this.data.selected)) {

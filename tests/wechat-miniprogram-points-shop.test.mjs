@@ -441,12 +441,17 @@ test("specification and quantity use the selected stock, calculated total and a 
   assert.equal(page.data.selected.variantName, "小幅");
   page.onVariantTap(variant("迷你"));
   assert.equal(page.data.selected.variantName, "小幅");
-  page.onQuantityInput(input("3"));
-  assert.match(page.data.selected.blocked, /最多兑换 2 件/);
+  assert.deepEqual([...page.data.selected.quantities], ["1", "2"]);
+  page.onQuantityPick(input(2)); // An out-of-range picker index cannot change stock.
+  assert.equal(page.data.selected.quantity, 1);
+  page.onQuantityPick(input("1"));
+  assert.equal(page.data.selected.quantity, 2);
+  assert.equal(page.data.selected.cost, "1,600");
   await page.onRedeem();
   assert.equal(requests.length, 1);
   page.onVariantTap(variant("大幅"));
   assert.equal(page.data.selected.quantity, 1);
+  assert.deepEqual([...page.data.selected.quantities], ["1", "2", "3", "4"]);
   page.onQuantityStep(step(1));
   assert.equal(page.data.selected.cost, "3,600");
   assert.equal(page.data.selected.after, "9,150");
@@ -469,18 +474,61 @@ test("ordinary quantities cannot exceed stock, balance, 99 units or the per-exch
   const { page, open, requests } = harness();
   await open({ ...listing, items: [{ ...product, stock: 200 }] });
   page.onItemTap(eventFor(product.id));
-  page.onQuantityInput(input("99"));
+  assert.equal(page.data.items[0].quantities, undefined);
+  assert.equal(page.data.selected.quantities.length, 99);
+  page.onQuantityPick(input("98"));
   page.onQuantityStep(step(1));
   assert.equal(page.data.selected.quantity, 99);
   assert.equal(page.data.selected.blocked, "还差 17,470 积分");
-  page.onQuantityInput(input(""));
-  assert.equal(page.data.selected.blocked, "请输入兑换数量");
+  for (const index of ["", "01", 99, -1, 0.5, NaN, null, undefined, "0x1", "1e1", true, [1]]) {
+    page.onQuantityPick(input(index));
+    assert.equal(page.data.selected.quantity, 99);
+  }
+  page.onBuyNow();
+  assert.equal(page.data.review, null);
   await page.onRedeem();
   assert.equal(requests.length, 1);
   await open({ ...listing, points: 10000000, items: [{ ...product, points: 500001 }] });
   page.onItemTap(eventFor(product.id));
-  page.onQuantityInput(input("2"));
-  assert.match(page.data.selected.blocked, /最多兑换 1 件/);
+  assert.deepEqual([...page.data.selected.quantities], ["1"]);
+  page.onQuantityPick(input("1"));
+  page.onQuantityStep(step(1));
+  assert.equal(page.data.selected.quantity, 1);
+  assert.equal(page.data.selected.cost, "500,001");
+});
+
+test("a single mounted search input and a bounded quantity picker cover voucher details, sheets and retries", async () => {
+  const wxml = await read("pages/points-shop/index.wxml");
+  assert.equal((wxml.match(/<(?:input|textarea)\b/g) || []).length, 1);
+  assert.match(wxml, /<picker[^>]*?\{\{selected\.quantities\.length > 1\}\}[^>]*bindchange="onQuantityPick"/);
+  const { page, open, requests } = harness();
+  const item = { ...voucher, stock: 125 };
+  await open({ ...vouchers, items: [item], points: 1500000, cartLimit: 20 });
+  page.onItemTap(eventFor(item.id));
+  page.onQuantityPick(input(3));
+  assert.equal(page.data.selected.quantity, 1);
+  assert.equal(page.data.selected.quantities.length, 0);
+  page.onFaceTap(face(1000));
+  assert.equal(page.data.selected.quantities.length, 10);
+  page.onQuantityPick(input(9));
+  assert.equal(page.data.selected.cost, "1,000,000");
+  page.onQuantityPick(input(10));
+  assert.equal(page.data.selected.quantity, 10);
+  page.onFaceTap(face(88));
+  assert.equal(page.data.selected.quantity, 1);
+  assert.equal(page.data.selected.quantities.length, 99);
+  page.onQuantityPick(input("1"));
+  page.onBuyNow();
+  page.onQuantityPick(input(0));
+  assert.equal(page.data.review.total, "17,600");
+  assert.equal(page.data.selected.quantity, 2);
+  page.onCloseReview();
+  page.onQuantityPick(input(0));
+  assert.equal(page.data.selected.cost, "8,800");
+  page.onCloseItem();
+  page.onQuantityPick(input(5));
+  assert.equal(page.data.selected, null);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
 });
 
 test("an interrupted exchange retains the exact variant and quantity across reopens", async () => {
@@ -1004,6 +1052,7 @@ test("a lost direct coupon response keeps the exact intent, separate from the on
   page.onItemTap(eventFor(voucher.id));
   assert.equal(page.data.selected.retry, true);
   page.onFaceTap(face(1000));
+  page.onQuantityPick(input(0));
   page.onQuantityStep(step(-1));
   page.onBuyNow();
   const retry = page.onRedeem();

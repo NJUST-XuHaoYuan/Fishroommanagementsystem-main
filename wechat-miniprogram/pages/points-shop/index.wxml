@@ -256,7 +256,11 @@
             <view class="detail-label">数量{{selected.retry ? '　' + selected.quantity + ' 件' : ''}}</view>
             <view wx:if="{{!selected.retry}}" class="stepper">
               <button class="step" size="mini" data-step="-1" aria-label="减少数量" bindtap="onQuantityStep" disabled="{{selected.quantity <= 1 || (selected.voucherAmounts && !selected.voucherAmount)}}">−</button>
-              <input type="number" class="quantity" maxlength="2" value="{{selected.quantity || ''}}" bindinput="onQuantityInput" disabled="{{!selected.optionStock || (selected.voucherAmounts && !selected.voucherAmount)}}" aria-label="兑换数量" />
+              <picker wx:if="{{selected.quantities.length > 1}}" mode="selector" range="{{selected.quantities}}" value="{{selected.quantity - 1}}"
+                bindchange="onQuantityPick" aria-label="{{'选择兑换数量，当前 ' + selected.quantity}}">
+                <view class="quantity">{{selected.quantity}}</view>
+              </picker>
+              <view wx:else class="quantity">{{selected.quantity}}</view>
               <button class="step" size="mini" data-step="1" aria-label="增加数量" bindtap="onQuantityStep" disabled="{{selected.quantity >= selected.maxQuantity || (selected.voucherAmounts && !selected.voucherAmount)}}">＋</button>
             </view>
           </view>
