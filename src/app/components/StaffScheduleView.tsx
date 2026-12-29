@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   AlertCircle, CalendarDays, CalendarPlus, ChevronDown, ChevronLeft, ChevronRight,
   ClipboardList, Loader2, Plus, RefreshCw, Truck, UsersRound,
@@ -7,88 +7,34 @@ import { toast } from "sonner";
 import { useStore } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import {
-  displayDay, monday, offsetDate, planNames, scheduleRequestId, shiftNames, shiftOn, shortDate,
+  displayDay, firstScheduleMonday, lastScheduleMonday, offsetDate, planNames, scheduleRequestId, shiftNames, shiftOn, shortDate,
   siteMembers, siteNames, weekdays, weekRange, type Command, type Member, type Panel,
   type Schedule, type SiteId,
 } from "../utils/staffSchedule";
+import { useScheduleTimeline } from "./useScheduleTimeline";
 import { ScheduleEditor } from "./StaffScheduleEditor";
 import { Button } from "./ui/button";
 import "./staffSchedule.css";
 
 function useSchedule(initialSite: string) {
-  const [board, setBoard] = useState<Schedule>();
-  const [site, selectSite] = useState<SiteId>(initialSite === "jiangyin" ? "jiangyin" : "nanjing");
   const [panel, open] = useState<Panel | null>(null);
-  const [loading, setLoading] = useState(false);
+  const timeline = useScheduleTimeline(initialSite, !!panel);
+  const { board, loading, changeSite, stopRead, afterSave, refresh } = timeline;
   const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState("");
   const [failure, setFailure] = useState("");
   const [conflict, setConflict] = useState(false);
-  const currentRead = useRef<AbortController | null>(null);
-  const initialized = useRef(false);
   const live = useRef(true);
-  const requestedWeek = useRef("");
   const writing = useRef(false);
   const attempt = useRef({ key: "", id: "" });
 
-  const load = useCallback(async (week = "", quiet = false) => {
-    currentRead.current?.abort();
-    const controller = new AbortController();
-    currentRead.current = controller;
-    requestedWeek.current = week;
-    if (!quiet) setLoading(true);
-    try {
-      const response = await fetch("/api/schedule" + (week ? "?week=" + encodeURIComponent(week) : ""),
-        { headers: authJsonHeaders(), cache: "no-store", signal: controller.signal });
-      const data = await response.json();
-      if (!response.ok || !data.ok) {
-        if (response.status === 401 || response.status === 403) {
-          if (!controller.signal.aborted) { setBoard(undefined); open(null); }
-        }
-        throw new Error(data.error || "加载失败");
-      }
-      if (controller.signal.aborted) return;
-      const next = data as Schedule;
-      if (!initialized.current) {
-        const mine = next.rows.find(row => row.id === next.me);
-        if (mine?.siteId) selectSite(mine.siteId);
-        initialized.current = true;
-      }
-      setBoard(next);
-      setProblem("");
-    } catch {
-      if (!controller.signal.aborted) setProblem("排班与计划未能刷新，请检查网络后重试");
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     live.current = true;
-    void load();
-    return () => { live.current = false; currentRead.current?.abort(); };
-  }, [load]);
-
-  useEffect(() => {
-    if (panel || !board || loading || problem) return;
-    const refresh = () => {
-      if (!document.hidden && !writing.current) void load(requestedWeek.current, true);
-    };
-    const timer = window.setInterval(refresh, 90_000);
-    // A page left open over the Sunday cutoff must not retain last week's editor.
-    const midnight = Date.parse(offsetDate(board.today, 1) + "T00:00:00+08:00");
-    const dayTimer = window.setTimeout(refresh, Math.max(10_000, midnight - Date.now() + 1000));
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.clearInterval(timer);
-      window.clearTimeout(dayTimer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [board, load, loading, panel, problem]);
+    return () => { live.current = false; };
+  }, []);
 
   const edit = (next: Panel | null) => {
     if (writing.current || (next && loading)) return;
-    currentRead.current?.abort();
+    stopRead();
     setFailure(""); setConflict(false);
     attempt.current = { key: "", id: "" };
     open(next);
@@ -115,9 +61,14 @@ function useSchedule(initialSite: string) {
         return;
       }
       open(null);
-      if (target) selectSite(target);
+      if (target) changeSite(target);
       toast.success(message);
-      void load(command.week);
+      // A quick shift edit or note must not scroll away from the edited row.
+      const planDay = typeof command.date === "string" ? command.date : "";
+      const jumpTo = command.action === "choose"
+        ? String(command.restDate || offsetDate(board.nextWeek, 5))
+        : panel?.type === "plan" && planDay !== panel.date ? planDay : undefined;
+      afterSave(jumpTo);
     } catch {
       if (live.current) setFailure("网络中断，尚未确认保存结果。可用原内容重试，系统会防止重复登记。");
     } finally {
@@ -125,8 +76,8 @@ function useSchedule(initialSite: string) {
       if (live.current) setSaving(false);
     }
   };
-  return { board, site, selectSite, panel, edit, saving, submit, failure, conflict, loading, problem, load,
-    reload: () => { edit(null); void load(requestedWeek.current); } };
+  return { ...timeline, panel, edit, saving, submit, failure, conflict,
+    reload: () => { edit(null); refresh(); } };
 }
 
 type BoardProps = { board: Schedule; site: SiteId; edit: (next: Panel) => void };
@@ -165,8 +116,10 @@ function ShiftCell({ row, board, edit, date }: Pick<BoardProps, "board" | "edit"
   </td>;
 }
 
-function ScheduleTable(props: BoardProps) {
-  const { board, site, edit } = props;
+function ScheduleTable(props: BoardProps & {
+  weeks: Schedule[]; columns: Member[]; grid: RefObject<HTMLDivElement>;
+}) {
+  const { board, site, edit, weeks, columns, grid:ref } = props;
   const people = siteMembers(board.rows, site, board.me);
   const capacity = board.capacity[site].limit;
   const pending = people.filter(row => !row.restDate);
@@ -174,7 +127,6 @@ function ScheduleTable(props: BoardProps) {
   const canAssign = board.admin && board.week >= board.currentWeek;
   const [scroll, setScroll] = useState({ left:false, right:false });
   const overflow = scroll.left || scroll.right;
-  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -188,7 +140,7 @@ function ScheduleTable(props: BoardProps) {
     measure();
     node.addEventListener("scroll", measure, { passive:true });
     return () => { observer.disconnect(); node.removeEventListener("scroll", measure); };
-  }, [people.length]);
+  }, [columns.length, ref]);
   const moveColumns = (sign: number) => {
     const node = ref.current;
     if (!node) return;
@@ -198,6 +150,9 @@ function ScheduleTable(props: BoardProps) {
   return <div className="rs-sheet">
     <div className="rs-meta">
       <span><strong>{siteNames[site]} · {people.length} 人</strong>
+        {!people.length && (canAssign
+          ? <button className="rs-set-place" onClick={() => edit({ type:"defaults" })}>设置默认场地</button>
+          : <span>该周暂无排班记录</span>)}
         {capacity > 0 && <span>每天最多 {capacity} 人休息</span>}
         {pending.length > 0 && <span>{pending.length} 人待排休</span>}</span>
       {overflow && <span className="rs-columns">
@@ -212,39 +167,49 @@ function ScheduleTable(props: BoardProps) {
     </div>}
     {pending.length > 0 && board.week === board.currentWeek &&
       <div className="rs-error" role="status">本周剩余休息名额不足，请管理员协调{pending.map(person => person.name).join("、")}的休息日。</div>}
-    {!people.length && <div className="rs-unassigned">
-      <span>{board.week < board.currentWeek ? "该周暂无排班记录" : "该场地还没有排班人员"}</span>
-      {canAssign && <button onClick={() => edit({ type:"defaults" })}>设置默认场地</button>}
-    </div>}
-    <div className="rs-scroll" ref={ref} tabIndex={0} role="region" aria-label={siteNames[site] + "一周排班"}>
-      <table className="rs-grid" style={{ minWidth: 365 + people.length * 76 }}>
+
+    <div className="rs-scroll" ref={ref} tabIndex={0} role="region" aria-label={siteNames[site] + "连续排班"}>
+      <table className="rs-grid" style={{ minWidth: 365 + columns.length * 76 }}>
         <caption className="sr-only">{siteNames[site]} {weekRange(board.week)} 排班与计划</caption>
         <colgroup>
           <col style={{ width:109 }} />
-          <col style={people.length ? { width:256 } : undefined} />
-          {people.map(row => <col key={row.id} />)}
+          <col style={columns.length ? { width:256 } : undefined} />
+          {columns.map(row => <col key={row.id} />)}
         </colgroup>
         <thead><tr>
           <th scope="col" className="rs-date">日期</th>
           <th scope="col" className="rs-plan-head">当日计划</th>
-          {people.map(row => <th key={row.id} scope="col" data-mine={row.id === board.me}>
+          {columns.map(row => <th key={row.id} scope="col" data-mine={row.id === board.me}>
             <span>{row.name}{row.id === board.me && <small>我</small>}</span>
           </th>)}
         </tr></thead>
-        <tbody>{board.dates.map((date, i) => {
-          const restCount = people.filter(row => row.restDate === date).length;
-          const today = date === board.today;
-          return <tr key={date} data-today={today}>
-              <th scope="row" className="rs-date">
-                <button onClick={() => edit({ type:"day", date })} aria-label={displayDay(date) + " 查看安排"}>
-                  <b>{today ? "今天" : weekdays[i]} <span>{shortDate(date)}</span></b>
-                  {capacity > 0 && <small data-full={restCount >= capacity}>{restCount} 人休息{restCount > capacity ? " · 超额" : restCount === capacity && " · 满"}</small>}
-                </button>
-              </th>
-              <td className="rs-plan"><PlanLine {...props} date={date} /></td>
-              {people.map(row => <ShiftCell key={row.id} row={row} date={date} board={board} edit={edit} />)}
-            </tr>;
-        })}</tbody>
+        {weeks.map(week => {
+          const members = new Map(siteMembers(week.rows, site, week.me).map(row => [row.id, row]));
+          const limit = week.capacity[site].limit;
+          const missing = week.week < week.currentWeek ? "无排班记录" : "待分配";
+          return <tbody key={week.week} data-week={week.week}>
+            {week.dates.map((date, i) => {
+              const restCount = week.rows.filter(row => row.siteId === site && row.restDate === date).length;
+              const today = date === week.today;
+              return <tr key={date} data-date={date} data-today={today} aria-current={today ? "date" : undefined}>
+                <th scope="row" className="rs-date">
+                  <button onClick={() => edit({ type:"day", date })} aria-label={displayDay(date) + " 查看安排"}>
+                    <b>{today ? "今天" : weekdays[i]} <span>{shortDate(date)}</span></b>
+                    {limit > 0 ? <small data-full={restCount >= limit}>
+                      {restCount} 人休息{restCount > limit ? " · 超额" : restCount === limit && " · 满"}
+                    </small> : <small>{missing}</small>}
+                  </button>
+                </th>
+                <td className="rs-plan"><PlanLine board={week} site={site} edit={edit} date={date} /></td>
+                {columns.map(person => {
+                  const row = members.get(person.id);
+                  return row ? <ShiftCell key={row.id} row={row} date={date} board={week} edit={edit} />
+                    : <td key={person.id} className="rs-absent" title="该周在此场地没有排班">—</td>;
+                })}
+              </tr>;
+            })}
+          </tbody>;
+        })}
       </table>
     </div>
   </div>;
@@ -252,17 +217,22 @@ function ScheduleTable(props: BoardProps) {
 
 export function StaffScheduleView() {
   const { activeSiteId } = useStore();
-  const { board, site, selectSite, panel, edit, saving, submit, failure, conflict, loading, problem, load, reload } = useSchedule(activeSiteId);
+  const { board, weeks, columns, grid, site, changeSite, panel, edit, saving, submit,
+    failure, conflict, loading, problem, jump, reload, retryLoad } = useSchedule(activeSiteId);
+  const panelDate = panel && "date" in panel ? panel.date : undefined;
+  const editorWeek = panelDate ? weeks.find(week => week.dates.includes(panelDate)) ?? board : board;
   const [pendingOpen, setPendingOpen] = useState(false);
   const next = board && (board.nextRows ?? board.rows).find(member => member.id === board.me);
   const pending = board?.rows.filter(row => !row.siteId) ?? [];
   const canSelect = next && next.source !== "admin";
+  // jump() puts the following day at the bottom. A week jump ends on Sunday.
+  const jumpWeek = (week: string) => jump(offsetDate(week, 5));
   return <section className="rs" aria-label="排班与计划" aria-busy={loading}>
     <div className="rs-head">
       <h1 className="fishroom-page-title">排班与计划</h1>
       <div className="rs-tabs" role="group" aria-label="切换排班场地">
         {(["nanjing", "jiangyin"] as const).map(id =>
-          <button key={id} type="button" aria-pressed={site === id} onClick={() => selectSite(id)}>{siteNames[id]}</button>)}
+          <button key={id} type="button" aria-pressed={site === id} onClick={() => changeSite(id)}>{siteNames[id]}</button>)}
       </div>
       {board?.admin && <div className="rs-actions">
         <Button variant="outline" onClick={() => edit({ type: "defaults" })}><UsersRound />默认排班</Button>
@@ -271,7 +241,7 @@ export function StaffScheduleView() {
         </Button>
       </div>}
     </div>
-    {problem && <div role="alert" className="rs-error"><AlertCircle />{problem}<Button variant="outline" onClick={reload}>重试</Button></div>}
+    {problem && <div role="alert" className="rs-error"><AlertCircle />{problem}<Button variant="outline" onClick={retryLoad}>重试</Button></div>}
     {!board && loading && <div className="rs-loading"><Loader2 className="animate-spin" />加载排班中</div>}
     {board && <>
       {next && <div className="rs-mine">
@@ -282,23 +252,23 @@ export function StaffScheduleView() {
           <small>{canSelect ? next.siteId ? "本周日结束前可调整，未选休则下周一自动安排" : "选定场地后可选休息日，未选休则下周一自动安排" : "管理员已排定，如需调整请联系管理员"}</small>
         </div>
         <Button variant="outline" onClick={() => canSelect ? edit({ type: "choose" }) :
-          (next.siteId && selectSite(next.siteId), void load(board.nextWeek))}>
+          (next.siteId && changeSite(next.siteId), jump(next.restDate || offsetDate(board.nextWeek, 5)))}>
           <CalendarDays />{canSelect ? next.restDate ? "调整下周" : "选下周休息日" : "查看下周"}
         </Button>
       </div>}
       <div className="rs-toolbar">
         <div className="rs-week">
-          <button aria-label="上一周" disabled={loading} onClick={() => void load(offsetDate(board.week, -7))}><ChevronLeft /></button>
-          <label title="跳至指定日期所在周">
+          <button aria-label="上一周" disabled={loading || board.week <= firstScheduleMonday} onClick={() => jumpWeek(offsetDate(board.week, -7))}><ChevronLeft /></button>
+          <label title="跳至指定日期">
             <CalendarDays />{weekRange(board.week)}
-            <input type="date" aria-label="跳至日期" value={board.week} min="2000-01-03" max="2099-12-27" onClick={event => { try { event.currentTarget.showPicker?.(); } catch { /* Native date controls remain available. */ } }}
-              onChange={event => { if (event.target.value && event.target.validity.valid) void load(monday(event.target.value)); }} />
+            <input type="date" aria-label="跳至日期" value={board.week} min={firstScheduleMonday} max="2099-12-31" onClick={event => { try { event.currentTarget.showPicker?.(); } catch { /* Native date controls remain available. */ } }}
+              onChange={event => { if (event.target.value && event.target.validity.valid) jump(event.target.value); }} />
           </label>
-          <button aria-label="下一周" disabled={loading} onClick={() => void load(offsetDate(board.week, 7))}><ChevronRight /></button>
+          <button aria-label="下一周" disabled={loading || board.week >= lastScheduleMonday} onClick={() => jumpWeek(offsetDate(board.week, 7))}><ChevronRight /></button>
         </div>
         <div className="rs-jumps">
-          <button aria-pressed={board.week === board.currentWeek} onClick={() => void load()}>本周</button>
-          <button aria-pressed={board.week === board.nextWeek} onClick={() => void load(board.nextWeek)}>下周</button>
+          <button className="rs-today" onClick={() => jump(board.today)}>回到今天</button>
+          <button aria-pressed={board.week === board.nextWeek} onClick={() => jumpWeek(board.nextWeek)}>下周</button>
           <button disabled={loading} aria-label="刷新排班与发货统计" onClick={reload}><RefreshCw className={loading ? "animate-spin" : ""} /></button>
         </div>
         {pending.length > 0 && <button className="rs-pending" aria-expanded={pendingOpen} onClick={() => setPendingOpen(!pendingOpen)}>
@@ -310,9 +280,9 @@ export function StaffScheduleView() {
           ? <button key={person.id} onClick={() => edit({ type:"assign", personId:person.id })}>{person.name}<Plus /></button>
           : <span key={person.id}>{person.name}</span>)}
       </div>}
-      <ScheduleTable key={site + board.week} board={board} site={site} edit={edit} />
+      <ScheduleTable weeks={weeks} columns={columns} grid={grid} board={board} site={site} edit={edit} />
       <p className="rs-foot"><ClipboardList />预期发货按打包场地统计，只计未发走的鱼。分批发货只算剩余部分，自提单不计入。</p>
-      {panel && <ScheduleEditor board={board} panel={panel} site={site} edit={edit} saving={saving} submit={submit}
+      {panel && <ScheduleEditor board={editorWeek} panel={panel} site={site} edit={edit} saving={saving} submit={submit}
         failure={failure} conflict={conflict} reload={reload} />}
     </>}
   </section>;

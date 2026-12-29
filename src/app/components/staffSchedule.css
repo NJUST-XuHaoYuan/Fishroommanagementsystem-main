@@ -12,7 +12,12 @@
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
-.rs { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.fishroom-content[data-view="staffSchedule"] > div { height:100%; }
+.rs { display:flex; flex-direction:column; gap:14px; min-width:0; height:100%; min-height:490px; }
+.rs > :not(.rs-sheet) { flex-shrink:0; }
+.rs .rs-jumps .rs-today { color:var(--rs-pick); border-color:oklch(76% .061 181); background:var(--rs-focus); }
+.rs .rs-jumps .rs-today:hover { background:oklch(93.7% .035 179); }
+.rs-pending-names { max-height:110px; overflow:auto; }
 .rs button:not(:disabled), .rs-editor button:not(:disabled), .rs-editor select { cursor:pointer; }
 .rs button:focus-visible, .rs-editor :is(button, select, textarea, input):focus-visible, .rs-week label:focus-within {
   outline:2px solid var(--ring);
@@ -22,7 +27,7 @@
 .rs svg, .rs-editor svg { width:17px; height:17px; flex-shrink:0; }
 .rs-head, .rs-actions, .rs-toolbar, .rs-tabs, .rs-jumps, .rs-week,
 .rs-week label, .rs-pending, .rs-meta, .rs-meta>span, .rs-mine, .rs-mine>div, .rs-foot, .rs-error, .rs-loading,
-.rs-unassigned, .rs-pending-names, .rs-pending-names button, .rs-shipping, .rs-note {
+.rs-pending-names, .rs-pending-names button, .rs-shipping, .rs-note {
   display:flex; align-items:center; gap:8px;
 }
 .rs-head, .rs-mine, .rs-toolbar, .rs-meta, .rs-pending-names, .rs-error { flex-wrap:wrap; }
@@ -54,18 +59,28 @@
 .rs-pending { margin-inline-start:auto; gap:5px; padding:0 7px; }
 .rs-pending-names { padding:10px 12px; border:1px solid var(--border); background:var(--card); border-radius:8px; }
 .rs-pending-names>span, .rs-pending-names button { padding:4px 9px; background:var(--rs-wash); gap:5px; font-size:13px; color:var(--rs-label); }
-.rs-sheet { overflow:hidden; border:1px solid var(--border); border-radius:10px; background:var(--card); }
-.rs-meta, .rs-unassigned { padding:11px 16px; justify-content:space-between; border-bottom:1px solid var(--rs-hairline); }
-.rs-meta, .rs-unassigned, .rs-foot { color:var(--rs-label); font-size:13px; }
+.rs-sheet { display:flex; flex-direction:column; min-height:215px; flex:1; overflow:hidden; border:1px solid var(--border); border-radius:10px; background:var(--card); }
+.rs-meta { flex-shrink:0; padding:11px 16px; justify-content:space-between; border-bottom:1px solid var(--rs-hairline); }
+.rs-meta, .rs-foot { color:var(--rs-label); font-size:13px; }
 .rs-meta>span { flex-wrap:wrap; gap:4px 12px; }
 .rs-meta>span+span { gap:4px; }
 .rs-meta strong { color:var(--foreground); font-size:14px; }
-.rs-unassigned button, .rs-more { color:var(--rs-pick); font-weight:600; }
-.rs-scroll { overflow:auto; max-height:min(72dvh,870px); isolation:isolate; overscroll-behavior-inline:contain; }
+.rs-set-place, .rs-more { color:var(--rs-pick); font-weight:600; }
+.rs-scroll { overflow:auto; flex:1; min-height:0; max-height:1080px; isolation:isolate; overscroll-behavior:contain; overflow-anchor:none; }
 .rs-grid { border-collapse:separate; border-spacing:0; text-align:center; table-layout:fixed; width:100%; }
 .rs-grid td, .rs-grid th { border-bottom:1px solid var(--rs-hairline); border-right:1px solid var(--rs-hairline); padding:0; }
 .rs-grid tr>*:last-child { border-inline-end:none; }
-.rs-grid tbody tr:last-child>* { border-bottom:0; }
+.rs-grid tbody + tbody tr:first-child>* { border-top:1px solid oklch(79% .035 191); }
+.rs-grid .rs-absent { color:var(--muted-foreground); font-size:12px; }
+.rs-grid tbody tr[aria-current="date"] .rs-date button b { color:var(--rs-pick); }
+.rs-grid tbody tr[aria-current="date"] .rs-date { background:oklch(92.5% .04 173); }
+@media (max-height:810px) {
+  .rs { gap:9px; }
+  .rs .rs-mine { padding-block:6px; }
+  .rs .rs-date button { min-height:54px; padding-block:5px; }
+  .rs .rs-plan-line { padding-block:6px; }
+  .rs .rs-meta { padding-block:6px; }
+}
 .rs-grid thead th { position:sticky; top:0; z-index:3; background:var(--rs-wash); height:44px; padding:6px 7px; color:var(--rs-label); font-size:13px; font-weight:600; overflow-wrap:anywhere; }
 .rs-grid thead small { margin-left:4px; font-size:11px; color:var(--rs-pick); }
 .rs-grid [data-mine=true] { background:oklch(98% .009 179); }

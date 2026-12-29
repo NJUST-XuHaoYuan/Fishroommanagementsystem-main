@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { monday, restSlots, shiftOn, siteMembers, weekRange } from "./staffSchedule.ts";
+import { monday, offsetDate, restSlots, scheduleBoards, shiftOn, siteMembers, staffColumns, timelineStart, timelineWeeks, weekRange } from "./staffSchedule.ts";
 
 test("PC roster keeps my own column first without changing the site's staff order", () => {
   const rows = [{id:"a",siteId:"nanjing"},{id:"b",siteId:"jiangyin"},{id:"c",siteId:"nanjing"},{id:"d",siteId:""}];
@@ -29,4 +29,28 @@ test("the rest day overrides daily shift exceptions, which override the weekly d
   assert.equal(shiftOn(member,"2027-01-01"),"rest");
   assert.equal(shiftOn(member,"2027-01-02"),"late");
   assert.equal(shiftOn(member,"2027-01-03"),"early");
+});
+
+test("the scrolling date range covers a Sunday and its following Monday and stays within supported weeks", () => {
+  const start = timelineStart("2027-01-03");
+  assert.equal(monday(start), start);
+  assert.equal(offsetDate(start, 7 * timelineWeeks - 1), "2027-01-10");
+  assert.equal(timelineStart("2000-01-05"), "2000-01-03");
+  assert.equal(offsetDate(timelineStart("2099-12-31"), 7 * (timelineWeeks - 1)), "2099-12-28");
+});
+
+test("a cross-week view keeps the right people, sites, plans and next-week selection for each date", () => {
+  const a = { id: "a", siteId: "nanjing" };
+  const b = { id: "b", siteId: "nanjing" };
+  const moved = { ...a, siteId: "jiangyin" };
+  const next = { week: "2027-01-04", rows: [a,b], plans: ["到货"] };
+  const later = { week: "2027-01-11", rows: [moved,b], plans: ["维护"] };
+  const weeks = scheduleBoards({ ...next, weeks: [next,later], me: "b", nextWeek: next.week });
+  assert.deepEqual(staffColumns(weeks, "nanjing"), [b,a]);
+  assert.deepEqual(staffColumns(weeks, "jiangyin"), [moved]);
+  assert.deepEqual(weeks[1].rows, later.rows);
+  assert.deepEqual(weeks[1].nextRows, next.rows);
+  assert.deepEqual(weeks[1].plans, later.plans);
+  const past = scheduleBoards({ ...later, weeks:[later], me:"b", nextRows:next.rows });
+  assert.deepEqual(past[0].nextRows, next.rows);
 });

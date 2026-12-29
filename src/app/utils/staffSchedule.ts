@@ -72,3 +72,38 @@ export function scheduleRequestId() {
   crypto.getRandomValues(bytes);
   return Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
 }
+
+// Place the focus date in week four so even a tall display has enough rows
+// above it, with at least one more week below for continuous scrolling.
+export const timelineBefore = 3;
+export const timelineWeeks = 5;
+export const firstScheduleMonday = "2000-01-03";
+export const lastScheduleMonday = "2099-12-28";
+
+export function timelineStart(date: string) {
+  const first = offsetDate(monday(date), -timelineBefore * 7);
+  const latest = offsetDate(lastScheduleMonday, -7 * (timelineWeeks - 1));
+  return first < firstScheduleMonday ? firstScheduleMonday : first > latest ? latest : first;
+}
+
+type ScheduleSlice = Pick<Schedule, "week" | "dates" | "rows" | "capacity" | "plans" | "forecast">;
+export type SchedulePage = Schedule & { weeks: ScheduleSlice[] };
+
+export function scheduleBoards(page: SchedulePage): Schedule[] {
+  // The server omits nextRows when the FIRST requested week itself is next week.
+  const { weeks, ...shared } = page;
+  const nextRows = shared.nextRows ?? shared.rows;
+  return weeks.map(slice => ({ ...shared, ...slice, nextRows }));
+}
+
+export function staffColumns(weeks: Schedule[], site: SiteId) {
+  const columns = new Map<string, Member>();
+  // A person can change sites between weeks. Keep one column per employee
+  // and look up the actual row separately for every date.
+  for (const board of weeks) {
+    for (const row of board.rows) {
+      if (row.siteId === site) columns.set(row.id, row);
+    }
+  }
+  return siteMembers([...columns.values()], site, weeks[0]?.me);
+}

@@ -1,4 +1,4 @@
-import { addDays, restLimit, scheduleCalendar, scheduleError, scheduleSites } from "./schedule-calendar.mjs";
+import { addDays, restLimit, scheduleCalendar, scheduleCalendars, scheduleError, scheduleRange, scheduleSites } from "./schedule-calendar.mjs";
 import {
   allocateRest, changePlans, changeSchedule, checkRestCapacity, digest,
   rowVersion, scheduleProfiles, scheduleRows, updateProfiles,
@@ -60,7 +60,7 @@ export function settleScheduleWeek({ pool, stateId, now }) {
   return runTransaction({ pool, stateId, now }, true);
 }
 
-async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, body, now = Date.now }, rollover) {
+async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, range, body, now = Date.now }, rollover) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -78,7 +78,8 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
     if (body && body.action !== "choose" && !admin) throw scheduleError(403, "只有管理员可以更改排班与计划");
     await client.query("SELECT pg_advisory_xact_lock(hashtext('fishroom_staff_schedule'),hashtext($1))", [stateId]);
     const time = now();
-    const calendar = scheduleCalendar(requestedWeek, time);
+    const calendars = scheduleCalendars(requestedWeek, range, time);
+    const calendar = calendars[0];
     const { currentWeek, nextWeek, week } = calendar;
     if (body) {
       if (!["choose", "assign", "defaults", "savePlan", "removePlan"].includes(body.action) ||
@@ -96,7 +97,7 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
     const saved = await client.query(`SELECT period,data FROM app_schedule_data
       WHERE state_id=$1 AND (period = ANY($2::text[]) OR (
         period <> 'defaults' AND data->>'settled'='false' AND (period<$3 OR $4::boolean)
-      )) ORDER BY period`, [stateId, ["defaults", week, currentWeek, nextWeek, addDays(currentWeek, -7)],
+      )) ORDER BY period`, [stateId, ["defaults", ...calendars.map(day => day.week), currentWeek, nextWeek, addDays(currentWeek, -7)],
       currentWeek, body?.action === "defaults"]);
     const records = new Map(saved.rows.map(row => [row.period, row.data]));
     const prefs = records.get("defaults")?.profiles ?? [];
@@ -154,12 +155,18 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
       await client.query("COMMIT");
       return { replayed: false };
     }
-    const rows = week < currentWeek ? doc(week).rows : projected(week);
-    const next = week === nextWeek ? rows : projected(nextWeek);
-    const plans = doc(week).plans.map(plan => ({ ...plan, version: digest(plan) }));
+    const weeks = calendars.map(({ week, dates }) => {
+      // Past weeks without a snapshot intentionally have no staff. Never fill
+      // them with the current roster just because the user scrolled back.
+      const rows = week < currentWeek ? doc(week).rows : projected(week);
+      const plans = doc(week).plans.map(plan => ({ ...plan, version: digest(plan) }));
+      return { week, dates, rows: rowsForClient(week, rows), capacity: capacity(rows), plans };
+    });
+    const next = weeks.find(item => item.week === nextWeek);
+    const nextPeople = next ? next.rows : rowsForClient(nextWeek, projected(nextWeek));
     const result = {
-      ...calendar, me, admin, rows: rowsForClient(week, rows), capacity: capacity(rows), plans,
-      nextRows: week === nextWeek ? undefined : rowsForClient(nextWeek, next), nextCapacity: capacity(next),
+      ...calendar, me, admin, ...weeks[0], ...(range ? { weeks } : {}),
+      nextRows: week === nextWeek ? undefined : nextPeople, nextCapacity: next?.capacity ?? capacity(nextPeople),
       ...(admin ? { profiles, defaultsVersion: digest(profiles) } : {}),
     };
     await client.query("COMMIT");
@@ -196,8 +203,17 @@ export function createScheduleHandler({ pool, stateId, refreshAuth, readJson, se
       if (!["GET", "POST"].includes(req.method)) throw scheduleError(405, "不支持的排班请求");
       const body = req.method === "POST" ? await readJson(req) : null;
       const result = await scheduleTransaction({ pool, stateId, refreshAuth, req, body,
-        requestedWeek: body ? body.week : url.searchParams.get("week") });
-      if (!body) result.forecast = await readScheduleForecast(pool, stateId, result.week, result.dates[6]);
+        requestedWeek: body ? body.week : url.searchParams.get("week"),
+        range: body ? undefined : scheduleRange(url.searchParams) });
+      if (!body) {
+        // Read the large order/stock projection once, outside the roster lock.
+        const weeks = result.weeks ?? [result];
+        const forecast = await readScheduleForecast(pool, stateId, result.week, weeks.at(-1).dates[6]);
+        for (const entry of weeks) {
+          entry.forecast = forecast.filter(row => row.date >= entry.week && row.date <= entry.dates[6]);
+        }
+        result.forecast = weeks[0].forecast;
+      }
       sendJson(req, res, 200, { ok: true, ...result });
     } catch (error) {
       const status = req._bodyLimitExceeded ? 413 : [400,403,405,409,415].includes(error?.statusCode) ? error.statusCode : 500;

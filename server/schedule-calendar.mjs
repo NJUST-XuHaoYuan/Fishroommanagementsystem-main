@@ -35,6 +35,35 @@ export function scheduleCalendar(weekStart, now = Date.now()) {
   return { today, currentWeek, nextWeek, week, dates };
 }
 
+// A missing range preserves the legacy single-week response. A relative
+// window is resolved after locking, so the server owns the Sunday cutoff.
+export function scheduleRange(params) {
+  const counts = params.getAll("weeks");
+  const offsets = params.getAll("before");
+  if (!counts.length && !offsets.length) return undefined;
+  if (counts.length !== 1 || !/^[1-5]$/.test(counts[0])) {
+    throw scheduleError(400, "请一次查看 1 至 5 周排班");
+  }
+  if (params.getAll("week").length > 1 || (offsets.length && params.has("week"))) {
+    throw scheduleError(400, "请只指定一个排班起点");
+  }
+  const count = Number(counts[0]);
+  const offset = offsets[0] ?? "0";
+  if (offsets.length > 1 || !/^[0-4]$/.test(offset) || Number(offset) >= count) {
+    throw scheduleError(400, "回看周数应小于总周数");
+  }
+  return { count, before: Number(offset) };
+}
+
+export function scheduleCalendars(weekStart, range, now = Date.now()) {
+  const first = scheduleCalendar(weekStart, now);
+  if (!range) return [first];
+  return Array.from({ length: range.count }, (_, index) => {
+    const offset = index - range.before;
+    return offset === 0 ? first : scheduleCalendar(addDays(first.week, offset * 7), now);
+  });
+}
+
 export function restLimit(headcount) {
   return headcount ? 1 + Math.ceil(headcount / 7) : 0;
 }

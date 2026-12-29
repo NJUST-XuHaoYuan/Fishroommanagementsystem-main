@@ -56,7 +56,7 @@ export function forecastBySite(state, start, end) {
     ({ siteId, date, orders: orders.size, fish: fish.size }));
 }
 
-// Project only scheduled work for the requested week. Neither customer nor
+// Project only scheduled work for the requested date range. Neither customer nor
 // financial information is part of this endpoint. Read all inputs at one MVCC snapshot.
 export async function readScheduleForecast(client, stateId, start, end) {
   const { rows } = await client.query(`
