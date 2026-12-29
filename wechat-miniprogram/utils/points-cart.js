@@ -57,7 +57,7 @@ function snapshot(account, lines, pending = null) {
     const changed = !!item && item.revision !== line.revision;
     const max = stock ? Math.min(stock, 99, Math.floor(1000000 / price)) : 0;
     const quantity = line.quantity;
-    const reason = !item ? "已下架" : missing ? "原规格已下架" : !stock ? "已兑完"
+    const reason = !item ? "已下架" : missing ? "原规格已下架" : !stock ? "暂无库存"
       : item.retry ? "请先核对上次兑换" : quantity > max ? "最多可兑 " + max + " 件" : "";
     return { ...fields(line), key: sku(line), revision: item?.revision ?? line.revision,
       name: item?.name || "商品已下架", image: thumbnail(account, item, face), missing, reason, changed,

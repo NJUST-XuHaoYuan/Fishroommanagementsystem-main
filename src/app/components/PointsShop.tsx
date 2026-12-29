@@ -209,7 +209,7 @@ function Review({ order, action, customers, save, back }: {
 
 const pageSize = 20;
 function itemStatus(item: ShopItem) {
-  return !item.enabled ? "已下架" : item.stock === 0 ? "已兑完" : "上架中";
+  return !item.enabled ? "已下架" : item.stock === 0 ? "仅展示" : "上架中";
 }
 
 function ItemRow({ item, viewer, canManage, edit, save }: {
@@ -255,7 +255,7 @@ function ItemRow({ item, viewer, canManage, edit, save }: {
     </div>
     <div className="col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums md:col-span-1 md:gap-x-5">
       <span className="font-semibold md:min-w-28 md:text-right">{priceLabel(item)}</span>
-      <span className="text-xs text-muted-foreground md:min-w-24">库存 {number.format(item.stock)} {item.voucherAmounts ? "张" : "件"}{item.enabled && !item.stock ? " · 仅展示" : ""}</span>
+      <span className="text-xs text-muted-foreground md:min-w-24">库存 {number.format(item.stock)} {item.voucherAmounts ? "张" : "件"}</span>
       <span className="text-xs text-muted-foreground md:min-w-16">排序 {item.sortOrder}</span>
     </div>
     {canManage && <div className="col-span-2 flex justify-end gap-2 md:col-span-1">
@@ -281,7 +281,7 @@ function VoucherOverview({ item, canManage, edit }: { item: ShopItem; canManage:
       <div>
         <h3 className="flex flex-wrap items-center gap-3 text-base font-semibold">积分兑券
           <span className={item.enabled && item.stock ? "text-sm text-emerald-700 dark:text-emerald-300" : "text-sm text-muted-foreground"}>
-            {!item.enabled ? "暂停兑换" : item.stock ? "开放中" : "已兑完"}
+            {!item.enabled ? "暂停兑换" : item.stock ? "开放中" : "暂无库存"}
           </span>
         </h3>
         <p className="mt-1 text-sm text-muted-foreground">剩余 <strong className="text-foreground">{number.format(item.stock)}</strong> 张 · 全部面额共用库存，兑换后立即到账</p>

@@ -247,7 +247,7 @@
             <view class="spec-options">
               <button wx:for="{{selected.variants}}" wx:key="name" size="mini" data-name="{{item.name}}" bindtap="onVariantTap"
                 class="spec-option {{item.name === selected.variantName ? 'chosen' : ''}}" aria-pressed="{{item.name === selected.variantName}}" disabled="{{!item.stock}}">
-                <text>{{item.name}}</text><text class="spec-price">{{item.stock ? item.cost + ' 积分' : '已兑完'}}</text>
+                <text>{{item.name}}</text><text class="spec-price">{{item.stock ? item.cost + ' 积分' : '暂无库存'}}</text>
               </button>
             </view>
           </block>
