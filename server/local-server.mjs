@@ -45,7 +45,7 @@ import { assertOrderBusinessMutationOwner, isOrderBusinessMutationOwner } from "
 import { createPurchaseBatchHandler, assertPurchaseBatchCostingPatch } from "./purchase-batch-api.mjs";
 import { BATCH_RECEIVED_IDS_SQL, batchEditLocksForResponse } from "./purchase-batch-access-projection.mjs";
 import { createScheduleHandler, STAFF_SCHEDULE_SCHEMA, startScheduleRollover } from "./staff-schedule.mjs";
-import { configureStateConnection, lockOrderEdit, lockPersonnelEdit, readInboxCounts, readOrderPanel, readPersonalOrderTasks, readShippingPanel, saveFulfillmentEdit, saveOrderEdit, stateProjection } from "./state-projection.mjs";
+import { configureStateConnection, lockOrderEdit, lockPersonnelEdit, readCancellationPanel, readCancellationHistory, readInboxCounts, readOrderPanel, readPersonalOrderTasks, readShippingPanel, saveFulfillmentEdit, saveOrderEdit, stateProjection } from "./state-projection.mjs";
 import { personalOrderTasks } from "./personal-order-tasks.mjs";
 import { initializeOnce, migrateCoreUploads, readStartupSection, updateStartupSection } from "./startup-state.mjs";
 import { planLockedPatch } from "./locked-state-patch.mjs";
@@ -16302,15 +16302,14 @@ async function handleApi(req, res, url) {
   if (url.pathname === "/api/shipments/cancel-preview" && req.method === "GET") {
     const client = await pool.connect();
     try {
-      await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-      const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
-      await loadHistory(client, stateId, state);
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const state = normalizePickupShipmentsForState(await readCancellationPanel(client, stateId));
       refreshLockedOrderMutationAuth(req, state);
       requireModulePermissionForAuth(req, "orders", "update");
       const { shipment, order } = resolveAuthorizedLockedShipmentTarget(req, state, url.searchParams.get("shipmentId"));
       assertOrderBusinessMutationOwner(state, order, req.auth.account);
-      const preview = shipmentCancellationReview(state, shipment, order, {
+      const bioRecords = await readCancellationHistory(client, stateId, state, shipment);
+      const preview = shipmentCancellationReview({ ...state, bioRecords }, shipment, order, {
         visibleSiteIds: visibleSiteIdsForAccount(req.auth?.account, state), reviewer: authenticatedOperator(req),
       });
       await client.query("COMMIT");

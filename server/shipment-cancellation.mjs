@@ -14,9 +14,12 @@ const stable = (value) => Array.isArray(value) ? value.map(stable)
     ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])])) : value;
 const signature = (value) => createHash("sha256").update(JSON.stringify(stable(value))).digest("hex");
 
-function unique(records, wanted, label) {
-  const matches = list(records).filter((record) => text(record?.id) === text(wanted));
-  if (matches.length !== 1) fail(`${label}不存在或编号不唯一，请刷新后核对`);
+const groupById = (records) => Map.groupBy(list(records), (record) => text(record?.id));
+const batchKey = (stock) => JSON.stringify([text(stock.productId), text(stock.batchId)]);
+
+function unique(byId, wanted, label) {
+  const matches = byId.get(text(wanted));
+  if (matches?.length !== 1) fail(`${label}不存在或编号不唯一，请刷新后核对`);
   return matches[0];
 }
 
@@ -35,17 +38,35 @@ function tanksForReview(state, visibleSiteIds) {
         name: `${sites.get(text(group.siteId)) || group.siteId} · ${group.name} / ${tank.name}` })) : []);
 }
 
-function containsReference(value, stockId) {
-  if (typeof value === "string") return value === stockId;
-  if (Array.isArray(value)) return value.some((entry) => containsReference(entry, stockId));
-  if (value && typeof value === "object") return Object.values(value).some((entry) => containsReference(entry, stockId));
-  return false;
+// Visit values (not keys) using exact string equality, as in the original
+// per-fish lookup. Do not trim free text or treat embedded IDs as references.
+function visitStrings(value, visit) {
+  if (typeof value === "string") visit(value);
+  else if (value && typeof value === "object") {
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) visitStrings(entry, visit);
+  }
 }
 
-function pendingStockReference(state, stockId) {
-  return list(state.approvalRequests).some((request) => request.status === "pending" &&
-    containsReference(request.payload ?? request.stockDetails, stockId)) ||
-    list(state.inventoryAdjustmentDrafts).some((draft) => containsReference(draft, stockId));
+function reservePendingStock(state, stockById, shipmentIds, reservedIds) {
+  const pending = [];
+  const drafts = [];
+  // Referenced fish are ineligible as candidates. Only references to the
+  // original shipment can therefore belong to the final review snapshot.
+  function reserve(value) {
+    let referencesShipment = false;
+    visitStrings(value, (id) => {
+      if (stockById.has(id)) reservedIds.add(id);
+      if (shipmentIds.has(id)) referencesShipment = true;
+    });
+    return referencesShipment;
+  }
+  for (const request of list(state.approvalRequests)) {
+    if (request.status === "pending" && reserve(request.payload ?? request.stockDetails)) pending.push(request);
+  }
+  for (const draft of list(state.inventoryAdjustmentDrafts)) {
+    if (reserve(draft)) drafts.push(draft);
+  }
+  return { pending, drafts };
 }
 
 function reservedCandidateIds(state) {
@@ -73,29 +94,40 @@ export function shipmentCancellationReview(state, shipment, order, { visibleSite
     visibleSiteIds, operator: reviewer, now: "preview", date: "preview", createId: () => "preview-only",
   });
   const ids = list(shipment.itemStockIds).map(text);
-  if (!ids.length || new Set(ids).size !== ids.length || ids.some((id) => !id)) fail("出库鱼只明细不完整，请先核对");
+  const shipmentIds = new Set(ids);
+  if (!ids.length || shipmentIds.size !== ids.length || ids.some((id) => !id)) fail("出库鱼只明细不完整，请先核对");
   const orderIds = new Set(list(order.items).filter((item) => !item.inventoryRemovedAt).map((item) => text(item.stockItemId)));
   if (ids.some((id) => !orderIds.has(id))) fail("出库鱼只与订单明细不一致，请先核对");
   const tanks = tanksForReview(state, visibleSiteIds);
   const tankById = new Map(tanks.map((tank) => [tank.id, tank]));
   const outIds = projectedShippedOutStockIds(state);
   const reservedIds = reservedCandidateIds(state);
-  const stockCounts = new Map();
-  for (const stock of list(state.stock)) stockCounts.set(text(stock.id), (stockCounts.get(text(stock.id)) ?? 0) + 1);
+  const stockById = groupById(state.stock);
+  const productsById = groupById(state.products);
+  const batchesById = groupById(state.batches);
+  const stockByBatch = Map.groupBy(list(state.stock), batchKey);
+  const { pending, drafts } = reservePendingStock(state, stockById, shipmentIds, reservedIds);
+  for (const record of list(state.bioRecords)) {
+    if (String(record.sourceType ?? "").startsWith("stockTransfer")) reservedIds.add(text(record.stockItemId));
+  }
+  const lostIds = new Set(list(state.lossRecords).map((record) => text(record.stockItemId)));
+  const otherShipmentIds = new Set();
+  for (const other of list(state.shipments)) {
+    if (text(other.id) === text(shipment.id) || other.status === "preparing") continue;
+    for (const id of list(other.itemStockIds)) otherShipmentIds.add(text(id));
+  }
   const declaredTransfers = new Set(list(shipment.transferDispatch?.items).map((entry) => text(entry.stockItemId)));
-  const before = [];
   const allCandidateIds = new Set();
   const items = ids.map((id) => {
-    const stock = unique(state.stock, id, "原鱼记录");
-    if (stock.lost || list(state.lossRecords).some((record) => text(record.stockItemId) === id)) {
+    const stock = unique(stockById, id, "原鱼记录");
+    if (stock.lost || lostIds.has(id)) {
       fail("出库鱼只已登记损耗，请先核对损耗记录，不能直接回缸");
     }
-    if (list(state.shipments).some((other) => text(other.id) !== text(shipment.id) &&
-      other.status !== "preparing" && list(other.itemStockIds).map(text).includes(id))) {
+    if (otherShipmentIds.has(id)) {
       fail("原鱼还关联其他出库记录，请先核对，不能直接回缸");
     }
-    const product = unique(state.products, stock.productId, "关联商品");
-    const batch = unique(state.batches, stock.batchId, "关联批次");
+    const product = unique(productsById, stock.productId, "关联商品");
+    const batch = unique(batchesById, stock.batchId, "关联批次");
     const restoreTransfer = declaredTransfers.has(id);
     const tank = tankById.get(text(stock.subTankId));
     if (!restoreTransfer && (!tank || tank.siteId !== text(stock.siteId))) {
@@ -104,18 +136,13 @@ export function shipmentCancellationReview(state, shipment, order, { visibleSite
     if (!restoreTransfer && (isStockInTransfer(stock) || stock.tankTransfer?.status === "dispatched")) {
       fail("原鱼移缸状态与出库单不一致，请先核对");
     }
-    before.push(stock);
-    const candidates = restoreTransfer ? [] : list(state.stock).filter((candidate) => {
+    const candidates = restoreTransfer ? [] : stockByBatch.get(batchKey(stock)).filter((candidate) => {
       const candidateId = text(candidate.id);
       const candidateTank = tankById.get(text(candidate.subTankId));
-      return candidateId && !ids.includes(candidateId) && stockCounts.get(candidateId) === 1 &&
-        text(candidate.productId) === text(stock.productId) && text(candidate.batchId) === text(stock.batchId) &&
+      return candidateId && !shipmentIds.has(candidateId) && stockById.get(candidateId).length === 1 &&
         candidateTank && candidateTank.siteId === text(candidate.siteId) &&
         !candidate.sold && ["healthy", "feeding", "sick"].includes(candidate.status) && !candidate.lost && !isStockInTransfer(candidate) &&
-        !candidate.tankTransfer && !hasOffTankTreatment(candidate) && !outIds.has(candidateId) && !reservedIds.has(candidateId) &&
-        !pendingStockReference(state, candidateId) &&
-        !list(state.bioRecords).some((record) => text(record.stockItemId) === candidateId &&
-          String(record.sourceType ?? "").startsWith("stockTransfer"));
+        !candidate.tankTransfer && !hasOffTankTreatment(candidate) && !outIds.has(candidateId) && !reservedIds.has(candidateId);
     }).sort((a, b) => text(b.entrySnapshot?.recordedAt).localeCompare(text(a.entrySnapshot?.recordedAt)) ||
       text(a.id).localeCompare(text(b.id)));
     for (const candidate of candidates) allCandidateIds.add(text(candidate.id));
@@ -140,9 +167,7 @@ export function shipmentCancellationReview(state, shipment, order, { visibleSite
     bioRecords: list(state.bioRecords).filter((record) => relevantIds.has(text(record.stockItemId))),
     statusHistory: list(state.stockStatusHistory).filter((record) => relevantIds.has(text(record.stockItemId))),
     // Include exact dependencies so an occupied/newly approved candidate cannot reuse an old review.
-    pending: list(state.approvalRequests).filter((request) => request.status === "pending" &&
-      [...relevantIds].some((id) => containsReference(request.payload ?? request.stockDetails, id))),
-    drafts: list(state.inventoryAdjustmentDrafts).filter((draft) => [...relevantIds].some((id) => containsReference(draft, id))),
+    pending, drafts,
     hiddenIds: list(state.publicCatalogPolicy?.hiddenStockIds).filter((id) => relevantIds.has(text(id))),
     items,
   };
@@ -161,25 +186,26 @@ export function applyShipmentCancellationReturns(state, shipment, order, body, o
   const normalItems = review.items.filter((item) => !item.restoreTransfer);
   if (body.confirmedPhysicalReturn !== true) fail("请先确认实物去向并核对是否已通过盘库补录");
   const returns = list(body.returnItems);
-  const returnIds = returns.map((item) => text(item?.stockItemId));
-  if (returns.length !== normalItems.length || new Set(returnIds).size !== returnIds.length ||
-    normalItems.some((item) => !returnIds.includes(item.stockItemId))) fail("请逐条确认全部回缸鱼只");
+  const returnsById = new Map(returns.map((item) => [text(item?.stockItemId), item]));
+  if (returns.length !== normalItems.length || returnsById.size !== returns.length ||
+    normalItems.some((item) => !returnsById.has(item.stockItemId))) fail("请逐条确认全部回缸鱼只");
+  const stockById = groupById(state.stock);
   const tankById = new Map(review.tanks.map((tank) => [tank.id, tank]));
   const deleted = new Set();
   const updates = new Map();
   const auditItems = [];
   for (const item of normalItems) {
-    const selected = returns.find((entry) => text(entry.stockItemId) === item.stockItemId);
+    const selected = returnsById.get(item.stockItemId);
     const tank = tankById.get(text(selected.subTankId));
     if (!tank) fail("请选择有权限的有效回缸位置", "STOCK_SITE_FORBIDDEN", 403);
-    const original = unique(state.stock, item.stockItemId, "原鱼记录");
+    const original = unique(stockById, item.stockItemId, "原鱼记录");
     const duplicateId = text(selected.duplicateStockItemId);
     let duplicate = null;
     if (duplicateId) {
       if (deleted.has(duplicateId) || !item.candidates.some((candidate) => candidate.stockItemId === duplicateId)) {
         fail("补录鱼只已变化或不符合安全合并条件，请重新核对");
       }
-      duplicate = unique(state.stock, duplicateId, "补录鱼只");
+      duplicate = unique(stockById, duplicateId, "补录鱼只");
       if (text(duplicate.subTankId) !== tank.id) fail("合并时请选择补录记录当前所在缸位，其他移缸请另行签发签收");
       deleted.add(duplicateId);
     }
@@ -196,14 +222,27 @@ export function applyShipmentCancellationReturns(state, shipment, order, body, o
     auditItems.push({ stockItemId: item.stockItemId, duplicateStockItemId: duplicateId || null,
       originalBefore: original, duplicateBefore: duplicate, after,
       siteId: tank.siteId, subTankId: tank.id,
-      bioRecordsBefore: list(state.bioRecords).filter((record) =>
-        [item.stockItemId, duplicateId].includes(text(record.stockItemId))),
-      statusHistoryBefore: list(state.stockStatusHistory).filter((record) =>
-        [item.stockItemId, duplicateId].includes(text(record.stockItemId))),
+      bioRecordsBefore: [], statusHistoryBefore: [],
     });
   }
   const mergedInto = new Map(auditItems.filter((item) => item.duplicateStockItemId)
     .map((item) => [item.duplicateStockItemId, item.stockItemId]));
+  // Index once while preserving the interleaving of originals and duplicates.
+  // Legacy unkeyed records were included for returns without a duplicate.
+  const auditById = new Map(auditItems.map((item) => [item.stockItemId, item]));
+  const unmerged = auditItems.filter((item) => !item.duplicateStockItemId);
+  function captureHistory(records, field) {
+    for (const record of list(records)) {
+      const id = text(record.stockItemId);
+      if (!id) {
+        for (const item of unmerged) item[field].push(record);
+      } else {
+        auditById.get(mergedInto.get(id) ?? id)?.[field].push(record);
+      }
+    }
+  }
+  captureHistory(state.bioRecords, "bioRecordsBefore");
+  captureHistory(state.stockStatusHistory, "statusHistoryBefore");
   const redirect = (record) => mergedInto.has(text(record.stockItemId))
     ? { ...record, stockItemId: mergedInto.get(text(record.stockItemId)),
       mergedFromStockItemId: text(record.stockItemId), mergedAt: options.now } : record;

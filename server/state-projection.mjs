@@ -114,6 +114,37 @@ const lockedOrders = new WeakMap();
 // every order for duplicate receipts, allocation, ownership and commission.
 export const trimChars = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
 
+// Preview only. Use one repeatable-read snapshot for ownership, stock and
+// detached history. Never persist this partial state or use it for a POST.
+export async function readCancellationPanel(client, stateId) {
+  if (!detachedHistory) {
+    const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
+    return rows[0]?.data ?? {};
+  }
+  const fields = ["personnel", "sites", "systemSettings", "orders", "shipments", "stock",
+    "products", "batches", "tankGroups", "inventoryProjection", "lossRecords", "stockStatusHistory",
+    "approvalRequests", "inventoryAdjustmentDrafts", "publicCatalogPolicy"];
+  const { rows } = await client.query(`SELECT fields.* ${stateProjection(fields)}`, [stateId]);
+  return rows[0] ?? {};
+}
+
+// Return a superset of the final review dependencies, including transfer
+// history that can disqualify an otherwise eligible stocktake candidate.
+export async function readCancellationHistory(client, stateId, state, shipment) {
+  if (!detachedHistory) return state.bioRecords;
+  const text = value => String(value ?? "").trim();
+  const group = fish => JSON.stringify([text(fish.productId), text(fish.batchId)]);
+  const ids = new Set((Array.isArray(shipment.itemStockIds) ? shipment.itemStockIds : []).map(text));
+  const stock = Array.isArray(state.stock) ? state.stock : [];
+  const groups = new Set(stock.filter(fish => ids.has(text(fish.id))).map(group));
+  for (const fish of stock) if (groups.has(group(fish))) ids.add(text(fish.id));
+  const { rows } = await client.query(
+    `SELECT h.record FROM app_bio_records h
+     JOIN unnest($2::text[]) AS fish(id) ON btrim(h.record->>'stockItemId', $3) = fish.id
+     WHERE h.state_id = $1 ORDER BY h.position`, [stateId, [...ids], trimChars]);
+  return rows.map(row => row.record);
+}
+
 // Picking slips include maintenance evidence only for their own fish. Both
 // the saved snapshot and legacy itemStockIds count. Read hidden records too:
 // PDF grouping must distinguish incomplete or restricted histories. The

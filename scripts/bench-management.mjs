@@ -50,6 +50,21 @@ function seed() {
   s.lossRecords = rows(4500, i => ({ id: "loss" + i, stockItemId: "fish" + (4500 + i), notes: ("报损记录" + i).repeat(10) }));
   s.stockStatusHistory = rows(4800, i => ({ id: "status" + i, stockItemId: "fish" + i, notes: ("状态记录" + i).repeat(8) }));
   s.waterQualityRecords = rows(900, i => ({ id: "w" + i, tankGroupId: "group-n", measuredAt: stamp, values: [{ parameterId: "ph", value: 8.1 }] }));
+  if (process.argv[3] === "--cancel") {
+    const target = s.orders[3200];
+    s.batches.push({ ...s.batches[0], id: "batch-cancel", batchNo: "CANCEL-54" });
+    for (let i = 3600; i < 3677; i++) {
+      s.stock[i].batchId = "batch-cancel";
+      if (i < 3653) {
+        s.stock[i].sold = true;
+        target.items.push({ ...target.items[0], stockItemId: s.stock[i].id, fishCode: s.stock[i].code });
+      }
+    }
+    s.stock[3200].batchId = "batch-cancel";
+    target.status = "shipped";
+    s.shipments.push({ id: "ship-cancel", orderId: target.id, siteId: "nanjing", status: "outbound",
+      shipMethod: "express", itemStockIds: target.items.map(item => item.stockItemId) });
+  }
   s.commissionLedgerV1 = reconcileCommissionLedger(s).ledger;
   s.bioRecords = rows(120000, i => ({ id: "rec" + i, stockItemId: "fish" + (i % 15000), date: "2026-11-" + String(1 + i % 28).padStart(2, "0") + "T10:00:00",
     siteId: "nanjing", subTankId: "tank-n", operator: "synthetic-operator", text: "合成观察" + i, type: "观察",
@@ -451,6 +466,30 @@ async function runLoss(i) {
   console.log("Loss", i + 1, "verified");
 }
 
+async function checkCancellation() {
+  const route = "shipments/cancel-preview?shipmentId=ship-cancel";
+  const version = async () => (await db.query("SELECT revision FROM app_state WHERE id='main'")).rows[0].revision;
+  const original = await version();
+  const first = await call("cancel-preview-first", route);
+  assert.equal(first.items.length, 54);
+  assert.ok(first.items.every(item => item.candidates.length === 24));
+  for (let i = 0; i < rounds; i++) assert.deepEqual(await call("cancel-preview", route), first);
+  assert.equal(await version(), original);
+  const body = { shipmentId: first.shipmentId, reviewToken: first.reviewToken, confirmedPhysicalReturn: true,
+    returnItems: first.items.map(({ stockItemId, subTankId }) => ({ stockItemId, subTankId })) };
+  const result = await call("cancel-confirm", "shipments/cancel", body);
+  assert.equal(result.shipments.length, 3200);
+  const order = result.orders.find(o => o.id === "order3200");
+  assert.equal(order.status, "pending");
+  assert.equal(order.items.length, 54);
+  assert.equal(order.orderItemHistory.at(-1).kind, "cancel_outbound");
+  const after = await version();
+  await call(null, "shipments/cancel", body, {}, 404);
+  assert.equal(await version(), after);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM app_bio_records WHERE state_id='main'")).rows[0].n, 120054);
+  console.log("Verified 54 fish, 24 candidates, preview-only reads, confirmed return, preserved order and rejected replay");
+}
+
 async function restartChecks(start) {
   const fingerprint = async () => (await db.query(`
     SELECT md5(data::text) AS core,
@@ -471,6 +510,8 @@ try {
   const start = await bootstrap();
   if (process.argv[3] === "--restart") {
     await restartChecks(start);
+  } else if (process.argv[3] === "--cancel") {
+    await checkCancellation();
   } else if (process.argv[3] === "--loss") {
     for (let i = 0; i < rounds; i++) await runLoss(i);
   } else if (process.argv[3] === "--treatment") {

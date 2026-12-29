@@ -5,7 +5,7 @@ import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 
 export type ShipmentCancelCandidate = {
   stockItemId: string;
@@ -41,6 +41,8 @@ export type ShipmentCancelResult = Partial<Pick<Store, "orders" | "shipments" | 
   operationLog?: Store["operationLogs"][number];
 };
 
+const PREVIEW_TIMEOUT_MS = 15_000;
+const SESSION_CHANGED = "登录状态或权限已变化，请重新进入订单后操作。";
 const fishLabel = (item: Pick<ShipmentCancelItem, "fishCode" | "stockItemId">) => item.fishCode ? `编号 ${item.fishCode}` : `库存 ID ${item.stockItemId}`;
 
 export function shipmentCancellationPayload(
@@ -119,16 +121,27 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     previewSessionRef.current = null;
     setPreview(null); setChoices({}); setConfirmed(false); setAttempted(false); setLoading(true); setError(message);
     const session = captureNewCustomerSession();
-    const current = () => mountedRef.current && sequence === sequenceRef.current && isNewCustomerSessionCurrent(session, propsRef.current.viewer);
-    if (!isNewCustomerSessionCurrent(session, propsRef.current.viewer) || !propsRef.current.canUpdate) {
-      setLoading(false); setError("登录状态或权限已变化，请重新进入订单后操作。"); return;
+    const active = () => mountedRef.current && sequence === sequenceRef.current && !controller.signal.aborted;
+    const authorized = () => propsRef.current.canUpdate && isNewCustomerSessionCurrent(session, propsRef.current.viewer);
+    if (!authorized()) {
+      setLoading(false); setError(SESSION_CHANGED); return;
     }
+    // The timeout covers both the response headers and a stalled body. Only
+    // the read-only preview may be retried. Ignore any late completion.
+    const timer = window.setTimeout(() => {
+      if (!active()) return;
+      controller.abort();
+      setError(authorized() ? "加载回缸核对信息超时，请检查网络后重新加载。" : SESSION_CHANGED);
+      setLoading(false);
+    }, PREVIEW_TIMEOUT_MS);
+    controller.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
     try {
       const response = await fetch(`/api/shipments/cancel-preview?shipmentId=${encodeURIComponent(shipmentId)}`, {
         headers: authJsonHeaders(), signal: controller.signal, cache: "no-store",
       });
       const result = await response.json().catch(() => ({}));
-      if (!current()) return;
+      if (!active()) return;
+      if (!authorized()) { setError(SESSION_CHANGED); return; }
       if (!response.ok || result.ok !== true) throw new Error(result.error || "回缸核对信息加载失败，请重试。");
       const data = shipmentCancelPreviewFromPayload(result, shipmentId);
       if (!data) throw new Error("服务器返回的鱼只核对信息不完整，请重新加载。");
@@ -138,8 +151,11 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
         mode: "" as const, subTankId: data.tanks.some(tank => tank.id === item.subTankId) ? item.subTankId : "", duplicateStockItemId: "",
       }])));
     } catch (cause) {
-      if (current() && !controller.signal.aborted) setError(cause instanceof TypeError ? "网络连接失败，请重新加载核对信息。" : cause instanceof Error ? cause.message : "加载失败，请重试。");
-    } finally { if (current()) setLoading(false); }
+      if (active()) setError(!authorized() ? SESSION_CHANGED : cause instanceof TypeError ? "网络连接失败，请重新加载核对信息。" : cause instanceof Error ? cause.message : "加载失败，请重试。");
+    } finally {
+      window.clearTimeout(timer);
+      if (active()) setLoading(false);
+    }
   }, [shipmentId]);
 
   useEffect(() => {
@@ -191,15 +207,15 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
   };
 
   return <Dialog open onOpenChange={open => { if (!open && !busyRef.current) onClose(); }}>
-    <DialogContent aria-describedby="shipment-cancel-description" aria-busy={loading || saving}
+    <DialogContent aria-busy={loading || saving}
       onEscapeKeyDown={event => { if (busyRef.current) event.preventDefault(); }}
       onPointerDownOutside={event => { if (busyRef.current) event.preventDefault(); }}
       className={`max-h-[90dvh] max-w-3xl overflow-y-auto ${saving ? "[&_[data-slot=dialog-close]]:pointer-events-none [&_[data-slot=dialog-close]]:opacity-30" : ""}`}>
       <DialogHeader><DialogTitle>取消出库 · 回缸核对</DialogTitle></DialogHeader>
-      <p id="shipment-cancel-description" className="text-sm leading-6 text-muted-foreground">请按实物逐条核对。已被盘库补录的鱼，选择对应记录合并，避免原鱼再次计入后数量变多。</p>
+      <DialogDescription className="text-sm leading-6 text-muted-foreground">请按实物逐条核对。已被盘库补录的鱼，选择对应记录合并，避免原鱼再次计入后数量变多。</DialogDescription>
       {preview && <p className="break-words text-sm">订单：<strong>{preview.orderNo}</strong> · 共 {preview.items.length} 条</p>}
       {error && <div ref={errorRef} tabIndex={-1} role="alert" className="rounded-md border border-destructive/40 px-3 py-2 text-sm leading-6 text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">{error}</div>}
-      {loading ? <div role="status" className="space-y-2 py-3"><p className="text-sm text-muted-foreground">正在核对鱼只、缸位和可关联的库存记录…</p><div className="h-20 rounded-md bg-muted" /><div className="h-20 rounded-md bg-muted" /></div> : !preview ? <div className="space-y-3"><p className="text-sm text-muted-foreground">核对信息未加载完成，库存尚未处理。</p><Button type="button" variant="outline" className="min-h-11" onClick={() => void reload()}><RefreshCw className="size-4" aria-hidden="true" />重新加载</Button></div> : <>
+      {loading ? <div role="status" className="space-y-2 py-3"><p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />正在核对鱼只、缸位和可关联的库存记录…</p><div className="h-20 rounded-md bg-muted" /><div className="h-20 rounded-md bg-muted" /></div> : !preview ? <div className="space-y-3"><p className="text-sm text-muted-foreground">本次加载不会更改库存。</p><Button type="button" variant="outline" className="min-h-11" onClick={() => void reload()}><RefreshCw className="size-4" aria-hidden="true" />重新加载</Button></div> : <>
         {(preview.hasStocktakeHints || preview.items.some(item => item.candidates.length > 0)) && <div className="flex items-start gap-2 rounded-md border bg-muted/30 p-3 text-sm leading-6"><AlertTriangle className="mt-1 size-4 shrink-0" aria-hidden="true" /><p>存在同商品、同批次的在缸记录。请先核对是否为盘库补录的同一条鱼；商品和批次相同并不能证明是同一条。</p></div>}
         {preview.warnings?.map((warning, index) => <p key={index} className="text-sm leading-6 text-muted-foreground">{warning}</p>)}
         <div className="space-y-3">
