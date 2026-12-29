@@ -10,6 +10,9 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const ticket = /^[a-zA-Z0-9-]{24,64}$/;
 const MAX_UNITS = 1_000_000;
 const MAX_IMAGE_BYTES = 100 * 1024;
+const MAX_GALLERY = 8;
+// One cover and up to eight bounded, base64 JPEGs, plus the item's text and options.
+const MAX_ITEM_BODY = (1 + MAX_GALLERY) * (Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 32) + 16 * 1024;
 const VOUCHER_AMOUNTS = [10, 50, 88, 100, 200, 500, 1000];
 const POINTS_PER_YUAN = 100;
 
@@ -27,6 +30,14 @@ export const POINTS_SHOP_SCHEMA = `
     PRIMARY KEY (state_id, id), UNIQUE (state_id, image_id),
     CHECK ((image_id IS NULL) = (image_data IS NULL)),
     CHECK (octet_length(image_data) <= 102400)
+  );
+  CREATE TABLE IF NOT EXISTS mini_points_shop_gallery (
+    state_id TEXT NOT NULL, item_id UUID NOT NULL, image_id UUID NOT NULL,
+    position SMALLINT NOT NULL CHECK (position BETWEEN 1 AND ${MAX_GALLERY}),
+    image_data BYTEA NOT NULL CHECK (octet_length(image_data) BETWEEN 20 AND ${MAX_IMAGE_BYTES}),
+    PRIMARY KEY (state_id, image_id),
+    UNIQUE (state_id, item_id, position),
+    FOREIGN KEY (state_id, item_id) REFERENCES mini_points_shop_items(state_id, id) ON DELETE CASCADE
   );
   CREATE TABLE IF NOT EXISTS mini_points_shop_changes (
     state_id TEXT NOT NULL, mutation_id TEXT NOT NULL, item_id UUID NOT NULL,
@@ -120,6 +131,20 @@ function photo(data) {
   reject();
 }
 
+// Retain existing images by immutable ID, never by URL or a client-supplied item ID.
+// Omitting gallery leaves it alone. Sending [] explicitly removes all custom detail images.
+function normalizeGallery(values) {
+  if (values === undefined) return;
+  if (!Array.isArray(values) || values.length > MAX_GALLERY || new Set(values).size !== values.length) {
+    fail(400, "最多上传 " + MAX_GALLERY + " 张配图，请勿重复添加");
+  }
+  return values.map(value => {
+    if (valid(uuid, value)) return value;
+    if (typeof value !== "string" || !value) fail(400, "请核对商品配图");
+    return photo(value);
+  });
+}
+
 function normalizeVariants({ variants, points, stock, voucherAmounts }) {
   if (variants === undefined) return undefined;
   if (voucherAmounts !== undefined || !Array.isArray(variants) || !inRange(variants.length, 1, 20)) {
@@ -141,7 +166,7 @@ function normalizeVariants({ variants, points, stock, voucherAmounts }) {
 }
 
 export function normalizeShopItem(body) {
-  fields(body, ["id", "revision", "name", "category", "description", "points", "stock", "sortOrder", "enabled", "imageData", "mutationId", "voucherAmounts", "variants"]);
+  fields(body, ["id", "revision", "name", "category", "description", "points", "stock", "sortOrder", "enabled", "imageData", "gallery", "mutationId", "voucherAmounts", "variants"]);
   if (!valid(ticket, body.mutationId) || typeof body.enabled !== "boolean" ||
       (body.id === undefined ? body.revision !== undefined : !valid(uuid, body.id) || !inRange(body.revision, 1, 2147483647))) {
     fail(400, "商品标识或版本不正确");
@@ -152,8 +177,7 @@ export function normalizeShopItem(body) {
   const amounts = body.voucherAmounts;
   let voucherAmounts;
   if (amounts !== undefined) {
-    if (!body.id || !Array.isArray(amounts) || !amounts.length || amounts.length > VOUCHER_AMOUNTS.length
-      || body.imageData !== undefined) fail(400, "请在券包内选择固定面额");
+    if (!body.id || !Array.isArray(amounts) || !amounts.length || amounts.length > VOUCHER_AMOUNTS.length) fail(400, "请选择固定券面额");
     voucherAmounts = VOUCHER_AMOUNTS.filter(value => amounts.includes(value));
     if (amounts.length !== voucherAmounts.length || body.points !== voucherAmounts[0] * POINTS_PER_YUAN) {
       fail(400, "抵扣券仅支持固定面额，每元需 100 积分");
@@ -163,7 +187,8 @@ export function normalizeShopItem(body) {
     category: body.category === undefined ? "" : string(body.category, 20, "商品分类"), variants: normalizeVariants(body),
     description: string(body.description, 500, "商品说明"), points: body.points, stock: body.stock,
     ...(voucherAmounts ? { voucherAmounts } : {}),
-    enabled: body.enabled, sortOrder: body.sortOrder, image: photo(body.imageData), mutationId: body.mutationId };
+    enabled: body.enabled, sortOrder: body.sortOrder, image: photo(body.imageData),
+    gallery: normalizeGallery(body.gallery), mutationId: body.mutationId };
 }
 
 function normalizeRedemption(body) {
@@ -221,6 +246,7 @@ function samePurchase(row, line, customerId, memberNo) {
 }
 
 // Default instructions are part of the wallet UI. Preserve staff-authored notes only.
+const storefrontCopy = "每 100 积分兑换 1 元面额，确认后立即存入「我的券包」。每单限用一张，由客服建单时抵扣商品金额，运费和包装费另计。";
 const voucherBoilerplate = new Set([
   "确认后扣除积分，客服将与你确认发放。",
   "确认兑换后立即到账，每单限用一张，由客服建单时抵扣商品金额。",
@@ -254,21 +280,59 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     } finally { client.release(); }
   }
 
-  async function items(client, staff, wallet) {
-    const { rows } = await client.query(`SELECT id, name, category, description, points, stock, enabled, sort_order, revision, image_id, voucher_amounts, variants
-      FROM mini_points_shop_items WHERE state_id=$1 AND ($2 OR enabled) AND (voucher_amounts IS NOT NULL)=$3
-      ORDER BY sort_order, updated_at DESC, id`, [stateId, staff, wallet]);
-    return rows.map(({ image_id, enabled, sort_order, voucher_amounts, variants, ...item }) => ({
-      ...item, imageUrl: image_id ? (staff ? staffPath : miniPath) + "/images/" + image_id : "",
-      ...(variants ? { variants } : {}),
-      ...(voucher_amounts ? { voucherAmounts: voucher_amounts,
-        description: voucherBoilerplate.has(item.description.trim()) ? "" : item.description } : {}),
-      ...(staff ? { enabled, sortOrder: sort_order } : {}),
-    }));
+  async function items(client, staff, wallet, catalog = false) {
+    // Older clients cannot display vouchers in the general list. Only opt-in
+    // clients see the unified catalog. Checkout and receipt scopes stay separate.
+    const { rows } = await client.query(`SELECT i.id, name, category, description, points, stock, enabled,
+        sort_order, revision, image_id, voucher_amounts, variants,
+        ARRAY(SELECT g.image_id FROM mini_points_shop_gallery g
+          WHERE g.state_id=i.state_id AND g.item_id=i.id ORDER BY g.position) AS gallery
+      FROM mini_points_shop_items i WHERE state_id=$1 AND ($2 OR enabled)
+        AND ($4 OR (voucher_amounts IS NOT NULL)=$3)
+      ORDER BY sort_order, updated_at DESC, id`, [stateId, staff, wallet, catalog && !wallet]);
+    const prefix = (staff ? staffPath : miniPath) + "/images/";
+    return rows.map(({ image_id, enabled, sort_order, voucher_amounts, variants, gallery, ...item }) => {
+      const notes = voucher_amounts && catalog
+        ? [...voucher_amounts].sort((a, b) => b - a).map(n => "/assets/vouchers-v1/" + n + ".jpg") : [];
+      const imageUrl = image_id ? prefix + image_id : notes[0] || "";
+      const galleryUrls = gallery.length ? gallery.map(id => prefix + id) : notes.filter(url => url !== imageUrl);
+      return {
+        ...item, imageUrl, ...(galleryUrls.length ? { galleryUrls } : {}),
+        ...(variants ? { variants } : {}),
+        ...(voucher_amounts ? { voucherAmounts: voucher_amounts,
+          description: voucherBoilerplate.has(item.description.trim()) || (wallet && !staff && item.description === storefrontCopy) ? "" : item.description } : {}),
+        ...(staff ? { enabled, sortOrder: sort_order } : {}),
+      };
+    });
+  }
+
+  async function saveGallery(client, id, gallery) {
+    if (gallery === undefined) return;
+    // The updated parent is already locked and revision-checked. Resolve every
+    // retained ID against that same item before replacing its ordered gallery.
+    const kept = gallery.filter(value => typeof value === "string");
+    const { rows } = kept.length ? await client.query(`SELECT image_id,image_data FROM mini_points_shop_gallery
+      WHERE state_id=$1 AND item_id=$2 AND image_id=ANY($3::uuid[]) FOR UPDATE`, [stateId, id, kept]) : { rows: [] };
+    if (rows.length !== kept.length) fail(409, "配图已变更，请刷新该商品后重试");
+    const saved = new Map(rows.map(r => [r.image_id, r.image_data]));
+    await client.query("DELETE FROM mini_points_shop_gallery WHERE state_id=$1 AND item_id=$2", [stateId, id]);
+    if (!gallery.length) return;
+    const args = [stateId, id];
+    const values = gallery.map((value, i) => {
+      const reuse = typeof value === "string";
+      const j = args.push(reuse ? value : randomUUID(), reuse ? saved.get(value) : value);
+      return "($1,$2," + (i + 1) + ",$" + (j - 1) + ",$" + j + ")";
+    });
+    await client.query(`INSERT INTO mini_points_shop_gallery (state_id,item_id,position,image_id,image_data)
+      VALUES ${values.join(",")}`, args);
   }
 
   async function save(client, item, actor) {
-    const digest = createHash("sha256").update(JSON.stringify(item)).digest("hex");
+    // Keep the old idempotency digest for unchanged requests. Avoid expanding
+    // every gallery JPEG into a large JSON number array just to hash it.
+    const digest = createHash("sha256").update(JSON.stringify({ ...item,
+      gallery: item.gallery?.map(value => typeof value === "string" ? value : createHash("sha256").update(value).digest("hex"))
+    })).digest("hex");
     const { rows: [previous] } = await client.query(`SELECT actor_id,digest FROM mini_points_shop_changes
       WHERE state_id=$1 AND mutation_id=$2`, [stateId, item.mutationId]);
     if (previous) {
@@ -299,6 +363,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
         (state_id,id,name,description,points,stock,sort_order,enabled,image_id,image_data,category,variants)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, args);
     }
+    await saveGallery(client, id, item.gallery);
     await client.query(`INSERT INTO mini_points_shop_changes (state_id,mutation_id,item_id,actor_id,digest)
       VALUES ($1,$2,$3,$4,$5)`, [stateId, item.mutationId, id, String(actor.id), digest]);
   }
@@ -398,7 +463,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     return result(receipts, points - total);
   }
 
-  async function customer(current, body, wallet = false) {
+  async function customer(current, body, wallet = false, catalog = false) {
     const request = body === null ? null : normalizeCheckout(body, wallet);
     return transaction({ write: Boolean(request), staff: false }, async (client, state) => {
       const memberInfo = await member(client, state, current);
@@ -419,7 +484,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
           : await client.query(`SELECT * FROM mini_points_redemptions
           WHERE state_id=$1 AND customer_id=$2 AND member_no=$3 AND voucher_amount IS NULL
           ORDER BY created_at DESC, id LIMIT 100`, [stateId, customerId, memberNo]);
-        return { points, memberNo, bindingKey, ...(wallet ? {} : { cartLimit: CART_LIMIT }), items: await items(client, false, wallet),
+        return { points, memberNo, bindingKey, ...(wallet ? {} : { cartLimit: CART_LIMIT }), items: await items(client, false, wallet, catalog),
           redemptions: rows.map(r => r.member_no === memberNo ? { ...redemption(r), mutationId: r.mutation_id }
             : { ...redemption(r), note: "" }) };
       }
@@ -484,7 +549,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     [stateId, id, body.action, actor.name || actor.username, String(actor.id), note]);
   }
 
-  async function list(client, state, canManage, wallet, actor) {
+  async function list(client, state, canManage, wallet, actor, catalog) {
     const sites = wallet && (canManage || ["create", "update", "delete"].some(action => hasPermission(actor, "orders", action)))
       ? visibleSiteIdsForAccount(actor, state) : [];
     const { rows } = await client.query(`SELECT r.*,u.used_at,
@@ -497,7 +562,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     const names = new Map();
     const blocks = await fulfillmentBlocks(client, state, rows);
     for (const c of state.customers ?? []) if (c?.id) names.set(c.id, names.has(c.id) ? "" : c.name);
-    return { items: await items(client, true, wallet), canManage,
+    return { items: await items(client, true, wallet, catalog), canManage,
       redemptions: rows.map(r => ({
         ...redemption(r), memberNo: r.member_no, customerId: r.customer_id,
         customerName: names.get(r.customer_id) || "", handledBy: r.handled_by ?? "", blockReason: blocks.get(r.id) || "",
@@ -507,7 +572,10 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
   async function image(client, key, staff) {
     if (!valid(uuid, key)) fail(404, "图片不存在");
     const { rows: [row] } = await client.query(`SELECT image_data FROM mini_points_shop_items
-      WHERE state_id=$1 AND image_id=$2 AND ($3 OR enabled)`, [stateId, key, staff]);
+      WHERE state_id=$1 AND image_id=$2 AND ($3 OR enabled)
+      UNION ALL SELECT g.image_data FROM mini_points_shop_gallery g
+        JOIN mini_points_shop_items i ON i.state_id=g.state_id AND i.id=g.item_id
+        WHERE g.state_id=$1 AND g.image_id=$2 AND ($3 OR i.enabled) LIMIT 1`, [stateId, key, staff]);
     if (!row) fail(404, "图片不存在");
     return row.image_data;
   }
@@ -538,14 +606,14 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
         result = await image(pool, path.slice(prefix.length + "/images/".length), false);
       } else {
         authorize(req.auth?.account);
-        const input = saveItem ? normalizeShopItem(await readJson(req, 145000)) : decision ? await readJson(req, 2048) : null;
+        const input = saveItem ? normalizeShopItem(await readJson(req, MAX_ITEM_BODY)) : decision ? await readJson(req, 2048) : null;
         if (saveItem && !!input.voucherAmounts !== wallet) fail(409, "请在对应的商城或券包中管理");
         result = await transaction({ write: Boolean(input), staff: true }, async (client, state) => {
           refreshAuth(req, state);
           const actor = req.auth.account;
           const admin = authorize(actor);
           if (picture) return image(client, path.slice(prefix.length + "/images/".length), true);
-          if (!input) return list(client, state, admin, wallet, actor);
+          if (!input) return list(client, state, admin, wallet, actor, req.headers["x-fishroom-shop"] === "catalog-v2");
           if (saveItem) await save(client, input, actor);
           else await review(client, state, decision[1], input, actor, wallet);
           return {};

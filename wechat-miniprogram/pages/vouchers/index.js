@@ -57,6 +57,15 @@ function walletData(result) {
 
 Page({
   data: { ...empty, tab: "available" },
+  onLoad(options = {}) {
+    if (options.from !== "shop") return;
+    this.setData({ fromShop: true });
+    this.chosenTab = "offers";
+    const amount = Number(options.amount), revision = Number(options.revision);
+    if (validId(options.itemId) && faces.includes(amount) && integer(revision) && revision > 0) {
+      this.shopOffer = { id: options.itemId, revision, amount };
+    }
+  },
   onShow() {
     this.hidden = false;
     if (!this.sending) return this.reload();
@@ -67,7 +76,7 @@ Page({
     this.setData({ ...empty });
   },
   onUnload() { this.hidden = true; this.request = this.context = null; },
-  onBackTap() { returnToParent("pages/account/index"); },
+  onBackTap() { returnToParent(this.data.fromShop ? "pages/points-shop/index" : "pages/account/index"); },
   async onPullDownRefresh() {
     try { if (!this.data.selected && !this.sending) await this.reload(); }
     finally { wx.stopPullDownRefresh(); }
@@ -99,6 +108,15 @@ Page({
           for (const offer of wallet.offers) if (offer !== retry) offer.blocked = "请先核对上次兑换";
           notice = "上次兑换结果未确认，可点 " + retry.value + " 元券重试，不会重复扣分。";
         }
+      }
+      const requested = this.shopOffer;
+      this.shopOffer = null;
+      if (requested && !notice && tab === "offers") {
+        const match = wallet.offers.find(offer => offer.id === requested.id && offer.revision === requested.revision &&
+          offer.voucherAmount === requested.amount);
+        if (!match) notice = "商品已更新，请重新选择面额";
+        else if (match.blocked) notice = match.blocked;
+        else wallet.selected = match;
       }
       this.chosenTab = tab;
       this.setData({ ...wallet, notice, tab, loading: false });

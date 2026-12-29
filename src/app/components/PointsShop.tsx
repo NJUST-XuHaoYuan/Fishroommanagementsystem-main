@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, ImagePlus, Package, Pencil, Plus, RefreshCw, Search, ShoppingBag, Trash2 } from "lucide-react";
+import { ArrowLeft, Pencil, Plus, RefreshCw, Search, ShoppingBag, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useStore, type Customer } from "../store";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { createOrderFollowupMutationId } from "../utils/orderFollowups";
 import { usePermission } from "../utils/permissions";
 import {
-  compressShopImage, loadShopImage, maxVariants, pointsPerYuan, productFields, requestShop, ShopRequestError, voucherOptions,
+  maxVariants, pointsPerYuan, productFields, requestShop, ShopRequestError, voucherOptions,
   type Redemption, type ReviewAction, type ShopChange, type ShopData, type ShopItem, type ShopSession, type ShopVariant,
 } from "../utils/pointsShop";
 import { confirmWrite } from "../utils/writeConfirm";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { ProductPhoto, ShopProductMedia, type MediaEdit } from "./ShopProductMedia";
 import { Textarea } from "./ui/textarea";
 
 type Panel = { kind: "item"; item?: ShopItem } | { kind: "review"; order: Redemption; action: ReviewAction };
@@ -21,28 +22,6 @@ const number = new Intl.NumberFormat("zh-CN");
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Shanghai" });
 const buttonSize = "min-h-11 sm:min-h-9";
 const message = (error: unknown) => error instanceof TypeError ? "网络连接失败，请稍后重试。" : error instanceof Error ? error.message : "请求失败，请稍后重试。";
-
-function ProductPhoto({ path, viewer }: { path: string; viewer: ShopSession }) {
-  const [source, setSource] = useState("");
-  useEffect(() => {
-    if (!path) return;
-    const controller = new AbortController();
-    let url = "";
-    loadShopImage(path, viewer, controller.signal).then(image => {
-      if (!controller.signal.aborted) {
-        url = URL.createObjectURL(image);
-        setSource(url);
-      }
-    }).catch(() => { /* Keep the item usable even if its photo is unavailable. */ });
-    return () => {
-      controller.abort();
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [path, viewer]);
-  return source
-    ? <img src={source} alt="" className="size-full object-cover" />
-    : <Package aria-hidden className="size-6 text-muted-foreground" />;
-}
 
 function VoucherPicture({ amount }: { amount: number }) {
   return <img src={`/assets/vouchers-v1/${amount}.jpg`} alt="" className="block aspect-[2/1] w-full rounded-sm object-contain" />;
@@ -92,55 +71,28 @@ function ItemEditor({ item, categories, viewer, save, back }: {
   const [multiple, setMultiple] = useState(!!item?.variants);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState("");
-  const [photo, setPhoto] = useState<string>();
-  const picker = useRef<HTMLInputElement>(null);
-
-  async function selectPhoto(file?: File) {
-    if (!file || processing) return;
-    setProcessing(true);
-    setError("");
-    try { setPhoto(await compressShopImage(file)); }
-    catch (cause) { setError(message(cause)); }
-    finally { setProcessing(false); }
-  }
+  const [media, setMedia] = useState<MediaEdit>({});
+  const [amounts, setAmounts] = useState(item?.voucherAmounts ?? []);
+  const [description, setDescription] = useState(item?.description ?? "");
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (processing) return;
     try {
-      const fields = productFields(new FormData(event.currentTarget), item, photo);
+      const fields = productFields(new FormData(event.currentTarget), item, media.cover, media.gallery);
       const detail = fields.voucherAmounts
-        ? "可选面额为 " + fields.voucherAmounts.join("、") + " 元，每元 " + pointsPerYuan + " 积分，共可兑换 " + fields.stock + " 张。"
+        ? "可选面额为 " + [...fields.voucherAmounts].reverse().join("、") + " 元，每元 " + pointsPerYuan + " 积分，共可兑换 " + fields.stock + " 张。"
         : "「" + fields.name + "」将以 " + priceLabel(fields) + " 展示，共可兑换 " + fields.stock + " 件。";
-      if (fields.enabled && !confirmWrite(item?.voucherAmounts ? "保存并开放兑券？" : "保存并上架商品？", detail)) return;
+      if (fields.enabled && !confirmWrite(item?.voucherAmounts ? "保存并在商城和券包开放兑换？" : "保存并上架商品？", detail)) return;
+      if (item?.voucherAmounts && item.enabled && !fields.enabled &&
+          !confirmWrite("确认下架代金券？", "商城和券包将同时停止新兑换。已到账的券仍可使用。")) return;
       setError("");
       save({ kind: "item", body: { ...fields, mutationId: createOrderFollowupMutationId() } });
     } catch (cause) { setError(message(cause)); }
   }
 
   return <form onSubmit={submit} className="grid min-w-0 gap-4 text-sm">
-    {!item?.voucherAmounts && <div className="flex items-center gap-4">
-      <div className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted">
-        {photo ? <img alt="商品预览" className="size-full object-cover" src={photo} />
-          : <ProductPhoto key={photo ?? item?.imageUrl} path={photo ?? item?.imageUrl ?? ""} viewer={viewer} />}
-      </div>
-      <div>
-        <input hidden type="file" aria-label="选择商品照片" accept="image/png,image/jpeg,image/webp" ref={picker}
-          onChange={event => { void selectPhoto(event.target.files?.[0]); event.target.value = ""; }} />
-        <div className="flex flex-wrap gap-1">
-          <Button type="button" size="sm" className={buttonSize} variant="outline" disabled={processing} onClick={() => picker.current?.click()}>
-            <ImagePlus aria-hidden />{processing ? "正在压缩…" : (photo ?? item?.imageUrl) ? "更换照片" : "添加照片"}
-          </Button>
-          {(photo ?? item?.imageUrl) && <Button type="button" size="sm" variant="ghost" disabled={processing} onClick={() => setPhoto("")}>移除</Button>}
-        </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">选填，建议使用方图。上传时自动压缩。</p>
-      </div>
-    </div>}
-    {item?.voucherAmounts ? <>
-      <input type="hidden" name="name" value={item.name} />
-      <input type="hidden" name="category" value={item.category} />
-      <input type="hidden" name="sortOrder" value={item.sortOrder} />
-    </> : <div className="grid gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div className="grid gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <label className="grid gap-1.5">商品名称
         <Input name="name" required maxLength={60} defaultValue={item?.name} placeholder="在小程序中展示的名称" />
       </label>
@@ -148,17 +100,24 @@ function ItemEditor({ item, categories, viewer, save, back }: {
         <Input name="category" maxLength={20} list="points-shop-categories" defaultValue={item?.category} placeholder="选填，可选择已有分类或输入新分类" />
         <datalist id="points-shop-categories">{categories.map(category => <option key={category} value={category} />)}</datalist>
       </label>
-    </div>}
+    </div>
+    <ShopProductMedia item={item} viewer={viewer} amounts={amounts} media={media} change={setMedia}
+      processing={processing} setProcessing={setProcessing} />
+    <label className="grid gap-1.5">
+      <span className="flex items-center justify-between">商品说明<span aria-hidden className="text-xs tabular-nums text-muted-foreground">{description.length} / 500</span></span>
+      <Textarea className="min-h-24" name="description" maxLength={500} value={description} onChange={event => setDescription(event.target.value)}
+        placeholder={item?.voucherAmounts ? "说明兑换规则和使用条件，在商品详情和券包中展示" : "介绍商品特点、规格、领取方式或使用须知，支持分行"} />
+    </label>
     {item?.voucherAmounts && <fieldset className="min-w-0">
       <legend>可兑换面额</legend>
       <p className="mt-1 text-xs leading-5 text-muted-foreground">每 1 元抵用金额需 {pointsPerYuan} 积分，所有面额共用库存。</p>
       <div className="mt-2 grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 md:grid-cols-4 md:gap-3">
         {[...voucherOptions].reverse().map(amount => <label key={amount}
-          className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-md border p-2 tabular-nums has-checked:border-primary has-checked:bg-accent/40">
-          <VoucherPicture amount={amount} />
+          className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-md border px-3 py-2 tabular-nums has-checked:border-primary has-checked:bg-accent/40">
           <span className="flex items-center gap-1">
             <span className="font-semibold">{number.format(amount)} 元</span>
-            <input type="checkbox" name="voucherAmounts" value={amount} defaultChecked={item.voucherAmounts?.includes(amount)} className="ml-auto size-4 min-h-0! shrink-0 accent-primary" />
+            <input type="checkbox" name="voucherAmounts" value={amount} checked={amounts.includes(amount)}
+              onChange={e => setAmounts(e.target.checked ? [...amounts, amount] : amounts.filter(n => n !== amount))} className="ml-auto size-4 min-h-0! shrink-0 accent-primary" />
           </span>
           <span className="-mt-1 text-xs text-muted-foreground">{number.format(amount * pointsPerYuan)} 积分</span>
         </label>)}
@@ -187,23 +146,19 @@ function ItemEditor({ item, categories, viewer, save, back }: {
         </label>
       </div>
     </fieldset>
-    <label className="grid gap-1.5">{item?.voucherAmounts ? "兑换补充说明" : "商品说明"}
-      <Textarea className="min-h-24" name="description" maxLength={500} defaultValue={item?.description}
-        placeholder={item?.voucherAmounts ? "选填，显示在确认兑换页" : "选填，可说明规格、领取方式和使用条件"} />
-    </label>
     <div className="flex flex-wrap items-end justify-between gap-3">
-      {!item?.voucherAmounts && <label className="grid gap-1.5">排序（从小到大）
+      <label className="grid gap-1.5">排序（从小到大）
         <Input className="max-w-32" type="text" inputMode="numeric" name="sortOrder" required defaultValue={item?.sortOrder ?? 0} />
-      </label>}
+      </label>
       <label className="flex min-h-11 cursor-pointer items-center gap-2">
         <input type="checkbox" name="enabled" className="size-4 accent-primary" defaultChecked={item?.enabled ?? false} />
-        {item?.voucherAmounts ? "开放积分兑券，关闭不影响已到账的券" : "在小程序上架"}
+        {item?.voucherAmounts ? "商城上架并开放券包兑换，已到账的券不受影响" : "在小程序上架"}
       </label>
     </div>
     {error && <p role="alert" className="text-destructive">{error}</p>}
     <div className="flex justify-end gap-2 border-t pt-4">
       <Button type="button" variant="outline" onClick={back}>取消</Button>
-      <Button type="submit" disabled={processing}>{item?.voucherAmounts ? "保存设置" : "保存商品"}</Button>
+      <Button type="submit" disabled={processing}>{viewer.wallet ? "保存设置" : "保存商品"}</Button>
     </div>
   </form>;
 }
@@ -259,9 +214,12 @@ function itemStatus(item: ShopItem) {
 function ItemRow({ item, viewer, canManage, edit, save }: {
   item: ShopItem; viewer: ShopSession; canManage: boolean; edit: () => void; save: Save;
 }) {
+  const [preview, showPreview] = useState(false);
+  const photos = [item.imageUrl, ...(item.galleryUrls ?? [])].filter(Boolean);
   function toggle() {
     const { id, revision, name, description, points, stock, sortOrder, enabled } = item;
-    const detail = enabled ? "下架后，待发放的兑换仍需处理。" : "上架后在小程序显示 " + priceLabel(item) + "。";
+    const detail = item.voucherAmounts ? (enabled ? "商城和券包将同时停止新兑换。已到账的券仍可使用。" : "商城和券包将同时开放兑换，所有面额共用库存。")
+      : enabled ? "下架后，待发放的兑换仍需处理。" : "上架后在小程序显示 " + priceLabel(item) + "。";
     if (!confirmWrite("确认" + (enabled ? "下架" : "上架") + "「" + name + "」？", detail)) return;
     save({ kind: "item", body: {
       id, revision, name, description, category: item.category ?? "", points, stock, sortOrder, enabled: !enabled, mutationId: createOrderFollowupMutationId(),
@@ -271,10 +229,9 @@ function ItemRow({ item, viewer, canManage, edit, save }: {
   }
   return <li className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 py-4 text-sm md:grid-cols-[auto_minmax(0,1fr)_auto_auto] md:gap-4">
     <div className="w-24 sm:w-36">
-      {item.voucherAmounts ? <VoucherPicture amount={item.voucherAmounts[0]} />
-        : <div className="mx-auto grid size-16 place-items-center overflow-hidden rounded-lg bg-muted">
-          <ProductPhoto key={item.imageUrl} path={item.imageUrl} viewer={viewer} />
-        </div>}
+      <div className={"mx-auto grid place-items-center overflow-hidden rounded-lg bg-muted " + (item.voucherAmounts ? "aspect-[2/1] w-full" : "size-16")}>
+        <ProductPhoto path={item.imageUrl} viewer={viewer} fit={!!item.voucherAmounts} />
+      </div>
     </div>
     <div className="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -282,14 +239,18 @@ function ItemRow({ item, viewer, canManage, edit, save }: {
         {item.category && <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{item.category}</span>}
         <span className={item.enabled && item.stock ? "text-xs font-medium text-emerald-700 dark:text-emerald-300" : "text-xs text-muted-foreground"}>{itemStatus(item)}</span>
       </div>
-      {item.voucherAmounts && <p className="text-xs leading-5">面额 {item.voucherAmounts.join("、")}&nbsp;元</p>}
+      {item.voucherAmounts && <p className="text-xs leading-5">券面额 {[...item.voucherAmounts].sort((a, b) => b - a).join("、")}&nbsp;元</p>}
       {item.variants && <details className="text-xs leading-5">
         <summary className="cursor-pointer text-primary">{item.variants.length} 个规格 · {item.variants.slice(0, 3).map(v => v.name).join("、")}{item.variants.length > 3 ? "…" : ""}</summary>
         <ul className="divide-y tabular-nums">{item.variants.map(variant => <li key={variant.name} className="flex flex-wrap justify-between gap-x-2 py-1">
           <span>{variant.name}</span><span>{number.format(variant.points)} 积分 · 库存 {number.format(variant.stock)}</span>
         </li>)}</ul>
       </details>}
-      {item.description && <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">{item.description}</p>}
+      {!preview && item.description && <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">{item.description}</p>}
+      {(photos.length > 0 || item.description) && <button type="button" aria-expanded={preview}
+        className="min-h-8 justify-self-start text-xs font-medium text-primary" onClick={() => showPreview(!preview)}>
+        {preview ? "收起详情" : "查看详情" + (photos.length ? " · " + photos.length + " 张图" : "")}
+      </button>}
     </div>
     <div className="col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums md:col-span-1 md:gap-x-5">
       <span className="font-semibold md:min-w-28 md:text-right">{priceLabel(item)}</span>
@@ -299,6 +260,15 @@ function ItemRow({ item, viewer, canManage, edit, save }: {
     {canManage && <div className="col-span-2 flex justify-end gap-2 md:col-span-1">
       <Button size="sm" variant="ghost" className={buttonSize} onClick={toggle}>{item.enabled ? "下架" : "上架"}</Button>
       <Button size="sm" variant="outline" className={buttonSize} onClick={edit}><Pencil aria-hidden /> 编辑</Button>
+    </div>}
+    {preview && <div className="col-span-full grid min-w-0 gap-3 rounded-md bg-muted/40 p-3">
+      {item.description && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.description}</p>}
+      {photos.length > 0 && <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))]">
+        {photos.map((path, index) => <div key={path} className={"grid place-items-center overflow-hidden rounded-md bg-background " +
+          (item.voucherAmounts ? "aspect-[2/1]" : "aspect-square")}>
+          <ProductPhoto path={path} viewer={viewer} fit alt={path === item.imageUrl ? "主图" : "配图 " + (index + (item.imageUrl ? 0 : 1))} />
+        </div>)}
+      </div>}
     </div>}
   </li>;
 }
@@ -435,7 +405,7 @@ export function PointsShop({ customers, wallet = false }: { customers: Customer[
   const term = query.trim().toLowerCase();
   const categories = Array.from(new Set(data?.items.map(item => item.category).filter(Boolean)));
   const items = data?.items.filter(item => (!category || item.category === category) &&
-    [item.name, item.description, item.category, ...(item.variants?.map(v => v.name) ?? []), ...(item.voucherAmounts ?? [])]
+    [item.name, item.description, item.category, item.voucherAmounts ? "代金券 抵扣券 " + item.voucherAmounts.join("元 ") + "元" : "", ...(item.variants?.map(v => v.name) ?? []), ...(item.voucherAmounts ?? [])]
       .some(value => String(value ?? "").toLowerCase().includes(term))) ?? [];
   const orders = data?.redemptions.filter(row => (status === "all" || status === (row.usedAt ? "used" : row.status))
     && [row.itemName, row.customerName, row.memberNo, row.orderNo ?? ""].some(value => value.toLowerCase().includes(term))) ?? [];

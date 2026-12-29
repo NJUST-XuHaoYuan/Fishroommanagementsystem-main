@@ -5,6 +5,18 @@ const { returnToParent, getNavigationMetrics } = require("../../utils/navigation
 
 const basket = require("../../utils/points-cart");
 const { numberText } = basket;
+const voucherFaces = [1000, 500, 200, 100, 88, 50, 10];
+const notePath = amount => "/assets/vouchers-v1/" + amount + ".jpg";
+const imagePath = "/api/mini/points-shop/images/";
+function productMedia(item, faces) {
+  const paper = faces.map(notePath);
+  const gallery = Array.isArray(item.galleryUrls) ? item.galleryUrls.slice(0, 8) : [];
+  const valid = path => typeof path === "string" && (paper.includes(path)
+    || (path.startsWith(imagePath) && validId(path.slice(imagePath.length))));
+  const paths = [...new Set([item.imageUrl, ...gallery].filter(valid))];
+  if (!paths.length) paths.push(...paper);
+  return { photos: paths.map(path => buildUrl(path)), banknote: !!paper.length && paper.includes(paths[0]) };
+}
 const filters = { sort: 0, query: "", categoryIndex: 0, stockOnly: false, enoughOnly: false };
 const empty = { ...filters, points: null, items: [], categories: [], hasFilters: false, records: [], status: "", selected: null, review: null, cart: null, cartError: "", notice: "", error: "" };
 const statusNames = { pending: "待发放", fulfilled: "已发放", cancelled: "已取消" };
@@ -20,13 +32,14 @@ const timeText = value => {
 function pricedItem(item, available, selection = {}, retry = false) {
   const { variantName, quantity = 1 } = selection;
   const variant = item.variants.find(v => v.name === variantName);
-  const price = variant ? variant.points : item.basePoints;
+  const face = item.voucherAmounts?.find(n => n === selection.voucherAmount);
+  const price = face ? face * 100 : variant ? variant.points : item.basePoints;
   const optionStock = variant ? variant.stock : item.stock;
   const maxQuantity = Math.min(99, optionStock, Math.floor(1_000_000 / price));
   const points = price * quantity;
   const difference = available - points;
   const choose = item.variants.length > 1 && !retry;
-  const fromPrice = choose && item.variants.some(v => v.stock && v.points > price);
+  const fromPrice = item.voucherAmounts ? !face && item.voucherAmounts.length > 1 : choose && item.variants.some(v => v.stock && v.points > price);
   let blocked = "";
   if (!optionStock) blocked = "已兑完";
   else if (!quantity) blocked = "请输入兑换数量";
@@ -35,7 +48,9 @@ function pricedItem(item, available, selection = {}, retry = false) {
   return {
     ...item, retry, choose, fromPrice: !!fromPrice, quantity, maxQuantity, optionStock, blocked,
     ...(variant ? { variantName: variant.name } : {}),
-    caption: choose ? item.variants.length + " 种规格可选" : variant ? variant.name : item.description === item.name ? "" : item.description,
+    ...(face ? { voucherAmount: face } : {}),
+    caption: item.voucherAmounts ? (item.voucherAmounts.length === 1 ? item.voucherAmounts[0] + " 元" : item.voucherAmounts.length + " 种面额") + " · 即时到账"
+      : choose ? item.variants.length + " 种规格可选" : variant ? variant.name : item.description === item.name ? "" : item.description,
     unitCost: numberText(price), points, cost: numberText(points), after: numberText(Math.max(0, difference))
   };
 }
@@ -46,7 +61,8 @@ function visibleItems(catalog, filter, category, available) {
     if (category && item.category !== category) return false;
     if (filter.stockOnly && !item.stock) return false;
     if (filter.enoughOnly && item.points > available) return false;
-    const text = [item.name, item.category, item.description, ...item.variants.map(v => v.name)].join(" ").toLowerCase();
+    const text = [item.name, item.category, item.description, ...item.variants.map(v => v.name),
+      item.voucherAmounts ? "代金券 抵扣券 " + item.voucherAmounts.join("元 ") + "元" : ""].join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   });
   return filter.sort ? items.sort((a, b) => filter.sort * (a.points - b.points)) : items;
@@ -56,13 +72,23 @@ function shopData(result) {
   const invalid = new Error("暂时无法读取商城，请下拉刷新");
   if (!result || !integer(result.points) || !/^MF\d{8}$/.test(result.memberNo) || !/^[a-f0-9]{64}$/i.test(result.bindingKey)
     || !Array.isArray(result.items) || !Array.isArray(result.redemptions)) throw invalid;
-  const items = result.items.filter(item => item?.voucherAmounts === undefined).map(item => {
+  const media = new Map();
+  let hasVoucher = false;
+  const items = result.items.map(item => {
     if (!item || !validId(item.id) || !integer(item.points) || !item.points || item.points > 1_000_000 || !integer(item.stock)
       || !integer(item.revision) || !item.revision || typeof item.name !== "string" || !item.name.trim()) throw invalid;
-    const { id, name, points, stock, revision, imageUrl } = item;
-    const prefix = "/api/mini/points-shop/images/";
-    const image = typeof imageUrl === "string" && imageUrl.startsWith(prefix) && validId(imageUrl.slice(prefix.length))
-      ? buildUrl(imageUrl) : "";
+    const { id, name, points, stock, revision } = item;
+    if (media.has(id)) throw invalid;
+    let faces = [];
+    if (item.voucherAmounts !== undefined) {
+      if (hasVoucher || !Array.isArray(item.voucherAmounts) || item.variants !== undefined) throw invalid;
+      faces = voucherFaces.filter(n => item.voucherAmounts.includes(n));
+      if (!faces.length || faces.length !== item.voucherAmounts.length || points !== faces[faces.length - 1] * 100) throw invalid;
+      hasVoucher = true;
+    }
+    const { photos, banknote } = productMedia(item, faces);
+    media.set(id, photos);
+    const image = photos[0] || "";
     let variants = [];
     if (item.variants !== undefined) {
       if (!Array.isArray(item.variants) || !item.variants.length || item.variants.length > 20
@@ -77,6 +103,7 @@ function shopData(result) {
     const first = variants.filter(v => !stock || v.stock > 0).sort((a, b) => a.points - b.points)[0];
     return pricedItem({
       id, name, basePoints: points, stock, revision, image, variants,
+      ...(faces.length ? { voucherAmounts: faces, banknote, backNote: banknote && photos[1] && faces.some(n => buildUrl(notePath(n)) === photos[1]) ? photos[1] : "" } : {}),
       category: typeof item.category === "string" && item.category.trim() ? item.category.trim() : "其他",
       description: typeof item.description === "string" ? item.description.trim() : ""
     }, result.points, { variantName: first?.name });
@@ -94,13 +121,13 @@ function shopData(result) {
       note: typeof record.note === "string" ? record.note.trim() : ""
     };
   });
-  return { items, records, points: numberText(result.points), hasFilters: items.length > 1,
+  return { media, items, records, points: numberText(result.points), hasFilters: items.length > 1,
     categories: ["全部分类", ...new Set(items.map(item => item.category))] };
 }
 
 function canRetry(item, ticket) {
   const { voucherAmount, variantName, quantity = 1 } = ticket;
-  return voucherAmount === undefined && integer(quantity) && quantity >= 1 && quantity <= 99
+  return !item.voucherAmounts && voucherAmount === undefined && integer(quantity) && quantity >= 1 && quantity <= 99
     && (item.variants.length ? item.variants.some(v => v.name === variantName) : variantName === undefined);
 }
 
@@ -135,12 +162,12 @@ Page({
     try {
       const result = await auth.currentPointsShop();
       if (this.request !== request) return;
-      const shop = shopData(result);
+      const { media, ...shop } = shopData(result);
       const { memberNo, bindingKey } = result;
       const key = "marineforest.shop.v1:" + getApiBaseUrl() + ":" + bindingKey;
       const limit = integer(result.cartLimit) ? Math.min(result.cartLimit, 20) : 0;
       const cartKey = "marineforest.cart.v1:" + getApiBaseUrl() + ":" + bindingKey;
-      this.context = { key, memberNo, bindingKey, available: result.points, catalog: shop.items,
+      this.context = { key, memberNo, bindingKey, available: result.points, catalog: shop.items, media,
         records: shop.records, cartKey, limit, pending: null };
       for (const ticket of readTickets(key)) {
         if (ticket.voucherAmount !== undefined) continue;
@@ -215,7 +242,13 @@ Page({
     clearRows(this.data.records, "records");
     clearRows(this.data.cart?.rows, "cart.rows");
     clearRows(this.data.review?.rows, "review.rows");
-    if (matches(this.data.selected)) patch["selected.image"] = "";
+    const selected = this.data.selected;
+    if (matches(selected)) patch["selected.image"] = "";
+    if (src && selected?.id === id && selected.photos?.includes(src)) {
+      const photos = selected.photos.filter(path => path !== src);
+      patch["selected.photos"] = photos;
+      patch["selected.photoIndex"] = Math.max(0, Math.min(selected.photoIndex, photos.length - 1));
+    }
     if (Object.keys(patch).length) this.setData(patch);
     for (const item of [...(this.context?.catalog || []), ...(this.context?.records || [])]) {
       if (matches(item)) item.image = "";
@@ -224,7 +257,47 @@ Page({
   onItemTap(event) {
     if (!this.context || this.sending || this.data.selected || this.data.review) return;
     const selected = this.data.items.find(item => item.id === event.currentTarget.dataset.id);
-    if (selected) this.setData({ selected });
+    if (!selected) return;
+    const photos = this.context.media.get(selected.id) || [];
+    const faces = selected.voucherAmounts?.map(amount => ({ amount, value: numberText(amount), cost: numberText(amount * 100) })) || [];
+    const item = faces.length === 1 ? pricedItem(selected, this.context.available, { voucherAmount: faces[0].amount }) : selected;
+    this.setData({ selected: { ...item, photos, photoIndex: 0, faces } });
+  },
+  onPhotoChange(event) {
+    const selected = this.data.selected;
+    const current = event.detail.current;
+    if (selected && selected.id === event.currentTarget.dataset.id && integer(current)
+      && current < selected.photos.length && selected.photoIndex !== current && event.detail.source === "touch") {
+      // A deliberate swipe to another printed denomination must not leave an
+      // old amount on the confirmation button. Custom artwork is display only.
+      const amount = selected.voucherAmounts?.find(n => selected.photos[current] === buildUrl(notePath(n)));
+      if (amount && this.context) {
+        const next = pricedItem(selected, this.context.available, { voucherAmount: amount });
+        this.setData({ selected: { ...next, photoIndex: current } });
+      } else this.setData({ "selected.photoIndex": current });
+    }
+  },
+  onFaceTap(event) {
+    const item = this.data.selected;
+    const voucherAmount = Number(event.currentTarget.dataset.amount);
+    if (!this.context || !item?.voucherAmounts?.includes(voucherAmount) || this.sending || this.hidden) return;
+    const selected = pricedItem(item, this.context.available, { voucherAmount });
+    const slide = item.photos.indexOf(buildUrl(notePath(voucherAmount)));
+    if (slide >= 0) selected.photoIndex = slide;
+    this.setData({ selected });
+  },
+  onOpenWallet() {
+    const item = this.data.selected;
+    if (!this.context || this.openingWallet || this.sending || this.hidden || item?.blocked ||
+        !item?.voucherAmounts?.includes(item.voucherAmount)) return;
+    // Only product metadata is passed. The wallet refreshes binding, balance,
+    // revision and stock, then requires a separate explicit confirmation.
+    this.openingWallet = true;
+    wx.navigateTo({
+      url: "/pages/vouchers/index?from=shop&itemId=" + item.id + "&revision=" + item.revision + "&amount=" + item.voucherAmount,
+      fail: () => notify("券包打开失败，请重试"),
+      complete: () => { this.openingWallet = false; }
+    });
   },
   onVariantTap(event) {
     const item = this.data.selected;
@@ -235,7 +308,7 @@ Page({
   },
   updateQuantity(quantity) {
     const item = this.data.selected;
-    if (!this.context || !item || this.data.review || this.sending || item.retry || !item.optionStock
+    if (!this.context || !item || this.data.review || this.sending || item.retry || item.voucherAmounts || !item.optionStock
       || !integer(quantity) || quantity > 99) return;
     this.setData({ selected: pricedItem(item, this.context.available, { variantName: item.variantName, quantity }) });
   },
@@ -287,13 +360,13 @@ Page({
   onQuickAdd(event) {
     const item = this.data.items.find(row => row.id === event.currentTarget.dataset.id);
     if (!item || this.data.selected || !item.stock) return;
-    if (item.choose || item.retry || !this.data.cart || this.data.cart.retry) return this.onItemTap(event);
+    if (item.voucherAmounts || item.choose || item.retry || !this.data.cart || this.data.cart.retry) return this.onItemTap(event);
     this.addItem(item);
   },
   onAddCart() { this.addItem(this.data.selected); },
   addItem(item) {
     const { cart, review } = this.data;
-    if (!this.context || !item || item.retry || !cart || cart.retry || review || this.sending || this.hidden) return;
+    if (!this.context || !item || item.voucherAmounts || item.retry || !cart || cart.retry || review || this.sending || this.hidden) return;
     if (!item.quantity || item.quantity > item.maxQuantity) return notify(item.blocked || "请核对数量");
     try {
       const rows = basket.add(this.context, cart, item);
@@ -327,7 +400,7 @@ Page({
   },
   onBuyNow() {
     const { selected: item, review, cart, cartError } = this.data;
-    if (!this.context || !item || item.blocked || this.sending || this.hidden || review) return;
+    if (!this.context || !item || item.voucherAmounts || item.blocked || this.sending || this.hidden || review) return;
     if (cart?.retry || cartError) return notify("请先核对上次的购物车兑换");
     const { name, image, variantName, id, quantity, unitCost, cost, after, retry } = item;
     const row = { key: id, itemId: id, name, image, quantity, unitCost, cost, variantName: variantName || "" };
@@ -372,7 +445,7 @@ Page({
     const review = this.data.review;
     if (!account || !review || this.sending || this.hidden) return;
     if (review.cart) return this.submitCart(account, review);
-    if (!item || item.blocked || this.data.cart?.retry || this.data.cartError) return;
+    if (!item || item.voucherAmounts || item.blocked || this.data.cart?.retry || this.data.cartError) return;
     const tickets = readTickets(account.key);
     const previous = tickets.find(t => t.itemId === item.id && t.revision === item.revision);
     if ((item.retry && !previous) || (previous && (previous.voucherAmount !== undefined

@@ -39,6 +39,7 @@ function request(path, method = "GET", data, authenticated = false) {
   return new Promise((resolve, reject) => wx.request({
     url: buildUrl(`/api/mini/${path}`), method, data, timeout: 12000,
     header: { "Content-Type": "application/json", Accept: "application/json",
+      ...(path === "points-shop" && method === "GET" ? { "X-Fishroom-Shop": "catalog-v2" } : {}),
       ...(path === "membership" && method === "GET" ? { "X-Fishroom-Membership": "summary-v1" } : {}),
       ...(session ? { Authorization: `Bearer ${session.token}` } : {}) },
     success(response) {

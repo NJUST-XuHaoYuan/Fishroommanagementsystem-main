@@ -37,7 +37,7 @@ function matches(rows, lines) {
 }
 
 function snapshot(account, lines, pending = null) {
-  const catalog = new Map(account.catalog.map(item => [item.id, item]));
+  const catalog = new Map(account.catalog.filter(item => !item.voucherAmounts).map(item => [item.id, item]));
   const rows = lines.map(line => {
     const item = catalog.get(line.itemId);
     const variant = item?.variants.find(option => option.name === line.variantName);
@@ -97,6 +97,7 @@ function restore(account, receipts) {
 }
 
 function add(account, cart, item) {
+  if (item.voucherAmounts) throw new Error("请在我的券包确认兑换");
   const row = { itemId: item.id, revision: item.revision, quantity: item.quantity,
     ...(item.variantName ? { variantName: item.variantName } : {}), checked: true };
   const previous = cart.rows.find(r => r.key === sku(row));

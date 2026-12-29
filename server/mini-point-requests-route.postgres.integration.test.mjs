@@ -287,6 +287,63 @@ test("points shop: real member, staff and administrator HTTP flows",
       assert.ok((await s.request(shown.imageUrl)).image?.equals(jpeg));
       assert.equal(shown.enabled, undefined);
     });
+    await t.test("gallery is ordered, private for drafts, immutable by ID and atomic with the item revision", async () => {
+      const other = await readFile(new URL("../wechat-miniprogram/assets/shop-017.jpg", import.meta.url));
+      const second = "data:image/jpeg;base64," + other.toString("base64");
+      const [before] = (await list()).items;
+      const draft = { ...product, id: before.id, revision: before.revision, enabled: false,
+        description: "配图测试\n保留换行", mutationId: randomUUID(), gallery: [second, photo] };
+      for (const gallery of ["", [""], [null], [photo, photo], ["//outside"], Array.from({ length: 9 }, () => randomUUID())]) {
+        status(await save({ ...draft, gallery }), 400);
+      }
+      status(await save({ ...draft, gallery: [randomUUID()] }), 409);
+      // Exercise the full 1 + 8 payload, including the HTTP byte limit. Pad
+      // fixture JPEGs using legal comment segments, without resampling them.
+      const large = index => {
+        const bytes = Buffer.alloc(42_004, index);
+        bytes.set([0xff, 0xfe, 0xa4, 0x12]); // JPEG comment length = 42002
+        return "data:image/jpeg;base64," + Buffer.concat([jpeg.subarray(0, 2), bytes, bytes, jpeg.subarray(2)]).toString("base64");
+      };
+      const largeInput = { ...draft, mutationId: randomUUID(), imageData: large(0),
+        gallery: Array.from({ length: 8 }, (_, i) => large(i + 1)) };
+      assert.ok(JSON.stringify(largeInput).length > 1024 * 1024);
+      ok(await save(largeInput));
+      assert.equal((await list()).items[0].galleryUrls.length, 8);
+      draft.revision++;
+      draft.imageData = photo;
+      ok(await save(draft)); ok(await save(draft));
+      status(await save({ ...draft, gallery: [photo, second] }), 409);
+      const [saved] = (await list()).items;
+      assert.equal(saved.revision, before.revision + 2);
+      assert.equal(saved.description, draft.description);
+      assert.notEqual(saved.imageUrl, before.imageUrl);
+      status(await s.request(before.imageUrl, { token: admin }), 404);
+      const [firstUrl, secondUrl] = saved.galleryUrls;
+      status(await s.request(firstUrl), 401);
+      status(await s.request(firstUrl.replace(path, mini)), 404);
+      assert.ok((await s.request(firstUrl, { token: admin })).image?.equals(other));
+      assert.ok((await s.request(secondUrl, { token: staff })).image?.equals(jpeg));
+      const retained = [secondUrl, firstUrl].map(url => url.split("/").pop());
+      status(await save({ ...product, mutationId: randomUUID(), gallery: retained }), 409);
+      assert.equal((await list()).items.length, 1);
+      const reordered = { ...draft, imageData: undefined, revision: saved.revision, enabled: true, mutationId: randomUUID(), gallery: retained };
+      ok(await save(reordered));
+      status(await save({ ...reordered, mutationId: randomUUID(), gallery: [] }), 409);
+      const [shown] = (await shop()).items;
+      assert.equal(shown.imageUrl, saved.imageUrl.replace(path, mini));
+      assert.deepEqual(shown.galleryUrls, [secondUrl, firstUrl].map(url => url.replace(path, mini)));
+      assert.ok((await s.request(shown.galleryUrls[0])).image?.equals(jpeg));
+      assert.ok((await s.request(shown.galleryUrls[1])).image?.equals(other));
+      const revert = async (revision, gallery) => save({ ...product, id: before.id, revision, mutationId: randomUUID(), gallery });
+      ok(await revert(shown.revision));
+      assert.deepEqual((await shop()).items[0].galleryUrls, shown.galleryUrls);
+      ok(await revert(shown.revision + 1, [retained[1]]));
+      status(await s.request(shown.galleryUrls[0]), 404);
+      ok(await revert(shown.revision + 2, []));
+      status(await s.request(firstUrl, { token: admin }), 404);
+      assert.equal((await shop()).items[0].galleryUrls, undefined);
+      assert.equal((await shop()).points, original);
+    });
     await t.test("exactly once charge even for concurrent retries, no spoofed points or stale stock", async () => {
       const request = intent(await shop());
       status(await redeem({ ...request, points: 0 }), 400);
@@ -410,7 +467,8 @@ test("points shop: real member, staff and administrator HTTP flows",
         assert.equal(vouchers.length, 1);
         return { item: vouchers[0], points: data.points, request: intent(data, data.items.indexOf(vouchers[0])) };
       };
-      const { item, request } = await details();
+      const legacy = await details();
+      const item = legacy.item;
       assert.equal(item.name, "抵扣券");
       assert.equal(item.description, "");
       await s.pool.query("UPDATE mini_points_shop_items SET description=$1 WHERE id=$2",
@@ -419,11 +477,37 @@ test("points shop: real member, staff and administrator HTTP flows",
       assert.equal((await details()).item.description, "");
       assert.deepEqual(item.voucherAmounts, values);
       assert.equal(item.points, 1000);
-      const update = { ...product, id: item.id, name: item.name, revision: item.revision, stock: 8, points: 1000,
+      const catalog = await readFile(new URL("../scripts/catalog-points-voucher.sql", import.meta.url), "utf8");
+      await s.pool.query(catalog);
+      await s.pool.query(catalog);
+      const { request, item: published } = await details();
+      assert.equal(published.revision, item.revision + 1);
+      assert.equal(published.name, "代金券");
+      assert.equal(published.stock, item.stock);
+      assert.equal(published.id, item.id);
+      assert.equal((await details()).points, legacy.points);
+      const headers = { "X-Fishroom-Shop": "catalog-v2" };
+      const catalogItem = async (route, who) => {
+        const result = await s.request(route, { token: who, headers });
+        ok(result);
+        const vouchers = result.body.items.filter(i => i.voucherAmounts);
+        assert.equal(vouchers.length, 1);
+        assert.equal(vouchers[0].id, item.id);
+        assert.ok(result.body.redemptions.every(r => !r.voucherAmount));
+        return vouchers[0];
+      };
+      for (const i of [await catalogItem(path, admin), await catalogItem(mini, token)]) {
+        assert.match(i.description, /100 积分/);
+        assert.deepEqual([i.imageUrl, ...i.galleryUrls], [...values].reverse().map(n => "/assets/vouchers-v1/" + n + ".jpg"));
+        assert.equal(i.revision, published.revision);
+        assert.equal(i.stock, published.stock);
+      }
+      const update = { ...product, id: item.id, name: published.name, revision: published.revision, stock: 8, points: 1000,
+        imageData: photo, gallery: [photo],
         voucherAmounts: values, mutationId: randomUUID() };
       for (const patch of [{ voucherAmounts: [10, 10] }, { voucherAmounts: [10, 99] }, { voucherAmounts: [] },
         { variants: [{ name: "套装", points: update.points, stock: update.stock }] },
-        { points: 1 }, { imageData: photo }, { id: undefined, revision: undefined }]) {
+        { points: 1 }, { imageData: "invalid" }, { id: undefined, revision: undefined }]) {
         status(await saveWallet({ ...update, ...patch }), 400);
       }
       status(await saveWallet({ ...update, voucherAmounts: undefined }), 409);
@@ -446,6 +530,12 @@ test("points shop: real member, staff and administrator HTTP flows",
       ok(await saveWallet(update));
       status(await exchange({ ...request, voucherAmount: 88 }, token), 409);
       const start = await details();
+      const storefront = await catalogItem(mini, token);
+      assert.equal(storefront.stock, 8);
+      assert.ok((await s.request(storefront.imageUrl)).image?.equals(jpeg));
+      assert.ok((await s.request(storefront.galleryUrls[0])).image?.equals(jpeg));
+      await s.pool.query(catalog);
+      assert.equal((await details()).item.revision, start.item.revision);
       status(await exchange({ ...start.request, voucherAmount: 10, quantity: 2 }, token), 400);
       status(await exchange({ ...start.request, voucherAmount: 10, variantName: "套装" }, token), 400);
       assert.equal((await details()).points, start.points);
@@ -456,8 +546,9 @@ test("points shop: real member, staff and administrator HTTP flows",
         const one = await exchange(choice, token); ok(one);
         const r = one.body.redemption;
         assert.equal(r.voucherAmount, amount);
+        assert.equal((await catalogItem(mini, token)).stock, before.item.stock - 1);
         assert.equal(r.points, amount * 100);
-        assert.equal(r.itemName, "抵扣券 · " + amount + " 元");
+        assert.equal(r.itemName, "代金券 · " + amount + " 元");
         assert.equal(r.quantity, 1);
         assert.equal(r.variantName, undefined);
         assert.equal(one.body.points, before.points - amount * 100);

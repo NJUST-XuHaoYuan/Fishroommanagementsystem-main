@@ -7,7 +7,7 @@ type ProductFields = {
   name: string; category: string; description: string; points: number; stock: number; enabled: boolean; sortOrder: number;
   voucherAmounts?: number[]; variants?: ShopVariant[];
 };
-export type ShopItem = ProductFields & { id: string; revision: number; imageUrl: string };
+export type ShopItem = ProductFields & { id: string; revision: number; imageUrl: string; galleryUrls?: string[] };
 export type Redemption = {
   id: string; itemId: string; itemName: string; points: number; customerId: string;
   customerName: string; memberNo: string; status: "pending" | "fulfilled" | "cancelled";
@@ -17,7 +17,7 @@ export type Redemption = {
 export type ShopData = { items: ShopItem[]; redemptions: Redemption[]; canManage: boolean };
 export type ReviewAction = Exclude<Redemption["status"], "pending">;
 export type ShopChange = {
-  kind: "item"; body: ProductFields & { mutationId: string; id?: string; revision?: number; imageData?: string };
+  kind: "item"; body: ProductFields & { mutationId: string; id?: string; revision?: number; imageData?: string; gallery?: string[] };
 } | {
   kind: "review"; id: string; body: { action: ReviewAction; note: string };
 };
@@ -28,6 +28,26 @@ const imageLimit = 100 * 1024;
 export const voucherOptions = [10, 50, 88, 100, 200, 500, 1000];
 export const pointsPerYuan = 100;
 export const maxVariants = 20;
+export const maxGallery = 8;
+
+export function voucherArt(amount: number) {
+  return "/assets/vouchers-v1/" + amount + ".jpg";
+}
+
+function validPicture(item: ShopItem, path: string) {
+  return typeof path === "string" && (imagePath.test(path) || item.voucherAmounts?.some(n => path === voucherArt(n)));
+}
+
+function galleryFields(item: ShopItem | undefined, gallery: string[]) {
+  if (gallery.length > maxGallery || new Set(gallery).size !== gallery.length) {
+    throw new Error("最多添加 " + maxGallery + " 张配图，请勿重复添加。");
+  }
+  return gallery.map(path => {
+    if (path.startsWith("data:image/jpeg;base64,")) return path;
+    if (!imagePath.test(path) || !item?.galleryUrls?.includes(path)) throw new Error("配图已变化，请刷新后重试。");
+    return path.slice(path.lastIndexOf("/") + 1);
+  });
+}
 
 function validAmounts(amounts: number[]) {
   return Array.isArray(amounts) && amounts.length > 0 && new Set(amounts).size === amounts.length
@@ -62,7 +82,7 @@ function integer(field: FormDataEntryValue | null, label: string, min: number, m
   return Number(value);
 }
 
-export function productFields(data: FormData, item?: ShopItem, imageData?: string) {
+export function productFields(data: FormData, item?: ShopItem, imageData?: string, gallery?: string[]) {
   const name = String(data.get("name") || "").trim();
   const category = String(data.get("category") || "").trim();
   const description = String(data.get("description") || "").trim();
@@ -94,7 +114,8 @@ export function productFields(data: FormData, item?: ShopItem, imageData?: strin
     sortOrder: integer(data.get("sortOrder"), "排序", 0, 9999),
     enabled: data.has("enabled"),
     ...(item ? { id: item.id, revision: item.revision } : {}),
-    ...(!voucherAmounts && imageData !== undefined ? { imageData } : {}),
+    ...(imageData !== undefined ? { imageData } : {}),
+    ...(gallery !== undefined ? { gallery: galleryFields(item, gallery) } : {}),
   };
 }
 
@@ -110,7 +131,9 @@ function validItem(item: ShopItem) {
     && Number.isSafeInteger(item.points) && item.points > 0 && Number.isSafeInteger(item.stock) && item.stock >= 0
     && (item.voucherAmounts === undefined || (validAmounts(item.voucherAmounts) && item.points === Math.min(...item.voucherAmounts) * pointsPerYuan))
     && typeof item.enabled === "boolean" && Number.isSafeInteger(item.revision) && item.revision > 0
-    && Number.isSafeInteger(item.sortOrder) && (item.imageUrl === "" || imagePath.test(item.imageUrl)));
+    && Number.isSafeInteger(item.sortOrder) && (item.imageUrl === "" || validPicture(item, item.imageUrl))
+    && (item.galleryUrls === undefined || (Array.isArray(item.galleryUrls) && item.galleryUrls.length <= maxGallery
+      && new Set(item.galleryUrls).size === item.galleryUrls.length && item.galleryUrls.every(path => validPicture(item, path)))));
 }
 
 function validRedemption(entry: Redemption) {
@@ -142,8 +165,9 @@ export class ShopRequestError extends Error {
 export async function requestShop(viewer: ShopSession, signal: AbortSignal, change?: ShopChange): Promise<ShopData | null> {
   checkSession(viewer);
   const path = change?.kind === "item" ? "/items" : change ? "/redemptions/" + encodeURIComponent(change.id) + "/review" : "";
-  const response = await fetch((viewer.wallet ? "/api/customers/vouchers" : base) + path, {
-    method: change ? "POST" : "GET", headers: change ? authJsonHeaders() : authHeaders(),
+  const wallet = viewer.wallet || (change?.kind === "item" && !!change.body.voucherAmounts);
+  const response = await fetch((wallet ? "/api/customers/vouchers" : base) + path, {
+    method: change ? "POST" : "GET", headers: change ? authJsonHeaders() : { ...authHeaders(), "X-Fishroom-Shop": "catalog-v2" },
     body: change ? JSON.stringify(change.body) : undefined, cache: "no-store", signal, redirect: "error",
   });
   const body = await response.json().catch(() => null);
@@ -153,7 +177,8 @@ export async function requestShop(viewer: ShopSession, signal: AbortSignal, chan
     throw new ShopRequestError(typeof body?.error === "string" ? body.error : "商城暂时不可用，请稍后重试。", response.status);
   }
   if (change) return null;
-  if (typeof body.canManage !== "boolean" || !Array.isArray(body.items) || !body.items.every((item: ShopItem) => validItem(item) && !!item.voucherAmounts === !!viewer.wallet)
+  if (typeof body.canManage !== "boolean" || !Array.isArray(body.items) || !body.items.every((item: ShopItem) => validItem(item) && (!viewer.wallet || !!item.voucherAmounts))
+    || body.items.filter((item: ShopItem) => item.voucherAmounts).length > 1
     || !Array.isArray(body.redemptions) || !body.redemptions.every((r: Redemption) => validRedemption(r) && !!r.voucherAmount === !!viewer.wallet)) {
     throw new Error("商城数据不完整，请重新加载。");
   }

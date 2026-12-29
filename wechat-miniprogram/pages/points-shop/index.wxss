@@ -543,3 +543,20 @@
 .cart-bill.long-bill { flex-wrap: wrap; }
 .cart-bill.long-bill .bill-text { flex: 1 0 56%; white-space: nowrap; }
 .cart-bill.long-bill .primary { width: 100%; }
+
+/* Keep the whole engraved note visible in both card shapes. */
+.paper-photo { background: #eff3f9; overflow: hidden; }
+.paper-photo .shop-image, .paper-back { position: absolute; width: 85%; height: 64%; inset: 0; margin: auto; }
+.paper-photo .paper-back { transform: translate(3%, -13%) rotate(8deg); }
+.paper-photo .paper-front { transform: translate(-2%, 11%) rotate(-6deg); }
+.shop .face-link text { font-size: 27px; font-weight: 400; line-height: 1; color: var(--brand-dark); margin-top: -3px; }
+.detail-photo.detail-paper { height: min(56vw, 33vh, 342px); }
+.detail-slides { height: 100%; width: 100%; }
+.detail-slides .detail-image { height: calc(100% - 26px); }
+.detail-paper .detail-image { width: calc(100% - 2 * var(--gutter)); margin: 0 auto; }
+.face-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 2px; }
+.shop .face-options .spec-option { width: 100%; padding: 8px 3px; align-items: center; }
+.face-options .spec-price { font-size: 11px; }
+@media (min-width: 375px) {
+  .face-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

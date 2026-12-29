@@ -6,7 +6,7 @@
 </template>
 <view class="safe-page wallet">
   <view class="page-back-row">
-    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>{{fromShop ? '积分商城' : '会员中心'}}</text></button>
   </view>
   <view class="wallet-overview">
     <view>

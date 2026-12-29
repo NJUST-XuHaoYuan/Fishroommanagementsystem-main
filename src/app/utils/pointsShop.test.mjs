@@ -98,7 +98,7 @@ test("editing the voucher product prices the lowest selected denomination at 100
   });
   form.set("voucherAmounts", "88");
   assert.deepEqual(productFields(form, voucher, "photo"), {
-    ...fields, points: 8800, stock: 12, id: item.id, revision: item.revision, voucherAmounts: [88],
+    ...fields, imageData: "photo", points: 8800, stock: 12, id: item.id, revision: item.revision, voucherAmounts: [88],
   });
   form.append("voucherAmounts", "50");
   form.append("voucherAmounts", "50");
@@ -112,7 +112,7 @@ test("a missing or inconsistent voucher price fails closed", async t => {
   const signal = new AbortController().signal;
   const voucher = { ...item, points: 1000, voucherAmounts: [10, 50, 88, 100, 200, 500, 1000] };
   t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true, canManage: true, items: [voucher], redemptions: [] }));
-  await assert.rejects(requestShop(current, signal), /商城数据不完整/);
+  assert.deepEqual((await requestShop(current, signal)).items, [voucher]);
   const wallet = { ...current, wallet: true };
   assert.deepEqual((await requestShop(wallet, signal)).items, [voucher]);
   for (const value of [[], [10, 10], [50], [10, 20], ["10"], null]) {
@@ -182,4 +182,43 @@ test("pending orders preserve delivery blocks while invalid block data cannot tu
   assert.equal((await requestShop(wallet, signal)).redemptions[0].voucherAmount, 88);
   order.blockReason = 0;
   await assert.rejects(requestShop(wallet, signal), /商城数据不完整/);
+});
+
+test("editing ordered details sends only retained image ids and new JPEG data", () => {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  form.set("description", "鱼类图鉴\n随包裹寄送");
+  const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const galleryUrls = ids.map(id => path + "/images/" + id);
+  const original = { ...item, galleryUrls };
+  const jpeg = "data:image/jpeg;base64,example";
+  const edited = productFields(form, original, undefined, [galleryUrls[1], jpeg, galleryUrls[0]]);
+  assert.deepEqual(edited.gallery, [ids[1], jpeg, ids[0]]);
+  assert.equal(edited.description, "鱼类图鉴\n随包裹寄送");
+  assert.equal("imageData" in edited, false);
+  assert.equal("gallery" in productFields(form, original), false);
+  assert.deepEqual(productFields(form, original, undefined, []).gallery, []);
+  for (const bad of [[galleryUrls[0], galleryUrls[0]], ["https://example.org/a.jpg"], [path + "/images/" + ids[0].replace(/1$/, "9")],
+    Array.from({ length: 9 }, (_, i) => jpeg + i)]) {
+    assert.throws(() => productFields(form, original, undefined, bad), /配图/);
+  }
+});
+
+test("combined catalog reads one voucher, limits artwork URLs and saves to the shared wallet product", async t => {
+  const current = viewer(), signal = new AbortController().signal, calls = [];
+  const voucher = { ...item, id: "voucher", points: 1000, voucherAmounts: [10, 88], imageUrl: "/assets/vouchers-v1/88.jpg",
+    galleryUrls: ["/assets/vouchers-v1/10.jpg"] };
+  const data = { ok: true, canManage: true, items: [item, voucher], redemptions: [] };
+  t.mock.method(globalThis, "fetch", async (url, init) => { calls.push({ url, init }); return Response.json(data); });
+  assert.deepEqual((await requestShop(current, signal)).items, data.items);
+  assert.equal(calls[0].init.headers["X-Fishroom-Shop"], "catalog-v2");
+  await requestShop(current, signal, { kind: "item", body: { ...fields, voucherAmounts: [10, 88], mutationId: "x" } });
+  assert.equal(calls[1].url, "/api/customers/vouchers/items");
+  assert.equal(calls[1].init.method, "POST");
+  await assert.rejects(requestShop({ ...current, wallet: true }, signal), /商城数据不完整/);
+  for (const items of [[voucher, voucher], [{ ...voucher, imageUrl: "/assets/vouchers-v1/1000.jpg" }],
+    [{ ...item, galleryUrls: [voucher.imageUrl] }], [{ ...voucher, galleryUrls: ["https://example.org/a.jpg"] }]]) {
+    data.items = items;
+    await assert.rejects(requestShop(current, signal), /商城数据不完整/);
+  }
 });
