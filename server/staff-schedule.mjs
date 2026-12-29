@@ -7,6 +7,8 @@ import { readScheduleForecast } from "./schedule-forecast.mjs";
 
 import { allowanceBook, grantKey, issueGrants, nextMonth } from "./schedule-allowance.mjs";
 import { changeNeeds, changeStandards, checkCoverage, standardsFor, standardsKey, workForWeek } from "./schedule-staffing.mjs";
+import { ensureRotaMonths } from "./schedule-month.mjs";
+import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { changeRest, readApplications } from "./schedule-requests.mjs";
 
 // Weeks, monthly grants and requests stay out of public state. Only inbox
@@ -27,7 +29,7 @@ export const STAFF_SCHEDULE_SCHEMA = `
 
 const emptyWeek = () => ({ rows: [], plans: [], settled: false });
 const conflict = message => { throw scheduleError(409, message); };
-async function savePeriod(client, stateId, period, data) {
+export async function savePeriod(client, stateId, period, data) {
   await client.query(`INSERT INTO app_schedule_data (state_id,period,data) VALUES ($1,$2,$3::jsonb)
     ON CONFLICT (state_id,period) DO UPDATE SET data=excluded.data, updated_at=clock_timestamp()
     WHERE app_schedule_data.data IS DISTINCT FROM excluded.data`, [stateId, period, JSON.stringify(data)]);
@@ -116,14 +118,24 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
     // Include split weeks, outstanding bookings and the latest grant. Do not
     // load private applications or all past months when browsing the roster.
     const saved = await client.query(`SELECT period,data FROM app_schedule_data WHERE state_id=$1 AND (
-      period = ANY($2::text[]) OR (period >= $3 AND period < '3' AND (jsonb_array_length(data->'rows') > 0 OR data ? 'retiredRows'))
+      period = ANY($2::text[]) OR (period >= $3 AND period < '3' AND (period < $5 OR jsonb_array_length(data->'rows') > 0 OR data ? 'retiredRows'))
       OR (period < $4 AND data->>'settled'='false')) ORDER BY period`,
       [stateId, ["defaults", standardsKey, ...calendars.map(day => day.week), currentWeek, nextWeek, addDays(currentWeek,-7),
-        last?.period ?? grantKey(month)], from, currentWeek]);
+        last?.period ?? grantKey(month)], from, currentWeek, nextMonth(nextMonth(month))+"-01"]);
     const records = new Map(saved.rows.map(row => [row.period, row.data]));
     const prefs = records.get("defaults")?.profiles ?? [];
-    const profiles = scheduleProfiles(state.personnel, prefs);
-    if (!rollover && !profiles.some(profile => profile.id === me)) throw scheduleError(403, "账号未启用");
+    const cycle = records.get("defaults")?.cycle;
+    const profiles = scheduleProfiles(state.personnel, prefs, cycle);
+    // Non-participants still see the shared board. Admin privileges and
+    // membership are independent, but self-service is only for roster members.
+    if (!rollover && !state.personnel.some(p=>String(p.id)===me && me && isPersonnelAccountEnabled(p))) {
+      throw scheduleError(403, "账号未启用");
+    }
+    if (body && ["choose","signal","requestRest"].includes(body.action) && !profiles.some(p=>p.id===me)) {
+      throw scheduleError(403,"你不在排班名单内");
+    }
+    const effective = cycle?.start > calendar.today ? cycle.start : calendar.today;
+    const editable = {...calendar,today:effective};
     const doc = key => records.get(key) ?? emptyWeek();
     const history = records.get(standardsKey) ?? {};
     const work = key => workForWeek(history,doc(key),key);
@@ -138,12 +150,17 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
         await put(key, { ...value, settled: true });
       }
     }
-    const ledger = await issueGrants(profiles,records,calendar.today,put);
+    await ensureRotaMonths(profiles,records,calendar.today,put);
+    const ledger = await issueGrants(profiles,records,calendar.today,put,cycle?.start.slice(0,7));
     const book = () => allowanceBook(records,ledger,calendar.today);
-    const projected = key => scheduleRows(profiles,doc(key).rows,{applyDefaults:!doc(key).settled});
+    const projected = key => {
+      const value = doc(key);
+      const members = value.retiredRows ? [...value.retiredRows,...value.rows] : value.rows;
+      return scheduleRows(profiles,members,{applyDefaults:!value.settled});
+    };
     for (const key of nextClosed ? [currentWeek,nextWeek] : [currentWeek]) {
       const value = doc(key);
-      const rows = projectWeek(profiles,value,scheduleCalendar(key,time),doc(addDays(key,-7)).rows,
+      const rows = cycle ? projected(key) : projectWeek(profiles,value,scheduleCalendar(key,time),doc(addDays(key,-7)).rows,
         book().quotaFor(key),key===nextWeek,work(key));
       if (!value.settled || digest(rows) !== digest(value.rows)) {
         // Keep past debits even if a login is disabled midweek. Future
@@ -169,25 +186,26 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
       let change;
       if (body.action === "defaults") {
         const updated = updateProfiles(profiles, prefs, body);
-        const people = scheduleProfiles(state.personnel, updated);
+        const people = scheduleProfiles(state.personnel, updated, cycle);
         for (const [key, value] of records) {
           if (key < currentWeek || !value.rows?.length) continue;
           const before = projected(key);
           let rows = scheduleRows(people, value.rows, { applyDefaults: true });
-          if (key === currentWeek || (key === nextWeek && nextClosed)) {
+          if (!cycle && (key === currentWeek || (key === nextWeek && nextClosed))) {
             rows = allocateRest(rows,key,doc(addDays(key,-7)).rows,calendar.today,book().quotaFor(key),work(key),before);
           }
           checkRestCapacity(rows, before);
+          if (cycle) checkCoverage(before,rows,work(key),{...scheduleCalendar(key,time),today:effective});
           await put(key, { ...value, rows });
         }
-        await put("defaults", { profiles: updated });
+        await put("defaults", { ...records.get("defaults"), profiles: updated });
         change = body.changes;
       } else if (body.action === "standards") {
-        const updated=changeStandards(history,calendar,body);
+        const updated=changeStandards(history,editable,body);
         await put(standardsKey,updated);
-        change={siteId:body.siteId,early:body.early,late:body.late,date:calendar.today};
+        change={siteId:body.siteId,early:body.early,late:body.late,date:effective};
       } else if (body.action === "needs") {
-        const needs=changeNeeds(history,doc(week),calendar,body);
+        const needs=changeNeeds(history,doc(week),editable,body);
         await put(week,{...doc(week),needs});
         change={siteId:body.siteId,date:body.date,custom:body.custom,early:body.early,late:body.late};
       } else if (["choose","signal","assign"].includes(body.action)) {
@@ -198,25 +216,24 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
             AND data->>'status'='pending' LIMIT 1`, [stateId,me,week]);
           if (pending.rowCount) conflict("本周已有调休待审批，请先处理申请");
         }
-        const rows = body.action === "signal" ? signalSchedule(before,calendar,me,body) :
-          changeSchedule(before, calendar, actor, body, time);
-        if (body.action === "choose") checkCoverage(before,rows,work(week),calendar);
+        const rows = body.action === "signal" ? signalSchedule(before,editable,me,body) :
+          changeSchedule(before, editable, actor, body, time);
+        if (body.action === "choose" || (cycle && body.action === "assign")) checkCoverage(before,rows,work(week),editable);
         change = rows.find(row => row.id === (body.action === "assign" ? body.personId : me));
-        book().checkChange(before.find(row=>row.id===change.id),change);
         await put(week, { ...doc(week), rows });
       } else if (inboxWrite || body.action === "adjustRest") {
-        change = await changeRest({client,stateId,personnel:state.personnel,calendar,body,time,me,
+        change = await changeRest({client,stateId,personnel:state.personnel,calendar:editable,body,time,me,
           rows:projected(week),doc,put,book:book(),work:work(week)});
       } else {
         const { demand,...plan }=body;
-        const plans = changePlans(doc(week).plans, calendar, plan, projected(week));
+        const plans = changePlans(doc(week).plans, editable, plan, projected(week));
         const updated={...doc(week),plans};
         if (demand!==undefined) {
           if (body.action!=="savePlan" || !demand || typeof demand!=="object" || Array.isArray(demand) ||
               Object.keys(demand).some(k=>!["early","late","expected"].includes(k))) {
             throw scheduleError(400,"请核对同时设置的当天人手");
           }
-          updated.needs=changeNeeds(history,doc(week),calendar,{...demand,siteId:body.siteId,date:body.date,custom:true});
+          updated.needs=changeNeeds(history,doc(week),editable,{...demand,siteId:body.siteId,date:body.date,custom:true});
         }
         await put(week,updated);
         change = { date: body.date, siteId: body.siteId, planId: body.planId || body.requestId, demand };
@@ -232,13 +249,17 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
       // them with the current roster just because the user scrolled back.
       const rows = week < currentWeek ? doc(week).rows : projected(week);
       const plans = doc(week).plans.map(plan => ({ ...plan, version: digest(plan) }));
-      return { week, dates, rows: rowsForClient(week, rows), capacity: capacity(rows), plans };
+      const earlier = doc(week).earlier;
+      return { week, dates, rows: rowsForClient(week, rows), capacity: capacity(rows), plans,
+        ...(earlier && {earlier:{until:earlier.until,rows:rowsForClient(week,earlier.rows),capacity:capacity(earlier.rows)}}) };
     });
     const next = weeks.find(item => item.week === nextWeek);
     const nextPeople = next ? next.rows : rowsForClient(nextWeek, projected(nextWeek));
     const currentPeople = weeks.find(item=>item.week===currentWeek)?.rows ?? rowsForClient(currentWeek,projected(currentWeek));
-    const months = new Set([month, nextWeek.slice(0,7), addDays(nextWeek,6).slice(0,7)]);
-    for (const {dates} of weeks) for (const date of dates) if (date.slice(0,7)>=month) months.add(date.slice(0,7));
+    const months = new Set([ledger.month, nextWeek.slice(0,7), addDays(nextWeek,6).slice(0,7)]
+      .filter(m=>m>=ledger.month));
+    if (cycle) months.add(records.get("defaults").cycle.through);
+    for (const {dates} of weeks) for (const date of dates) if (date.slice(0,7)>=ledger.month) months.add(date.slice(0,7));
     const accounts = book();
     const balances = profiles.filter(p=>admin || p.id===me).flatMap(p=>[...months].sort().map(m=>accounts.summary(p.id,m)));
     const applications = await readApplications(client,stateId,me,admin);
@@ -250,7 +271,8 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
       coverage[key] = weeks.some(w=>w.week===key) ? {needs} : {needs,plans};
     }
     const result = {
-      coverage, standards:standardsFor(history,calendar.today),
+      coverage, standards:standardsFor(history,effective),
+      ...(cycle && {rotaStart:cycle.start, plannedThrough:records.get("defaults").cycle.through}),
       currentRows:currentPeople, currentCapacity:capacity(currentPeople), balances, applications, nextClosed,
       ...calendar, me, admin, ...weeks[0], ...(range ? { weeks } : {}),
       nextRows: week === nextWeek ? undefined : nextPeople, nextCapacity: next?.capacity ?? capacity(nextPeople),

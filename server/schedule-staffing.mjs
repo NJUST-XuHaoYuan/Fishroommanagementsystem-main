@@ -8,10 +8,14 @@ export const standardsKey = "staffing-defaults";
 
 // Give recurring minimums an effective date. Editing a default must not
 // rewrite old days or days with explicit exceptions.
+function minimum(history,date,values) {
+  if (!history.minimumFrom || date < history.minimumFrom) return values;
+  return {...values,early:Math.max(1,values.early??0),late:Math.max(1,values.late??0)};
+}
 function standardAt(history, siteId, date) {
   const rows = history[siteId] ?? [];
   const last = rows.findLast(row=>row.date<=date);
-  return {early:last?.early ?? null, late:last?.late ?? null};
+  return minimum(history,date,{early:last?.early ?? null, late:last?.late ?? null});
 }
 
 export function standardsFor(history,today) {
@@ -23,7 +27,7 @@ export function standardsFor(history,today) {
 
 export function dayNeed(history,doc,siteId,date) {
   const override = doc.needs?.find(item=>item.siteId===siteId && item.date===date);
-  const value = {siteId,date,custom:!!override,...(override ?? standardAt(history,siteId,date))};
+  const value = {siteId,date,custom:!!override,...minimum(history,date,override ?? standardAt(history,siteId,date))};
   return {...value,version:digest(value)};
 }
 
@@ -56,6 +60,7 @@ export function changeStandards(history, calendar, body) {
   validate(body,["action","requestId","week","siteId","early","late","expected"]);
   const {siteId,early,late}=body;
   if (!scheduleSites.includes(siteId) || calendar.week!==calendar.currentWeek) fail("请核对默认人手的场地和日期");
+  if (history.minimumFrom && (early===0 || late===0)) fail("早晚班各需至少一人");
   if (body.expected!==standardsFor(history,calendar.today)[siteId].version) stale();
   const rows=(history[siteId]??[]).filter(r=>r.date<calendar.today);
   return {...history,[siteId]:[...rows,{date:calendar.today,early,late}]};
@@ -67,6 +72,7 @@ export function changeNeeds(history, doc, calendar, body) {
   if (!scheduleSites.includes(siteId) || !calendar.dates.includes(date) || date<calendar.today || typeof custom!=="boolean") {
     fail("请核对场地与计划日期");
   }
+  if (custom && history.minimumFrom && date>=history.minimumFrom && (early===0 || late===0)) fail("早晚班各需至少一人");
   const before=dayNeed(history,doc,siteId,date);
   const version=before.custom || before.early!==null || before.late!==null ? before.version : "";
   if (body.expected!==version) stale();

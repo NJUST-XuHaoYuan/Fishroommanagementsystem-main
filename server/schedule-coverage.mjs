@@ -51,11 +51,11 @@ export function coverageIssues(before, after, work, dates) {
 }
 
 // Automatic allocation only removes a person from one shift at a time.
-export function canAutoRest(rows, row, date, work) {
-  if (!work?.needs?.length && !work?.plans?.length) return true;
+export function canAutoRest(rows, row, date, work, minimum = 0) {
+  if (!minimum && !work?.needs?.length && !work?.plans?.length) return true;
   const shift = plannedShift(row,date);
-  const need = work.needs?.find(n => n.siteId === row.siteId && n.date === date)?.[shift];
+  const need = Math.max(minimum,work?.needs?.find(n => n.siteId === row.siteId && n.date === date)?.[shift] ?? 0);
   if (need && rows.filter(r=>r.siteId === row.siteId && plannedShift(r,date) === shift).length <= need) return false;
-  return !work.plans?.some(plan => plan.date === date && onDuty(row,plan) &&
+  return !work?.plans?.some(plan => plan.date === date && onDuty(row,plan) &&
     plan.assignees?.some(person => person.id === row.id));
 }

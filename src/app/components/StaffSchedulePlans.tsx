@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { PencilLine, Plus, Trash2, Truck } from "lucide-react";
 import { authJsonHeaders } from "../utils/authSession";
-import { displayDay, monday, planNames, shiftNames, shiftOn, siteNames,
+import { dayRoster, displayDay, firstEditable, monday, planNames, shiftNames, shiftOn, siteNames,
   type Member, type Plan, type PlanKind, type Schedule, type Shift } from "../utils/staffSchedule";
 import { availableForPlan, dayStaffing, workOf } from "../utils/rosterCoordination";
 import { Button } from "./ui/button";
@@ -11,11 +11,12 @@ import { Actions, Save, type EditorProps as Props } from "./StaffScheduleForm";
 export function DayDetails({ctx,date}:{ctx:Props;date:string}) {
   const {board,site,edit}=ctx;
   const forecast=board.forecast.find(f=>f.siteId===site&&f.date===date);
-  const day=dayStaffing(board.rows,workOf(board,board.week),site,date);
-  const people=board.rows.filter(r=>r.siteId===site);
+  const rows=dayRoster(board,date).rows;
+  const day=dayStaffing(rows,workOf(board,board.week),site,date);
+  const people=rows.filter(r=>r.siteId===site);
   const rest=people.filter(row=>shiftOn(row,date)==="rest");
   const signals=people.filter(r=>r.wishDates?.includes(date)||r.flexDates?.includes(date));
-  const editable=board.admin && date>=board.today;
+  const editable=board.admin && date>=firstEditable(board);
   const assign=(member:Member)=>edit({type:"assign",personId:member.id,date});
   return <>
     <DialogHeader><DialogTitle>{siteNames[site]} · {displayDay(date)}</DialogTitle>
@@ -32,7 +33,7 @@ export function DayDetails({ctx,date}:{ctx:Props;date:string}) {
         })}</dl>
         {editable && <button className="rs-link" onClick={()=>edit({type:"needs",date})}><PencilLine/>设置当天人手</button>}
       </div>
-      {signals.length>0 && date>=board.today && <div className="rs-signals">
+      {signals.length>0 && date>=firstEditable(board) && <div className="rs-signals">
         <strong>协商意愿</strong>
         {signals.map(r=><div key={r.id}><span>{r.name}　{shiftNames[shiftOn(r,date)]}</span>
           <b>{r.wishDates?.includes(date)?"想休":"可调整"}</b>
@@ -56,7 +57,7 @@ export function DayDetails({ctx,date}:{ctx:Props;date:string}) {
 
 // Only fetch a new weekly roster when a date picker leaves the current week.
 function usePlanWeek(board:Schedule,date:string) {
-  const target=/^20\d\d-\d\d-\d\d$/.test(date) && date>=board.today ? monday(date) : "";
+  const target=/^20\d\d-\d\d-\d\d$/.test(date) && date>=firstEditable(board) ? monday(date) : "";
   const [remote,setRemote]=useState<Schedule>();
   const [error,setError]=useState("");
   useEffect(()=>{
@@ -106,7 +107,7 @@ export function PlanEditor({ctx,date:initial,plan}:{ctx:Props;date:string;plan?:
     <div className="rs-form-scroll rs-fields">
       <div className="rs-matching">
         <label>计划日期<input type="date" aria-label="计划日期" disabled={!!plan} value={date}
-          min={board.today} max="2099-12-31" onChange={e=>{setDate(e.target.value);setIds([]);setNumbers(null);}}/></label>
+          min={firstEditable(board)} max="2099-12-31" onChange={e=>{setDate(e.target.value);setIds([]);setNumbers(null);}}/></label>
         <label>班次<select aria-label="计划班次" value={shift} onChange={e=>setShift(e.target.value as Shift|"")}>
           <option value="">不限班次</option><option value="early">早班</option><option value="late">晚班</option>
         </select></label>
@@ -128,7 +129,7 @@ export function PlanEditor({ctx,date:initial,plan}:{ctx:Props;date:string;plan?:
             {p.name} <small>{shiftNames[shiftOn(p,date)]}</small></button>)}
           {source && missing.map(id=><button key={id} className="rs-short" onClick={()=>toggle(id)}>
             {plan?.assignees?.find(p=>p.id===id)?.name??source.rows.find(r=>r.id===id)?.name??"原负责人"} 不在班 · 点击移除</button>)}
-          {!on.length && <span className="rs-explainer">{source?"该班次暂无人员":date>=board.today?"正在核对班次…":"请选择有效日期"}</span>}
+          {!on.length && <span className="rs-explainer">{source?"该班次暂无人员":date>=firstEditable(board)?"正在核对班次…":"请选择有效日期"}</span>}
         </div>
       </fieldset>
       {source && <>
@@ -138,17 +139,19 @@ export function PlanEditor({ctx,date:initial,plan}:{ctx:Props;date:string;plan?:
         </label>
         {numbers && <div className="rs-matching">
           {(["early","late"] as const).map(key=><label key={key}>{shiftNames[key]}需要总人数
-            <input type="text" inputMode="numeric" placeholder="未设置" value={numbers[key]} onChange={e=>{
+            <input type="text" inputMode="numeric" placeholder={board.rotaStart?"至少 1 人":"未设置"} value={numbers[key]} onChange={e=>{
               if (/^\d{0,3}$/.test(e.target.value)) setNumbers({...numbers,[key]:e.target.value});
             }}/></label>)}
         </div>}
       </>}
+      {board.rotaStart && numbers && <span className="rs-explainer">早晚班各至少 1 人，留空按 1 人计算。</span>}
       {plan && (removing?<div className="rs-error">删除计划？当天人手设置会保留。
         <Button variant="outline" onClick={()=>setRemoving(false)}>保留</Button>
         <Button variant="destructive" disabled={saving} onClick={()=>submitPlan(true)}>确认删除</Button></div>:
         <button className="rs-delete" onClick={()=>setRemoving(true)}><Trash2 />删除计划</button>)}
     </div>
-    <Actions ctx={ctx}><Save busy={saving} disabled={!note.trim()||!source||date<board.today||date>"2099-12-31"||removing||missing.length>0}
+    <Actions ctx={ctx}><Save busy={saving} disabled={!note.trim()||!source||date<firstEditable(board)||date>"2099-12-31"||removing||missing.length>0||
+        (!!board.rotaStart && !!numbers && Object.values(numbers).some(raw=>raw!=="" && Number(raw)===0))}
       onClick={()=>submitPlan(false)}>保存计划</Save></Actions>
   </>;
 }

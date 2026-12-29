@@ -1,6 +1,6 @@
 import { useEffect,useState, type RefObject } from "react";
 import { ChevronLeft, ChevronRight, Plus, Truck } from "lucide-react";
-import { displayDay, planNames, restDays, shiftNames, shiftOn, shortDate, siteMembers, siteNames,
+import { dayRoster, displayDay, firstEditable, planNames, restDays, shiftNames, shiftOn, shortDate, siteMembers, siteNames,
   weekdays, weekRange, type Member,type Panel,type Schedule,type SiteId } from "../utils/staffSchedule";
 import { dayStaffing, unstaffedWork, workOf, type DayStaffing } from "../utils/rosterCoordination";
 import { TrialCell, type TrialEdit } from "./StaffScheduleCoordination";
@@ -11,8 +11,8 @@ type BoardProps = { board:Schedule;site:SiteId;edit:(next:Panel)=>void;active?:T
 function PlanLine({day,board,site,edit,date,active}:BoardProps & {day:DayStaffing;date:string}) {
   const estimate=board.forecast.find(f=>f.siteId===site && f.date===date);
   const notes=day.plans;
-  const unmanned=date>=board.today && unstaffedWork(day,!!estimate);
-  const editable=board.admin && date>=board.today;
+  const unmanned=date>=firstEditable(board) && unstaffedWork(day,!!estimate);
+  const editable=board.admin && date>=firstEditable(board);
   return <button type="button" className="rs-plan-line" onClick={()=>edit({type:"day",date})}
     disabled={!!active} aria-label={displayDay(date)+" 计划详情"+(editable?"与新增计划":"")}>
     <span className="rs-shipping">
@@ -36,11 +36,11 @@ function PlanLine({day,board,site,edit,date,active}:BoardProps & {day:DayStaffin
 
 function ShiftCell({row,board,pick,date,active,saving,edit}:BoardProps & {row:Member;date:string}) {
   const mine=row.id===board.me;
-  const self=mine && date>=board.today && [board.currentWeek,board.nextWeek].includes(board.week);
-  const admin=board.admin && date>=board.today;
+  const self=mine && date>=firstEditable(board) && [board.currentWeek,board.nextWeek].includes(board.week);
+  const admin=board.admin && date>=firstEditable(board);
   if (active && active.board.week===board.week && self) return <TrialCell active={active} date={date} busy={saving} />;
   const shift=shiftOn(row,date);
-  const signal=date<board.today?"":row.wishDates?.includes(date)?"想休":row.flexDates?.includes(date)?"可调整":"";
+  const signal=date<firstEditable(board)?"":row.wishDates?.includes(date)?"想休":row.flexDates?.includes(date)?"可调整":"";
   // The request itself is only returned to the applicant and administrators.
   const request=board.applications.find(r=>r.status==="pending" && r.week===board.week && r.personId===row.id);
   const pending=request?.addDates.includes(date)?"拟休 · 待审":request?.removeDates.includes(date)?"拟上班 · 待审":"";
@@ -79,7 +79,7 @@ export function ScheduleTable(props:BoardProps & {
   const {board,site,edit,weeks,columns,grid:ref,active}=props;
   const people=siteMembers(board.rows,site,board.me);
   const capacity=board.capacity[site].limit;
-  const pending=people.filter(row=>!restDays(row).length && !row.restChosen &&
+  const pending=board.plannedThrough ? [] : people.filter(row=>!restDays(row).length && !row.restChosen &&
     (board.week!==board.nextWeek || board.nextClosed || !row.wishDates?.length));
   const canAssign=board.admin && board.week>=board.currentWeek;
   const [showPending,togglePending]=useState("");
@@ -118,7 +118,8 @@ export function ScheduleTable(props:BoardProps & {
         <button className="rs-set-place" aria-expanded={showPending===showFor} onClick={()=>togglePending(showPending===showFor?"":showFor)}>
           {pending.length} 人{openWeek?"未选休":"未排休"} · {showPending===showFor?"收起":"查看"}
         </button>}
-      {board.week>=board.currentWeek && <span>早晚班按在岗 / 需要显示，— 表示未设置</span>}
+      {board.rotaStart && !active && <span>{board.today<board.rotaStart ? board.rotaStart+" 起 · " : ""}每月排休 6 天 · 已排至 {board.plannedThrough}</span>}
+      {board.week>=board.currentWeek && <span>早晚班显示在岗 / 需要</span>}
     </span>
     {overflow && <span className="rs-columns">
       <button type="button" aria-label="向左查看更多员工" disabled={!scroll.left} onClick={()=>moveColumns(-1)}><ChevronLeft /></button>
@@ -144,36 +145,47 @@ export function ScheduleTable(props:BoardProps & {
           <th scope="col" className="rs-on-duty" data-shift="early">早班</th><th scope="col" className="rs-on-duty" data-shift="late">晚班</th>
           {columns.map(row=><th key={row.id} scope="col" data-mine={row.id===board.me}>
             <span>{row.name}{row.id===board.me && <small>我</small>}</span>
+            {row.restWeekday && <span className="rs-anchor" title={"每周默认休息日为"+weekdays[row.restWeekday-1]}>
+              {weekdays[row.restWeekday-1]}休</span>}
           </th>)}
         </tr></thead>
         {(active?[active.board]:weeks).map(week=>{
           const members=new Map(siteMembers(week.rows,site,week.me).map(row=>[row.id,row]));
-          const limit=week.capacity[site].limit;
           const missing=week.week<week.currentWeek?"无排班记录":"待分配";
           const work=workOf(week,week.week);
           const testing=active?.board.week===week.week;
           return <tbody key={week.week} data-week={week.week}>
             {week.dates.map((date,i)=>{
               const today=date===week.today;
-              const before=dayStaffing(week.rows,work,site,date);
-              const day=testing?dayStaffing(active.result.rows,work,site,date):before;
+              const schedule=dayRoster(week,date);
+              const archive=schedule!==week;
+              const upcoming=week.plannedThrough && date.slice(0,7)>week.plannedThrough;
+              const limit=schedule.capacity[site].limit;
+              const before=dayStaffing(schedule.rows,work,site,date);
+              const day=testing && schedule===week?dayStaffing(active.result.rows,work,site,date):before;
               const gap=!!(day.short.early||day.short.late||day.missing.length||day.rest>limit);
               return <tr key={date} data-date={date} data-today={today} aria-current={today?"date":undefined}
                 data-gap={date>=week.today&&gap} data-preview={before.rest!==day.rest}>
                 <th scope="row" className="rs-date"><button disabled={!!active}
                   onClick={()=>edit({type:"day",date})} aria-label={displayDay(date)+" 查看安排"}>
                   <b>{today?"今天":weekdays[i]} <span>{shortDate(date)}</span></b>
-                  {limit>0?<small data-full={day.rest>=limit}>
+                  {archive?<small>试排存档</small>:upcoming?<small>待自动排休</small>:limit>0?<small data-full={day.rest>=limit}>
                     {before.rest!==day.rest?<>休 {before.rest} → {day.rest} 人</>:<>{day.rest} 人休息{day.rest>limit?" · 超额":day.rest===limit?" · 满":""}</>}
                   </small>:<small>{missing}</small>}
                 </button></th>
                 <td className="rs-plan"><PlanLine {...props} board={week} day={day} date={date}/></td>
+                {archive ? <td className="rs-archive" colSpan={columns.length+2}>
+                  <button disabled={!!active} onClick={()=>edit({type:"day",date})}>
+                    查看当天试排<ChevronRight/> <span>试排记录不计入新排班和假期余额</span>
+                  </button>
+                </td> : <>
                 <Counts day={day} before={before} site={site} date={date} edit={edit} active={active}/>
                 {columns.map(person=>{
                   const row=members.get(person.id);
                   return row?<ShiftCell {...props} key={row.id} row={row} date={date} board={week}/>:
-                    <td key={person.id} className="rs-absent" title="该周在此场地没有排班">—</td>;
+                    <td key={person.id} className="rs-absent" title="当天在此场地没有排班">—</td>;
                 })}
+                </>}
               </tr>;
             })}
           </tbody>;

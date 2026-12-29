@@ -80,15 +80,15 @@ test("auto rota respects work by shift and skips assigned staff without changing
   assert.throws(()=>checkCoverage(rows,moved,shortage,cal),/南京/);
 });
 
-test("separate elapsed, reserved and bookable balances include downstream commitments only once",()=>{
+test("current signed balance ignores later bookings and still honors past grants",()=>{
   const ledger={month:"2027-01",base:4,holidays:1,grants:[{personId:"a",carry:1,adjustment:0}]};
   const data=new Map([["2027-01-11",{rows:[{id:"a",restDates:["2027-01-11","2027-01-12","2027-01-13"]}]}],
     ["2027-02-01",{rows:[{id:"a",restDates:Array.from({length:7},(_,i)=>addDays("2027-02-01",i))}]}],
     ["2027-02-08",{rows:[{id:"a",restDates:["2027-02-08","2027-02-09"]}]}]]);
   const book=allowanceBook(data,ledger,now.today);
   const {taken,booked,used,remaining,unspent,available}=book.summary("a","2027-01");
-  assert.deepEqual([taken,booked,used,remaining,unspent,available],[1,2,3,3,5,2]);
-  assert.equal(book.summary("a","2027-02").remaining,2);
+  assert.deepEqual([taken,booked,used,remaining,unspent,available],[1,2,3,3,5,3]);
+  assert.equal(book.summary("a","2027-02").remaining,0);
   assert.equal(book.summary("a","2027-02").taken,0);
 });
 

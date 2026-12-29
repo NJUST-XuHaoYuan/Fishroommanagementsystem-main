@@ -76,25 +76,31 @@ test("staffing and assignments are scoped, versioned, and atomically saved with 
 
 test("two-date move keeps both original days until approval, which rechecks live duty needs", {skip}, async t=>{
   const {admin,me,peer,get,send}=await setup(t);
+  const full=await get();
+  const week=full.currentWeek;
+  const date=full.dates.find(d=>!target(full.rows).restDates.includes(d));
+  // This legacy seven-person week starts with both slots taken on all days.
+  const cover=full.rows.find(r=>r.siteId===siteId && r.restDates.includes(date));
+  await send(admin,{action:"assign",week,personId:cover.id,expected:cover.version,
+    siteId,shift:cover.shift,days:{},allowChanges:true,restDates:cover.restDates.filter(d=>d!==date)});
   const initial=await get();
-  const week=initial.currentWeek;
   const member=target(initial.rows);
   const original=member.restDates[0];
-  const date=initial.dates.find(d=>!member.restDates.includes(d));
   const working=initial.rows.filter(r=>r.siteId===siteId&&!r.restDates.includes(date)).length;
-  const shift={action:"requestRest",week,expected:member.version,requestId:randomUUID(),restDates:[date],reason:"临时换一天"};
+  const selected=[date,...member.restDates.slice(1)].sort();
+  const shift={action:"requestRest",week,expected:member.version,requestId:randomUUID(),restDates:selected,reason:"临时换一天"};
   await send(me,shift);
   await send(me,{action:"signal",week,expected:member.version,wishDates:[date],flexDates:[original]},409);
   const pending=await get(peer);
   assert.equal(pending.applications.length,0);
-  assert.deepEqual(target(pending.rows).restDates,[original]);
+  assert.deepEqual(target(pending.rows).restDates,member.restDates);
   const needs={action:"needs",siteId,week,date,custom:true,early:working,late:null,expected:""};
   await send(peer,needs,403);
   await send(admin,needs);
   const decision={action:"reviewRest",week,applicationId:shift.requestId,approve:true};
   await send(admin,decision,409);
   const blocked=await get();
-  assert.deepEqual(target(blocked.rows).restDates,[original]);
+  assert.deepEqual(target(blocked.rows).restDates,member.restDates);
   assert.equal(blocked.applications[0].status,"pending");
   assert.deepEqual(personal(blocked),personal(initial));
   const expected=blocked.coverage[week].needs.find(r=>r.date===date).version;
@@ -102,7 +108,7 @@ test("two-date move keeps both original days until approval, which rechecks live
   await send(admin,decision);
   const moved=await get();
   assert.equal(moved.applications[0].status,"approved");
-  assert.deepEqual(target(moved.rows).restDates,[date]);
+  assert.deepEqual(target(moved.rows).restDates,selected);
   assert.deepEqual(personal(moved),personal(initial));
 });
 

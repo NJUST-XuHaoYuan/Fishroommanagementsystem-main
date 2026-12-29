@@ -1,4 +1,5 @@
 import { canAutoRest, onDuty } from "./schedule-coverage.mjs";
+import { validateCloudTestEnvironment } from "./cloud-test-access.mjs";
 import { createHash } from "node:crypto";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { addDays, dayMs, isRestCutoff, restLimit, scheduleError, scheduleSites, workShifts } from "./schedule-calendar.mjs";
@@ -27,17 +28,25 @@ function checkSiteShift(row, allowPending) {
 
 // Personnel work areas seed the roster only when there is exactly one match.
 // Login visibility is unrelated: the shared board never grants access to a site's orders.
-export function scheduleProfiles(personnel, overrides) {
+export function scheduleProfiles(personnel, overrides, cycle) {
   const byId = new Map(overrides.map(row => [row.id, row]));
   const seen = new Set();
-  return personnel.filter(isPersonnelAccountEnabled).map(person => {
+  const enabled = personnel.filter(isPersonnelAccountEnabled);
+  if (cycle?.previewSlots?.length && validateCloudTestEnvironment()) {
+    // Isolated cloud-test positions have no login, role or personnel record.
+    enabled.push(...cycle.previewSlots);
+  }
+  const order = new Map(overrides.map((row,index)=>[row.id,index]));
+  const members = cycle ? enabled.filter(person=>byId.has(text(person.id)))
+    .sort((a,b)=>order.get(text(a.id))-order.get(text(b.id))) : enabled;
+  return members.map(person => {
     const id = text(person.id);
     if (!id || seen.has(id)) conflict("人员编号缺失或重复，请先核对人员档案");
     seen.add(id);
     const areas = Array.isArray(person.siteIds) ? [...new Set(person.siteIds.map(text).filter(Boolean))] : [];
     const override = byId.get(id);
     return { id, name: text(person.name) || "未命名员工", siteId: override?.siteId ?? (areas.length === 1 && scheduleSites.includes(areas[0]) ? areas[0] : ""),
-      shift: override?.shift ?? "early" };
+      shift: override?.shift ?? "early", ...(cycle && {restWeekday:override.restWeekday}) };
   });
 }
 
@@ -47,11 +56,15 @@ export function updateProfiles(profiles, overrides, body) {
   if (!Array.isArray(body.changes) || !body.changes.length || body.changes.length > profiles.length) invalid("请选择要调整的员工");
   const edits = new Map(), saved = new Map(overrides.map(row => [row.id, row]));
   for (const change of body.changes) {
-    exact(change, ["id", "siteId", "shift"]);
+    const prior = saved.get(change?.id);
+    exact(change, prior?.restWeekday ? ["id", "siteId", "shift", "restWeekday"] : ["id", "siteId", "shift"]);
     if (!profiles.some(profile => profile.id === change.id) || edits.has(change.id)) invalid("员工无效或重复");
-    checkSiteShift(change, true);
+    checkSiteShift(change, !prior?.restWeekday);
+    if ("restWeekday" in change && (!Number.isInteger(change.restWeekday) || change.restWeekday<1 || change.restWeekday>7)) {
+      invalid("请选择每周默认休息日");
+    }
     edits.set(change.id, change);
-    saved.set(change.id, change);
+    saved.set(change.id, { ...prior, ...change });
   }
   return [...saved.values()];
 }
@@ -87,7 +100,7 @@ export function scheduleRows(profiles, saved = [], { applyDefaults = false } = {
     // erase leave already taken when an administrator clears the work site.
     if (row && (!applyDefaults || row.source !== "default" || row.restSource === "approved" ||
         (!profile.siteId && restDatesOf(row).length))) {
-      return withRestDates({ ...row, name: profile.name }, restDatesOf(row));
+      return withRestDates({ ...row, name: profile.name, ...(profile.restWeekday && {restWeekday:profile.restWeekday}) }, restDatesOf(row));
     }
     const signals = row && profile.siteId && row.siteId===profile.siteId ? {
       ...(row.wishDates && {wishDates:row.wishDates}), ...(row.flexDates && {flexDates:row.flexDates})
@@ -249,7 +262,7 @@ export function changeSchedule(rows, calendar, actor, body, time = Date.now()) {
   const signals = member.siteId===body.siteId ? {
     ...(member.flexDates && {flexDates:member.flexDates}), ...(member.wishDates && {wishDates:member.wishDates})
   } : {};
-  let changed = withRestDates({ ...signals, id: target, name: member.name, siteId: body.siteId, shift: body.shift, source,
+  let changed = withRestDates({ ...signals, ...(member.restWeekday && {restWeekday:member.restWeekday}), id: target, name: member.name, siteId: body.siteId, shift: body.shift, source,
     days: self ? member.days : days }, restDates, restSource);
   if (self) changed=withSignals(changed,body,calendar);
   const result = rows.map(row => row.id === target ? changed : row);

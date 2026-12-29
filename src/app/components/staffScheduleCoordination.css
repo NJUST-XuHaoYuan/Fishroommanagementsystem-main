@@ -143,3 +143,15 @@
 .rs-default-header .rs-checkbox { white-space:nowrap; }
 .rs-grid [data-mine=true] .rs-intent { font-size:11px; }
 .rs-grid tr[data-preview=true] .rs-cell .rs-shift[data-trial=true] { outline-offset:2px; }
+
+/* A regular weekday is a reference; the cell still shows the actual shift. */
+.rs-grid thead .rs-anchor { display:block; font-size:12px; line-height:17px; color:var(--rs-label); font-weight:450; }
+.rs-balances [data-debt=true], .rs-wallet [data-debt=true] { color:var(--rs-alert, #a24d0d); }
+.rs-pref-line[data-cycle=true] { grid-template-columns:minmax(125px,1fr) 24% 23% 23%; }
+.rs-editor[data-editor=defaults]:has([data-cycle=true]) { width:min(100%,720px); max-width:720px; }
+.rs-editor[data-editor=balances] .rs-tabs { align-self:flex-start; }
+.rs-editor[data-editor=balances] .rs-tabs button { flex:0 0 auto; white-space:nowrap; padding-inline:12px; }
+.rs-grid .rs-archive button { display:flex; align-items:center; width:100%; min-height:44px; padding-inline:14px; color:var(--rs-pick); }
+.rs-grid .rs-archive svg { width:14px; height:14px; margin:0 12px 0 3px; }
+.rs-grid .rs-archive span { color:var(--rs-label); font-size:12px; }
+.rs-grid .rs-archive button:not(:disabled):hover { background:var(--rs-focus); }

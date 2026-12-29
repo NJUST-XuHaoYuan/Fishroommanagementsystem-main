@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { useStore } from "../store";
 import {
-  canChooseNext, firstScheduleMonday, pendingRest, restDays, lastScheduleMonday, offsetDate, shiftNames,
+  canChooseNext, firstEditable, firstScheduleMonday, pendingRest, restDays, lastScheduleMonday, offsetDate, shiftNames,
   shortDate, siteNames, weekRange, type Member, type Schedule,
 } from "../utils/staffSchedule";
 import { blockReason } from "../utils/rosterCoordination";
@@ -31,7 +31,7 @@ export function StaffScheduleView() {
   const pending=board?.rows.filter(row=>!row.siteId)??[];
   const canSelect=next && canChooseNext(board,next);
   const nextDates=next?restDays(next):[];
-  const myBalance=board?.balances.find(item=>item.personId===board.me && item.month===board.today.slice(0,7));
+  const myBalance=board?.balances.find(item=>item.personId===board.me && item.month===firstEditable(board).slice(0,7));
   const waiting=board?.applications.filter(item=>item.status==="pending").length??0;
   const nextWeek=!!board && board.week===board.nextWeek;
   const thisWeek=!!board && board.week===board.currentWeek;
@@ -61,14 +61,14 @@ export function StaffScheduleView() {
             onClick={()=>changeSite(id)}>{siteNames[id]}</button>)}
       </div>
       {board && <div className="rs-actions">
-        <Button disabled={!!active} variant="outline" onClick={()=>edit({type:"applications"})}>
+        {(next || board.admin) && <Button disabled={!!active} variant="outline" onClick={()=>edit({type:"applications"})}>
           {board.admin?"调休审批":"休息申请"}{waiting>0 && <span className="rs-count" aria-hidden="true">{waiting}</span>}
-        </Button>
+        </Button>}
         {board.admin && <>
           <Button disabled={!!active} variant="outline" onClick={()=>edit({type:"balances"})}>假期管理</Button>
           <Button disabled={!!active} variant="outline" onClick={()=>edit({type:"defaults"})}><UsersRound />默认排班</Button>
           <Button disabled={!!active} variant="outline" onClick={()=>edit({type:"needs"})}>常规人手</Button>
-          <Button disabled={!!active} onClick={()=>edit({type:"plan",date:board.week>board.today?board.week:board.today})}>
+          <Button disabled={!!active} onClick={()=>edit({type:"plan",date:board.week>firstEditable(board)?board.week:firstEditable(board)})}>
             <CalendarPlus/>添加计划
           </Button>
         </>}
@@ -119,7 +119,7 @@ export function StaffScheduleView() {
           start={date=>start(board,openChoice?"choose":"request",date)}/>}
       <ScheduleTable weeks={weeks} columns={columns} grid={grid} board={board} site={site} edit={edit} pick={pick} active={active} saving={saving}/>
       {!active && <div className="rs-lower">
-        <span>{nextWeek?board.nextClosed?"已截止，调休需管理员审批。":canSelect?"周六 12:00 前可改。休满可记想休，完全未选由系统轮排。":"管理员已排定，调休需申请。":
+        <span>{!next?board.admin?"点班次调整排班，点日期查看当天分工。":"点日期查看当天分工。":nextWeek?board.nextClosed?"已截止，调休需管理员审批。":canSelect?"周六 12:00 前可改下周排班，之后调休需申请。":"管理员已排定，调休需申请。":
           thisWeek?"点日期看分工，点自己的班次调整。想休、可调整均保留原班。":"预期发货只计本场地未发走的鱼，不含自提。"}</span>
         {canTrial?<div className="rs-trial-launch">
           <button className="rs-link" onClick={()=>start(board,"signal")}>标记想休 / 可调整</button>

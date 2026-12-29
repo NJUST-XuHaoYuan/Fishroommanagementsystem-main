@@ -79,7 +79,6 @@ export async function changeRest({ client, stateId, personnel, calendar, body, t
     const updated = rows.map(row=>row===member ? changed : row);
     checkRestCapacity(updated, rows);
     checkCoverage(rows,updated,work,calendar);
-    book.checkChange(member, changed);
     if (!submit) await put(week,{...doc(week),rows:updated});
   }
   await put(key(item.id), item);

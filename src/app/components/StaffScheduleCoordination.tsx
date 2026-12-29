@@ -1,25 +1,23 @@
 import { useState } from "react";
 import { ArrowRight, ChevronRight, CircleAlert } from "lucide-react";
-import { displayDay, restDays, shiftNames, shiftOn, shortDate, siteNames, type Member, type Panel, type RestBalance, type Schedule, type SiteId, type SubmitSchedule } from "../utils/staffSchedule";
+import { displayDay, firstEditable, signedDays, restDays, shiftNames, shiftOn, shortDate, siteNames, type Member, type Panel, type RestBalance, type Schedule, type SiteId, type SubmitSchedule } from "../utils/staffSchedule";
 import { blockReason, clickDate, coordinationDays, dayStaffing, trialResult, workOf, type Trial } from "../utils/rosterCoordination";
 import { Actions, Save, type EditorProps } from "./StaffScheduleForm";
 import { Button } from "./ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 
 export function MyLeave({balance,open}:{balance:RestBalance;open:()=>void}) {
-  const held=balance.remaining-balance.available;
   const adjustment=balance.adjustment;
   return <button className="rs-wallet" onClick={open} type="button" aria-label="查看假期明细">
-    <span className="rs-wallet-main"><strong>{Number(balance.month.slice(5))} 月假期</strong>
-      <span>还有 <b>{balance.unspent}</b> 天</span>
-      <span>可再排 <strong>{balance.available}</strong> 天</span></span>
+    <span className="rs-wallet-main"><strong>{Number(balance.month.slice(5))} 月假期{balance.projected?"预览":""}</strong>
+      <span>{balance.projected?"月初":"当前"}余额 <b>{balance.unspent}</b> 天</span>
+      <span>排后余额 <strong data-debt={balance.remaining<0}>{signedDays(balance.remaining)}</strong> 天</span></span>
     <span className="rs-wallet-calc">
-      <span>上月结转 <b>{balance.carry}</b></span>
-      <span>本月发放 <b>{balance.base+balance.holidays}</b></span>
+      <span>上月结转 <b>{signedDays(balance.carry)}</b></span>
+      <span>{balance.projected?"预计发放":"本月发放"} <b>{balance.base+balance.holidays}</b></span>
       {adjustment!==0 && <span>调整 <b>{adjustment>0?"+":""}{adjustment}</b></span>}
       <span>已休 <b>{balance.taken}</b></span>
       <span>已排未休 <b>{balance.booked}</b></span>
-      {held>0 && <span>后续占用 <b>{held}</b></span>}
       <ChevronRight />
     </span>
   </button>;
@@ -43,8 +41,8 @@ export function NeedEditor({ctx,date}:{ctx:EditorProps;date?:string}) {
   };
   return <>
     <DialogHeader><DialogTitle>{siteNames[site]} · {date?displayDay(date)+" 人手需求":"常规人手"}</DialogTitle>
-      <DialogDescription>{date?"仅调整当天需要的总人数，不改变任何人的班次。":"从今天起用于本场地。单独设置过的日期保留原设置。"}
-        留空表示未设置，填 0 表示无需排人。</DialogDescription></DialogHeader>
+      <DialogDescription>{date?"仅调整当天需要的总人数，不改变任何人的班次。":"从"+(firstEditable(board)>board.today?firstEditable(board):"今天")+"起用于本场地。单独设置过的日期保留原设置。"}
+        {board.rotaStart?"早晚班各至少 1 人，留空按 1 人计算。":"留空表示未设置，填 0 表示无需排人。"}</DialogDescription></DialogHeader>
     <div className="rs-form-scroll rs-fields">
       {date && <div className="rs-tabs"><button aria-pressed={custom} onClick={()=>setCustom(true)}>单独设置</button>
         <button aria-pressed={!custom} onClick={()=>setCustom(false)}>跟随常规</button></div>}
@@ -52,7 +50,7 @@ export function NeedEditor({ctx,date}:{ctx:EditorProps;date?:string}) {
         const raw=shift==="early"?early:late;
         const required=custom?amount(raw):standard[shift];
         return <label key={shift}>{shiftNames[shift]}至少需要（人）
-          <input inputMode="numeric" type="text" placeholder="未设置" value={custom?raw:String(required??"")} disabled={!custom}
+          <input inputMode="numeric" type="text" placeholder={board.rotaStart?"至少 1 人":"未设置"} value={custom?raw:String(required??"")} disabled={!custom}
             onChange={e=>{ if (/^\d{0,3}$/.test(e.target.value)) (shift==="early"?setEarly:setLate)(e.target.value); }} />
           {on && <small className={on[shift].length<(required??0)?"rs-short":"rs-explainer"}>
             在岗 {on[shift].length} 人{required!==null && on[shift].length<required?" · 缺 "+(required-on[shift].length)+" 人":""}</small>}
@@ -60,7 +58,7 @@ export function NeedEditor({ctx,date}:{ctx:EditorProps;date?:string}) {
       })}</div>
       <p className="rs-explainer">按同时需要的人数填写。比如早班要 2 人接鱼，另有 2 人同时打包，早班至少填 4 人。系统会提示缺口，自动轮排会避开缺人的班次。</p>
     </div>
-    <Actions ctx={ctx}><Save busy={saving} disabled={!changed} onClick={store}>{custom?"保存人手需求":"恢复常规"}</Save></Actions>
+    <Actions ctx={ctx}><Save busy={saving} disabled={!changed || (!!board.rotaStart && custom && [early,late].some(raw=>amount(raw)===0))} onClick={store}>{custom?"保存人手需求":"恢复常规"}</Save></Actions>
   </>;
 }
 
@@ -91,8 +89,7 @@ export function TrialBar({active,submit,saving,failure,reload,conflict}:{
       wishes.length?"已保存，想休日期仍按原班次上班":"已保存下周安排");
   };
   const suggestions=request && changes.removeDates.length===1 && !changes.addDates.length ?
-    board.dates.filter(date=>date>=board.today && !restDays(member).includes(date) && !blockReason(board,member,date))
-      .filter(date=>!trialResult(board,member,clickDate(board,member,trial,date)).overdrawn):null;
+    board.dates.filter(date=>date>=firstEditable(board) && !restDays(member).includes(date) && !blockReason(board,member,date)):null;
   const summary=signal? [
     wishes.length && "想休 "+list(wishes),flex.length && "可以调整 "+list(flex),
   ]: [
@@ -107,16 +104,16 @@ export function TrialBar({active,submit,saving,failure,reload,conflict}:{
       </div>
       <div className="rs-trial-actions">
         {!signal && preview.map(p=><span key={p.month} className={p.bookableAfter<0?"rs-short":""}>
-          {Number(p.month.slice(5))}月{p.projected?"预计":""}可再排 <b>{p.bookableAfter} 天</b></span>)}
+          {Number(p.month.slice(5))}月{p.projected?"预计":""}排后余额 <b>{signedDays(p.bookableAfter)} 天</b></span>)}
         <Button variant="outline" disabled={saving} onClick={()=>update(null)}>取消</Button>
-        <Save busy={saving} disabled={!changed || overdrawn || (!!conflict)}
+        <Save busy={saving} disabled={!changed || (!!conflict)}
           onClick={commit}>{signal?"保存意愿":direct?"保存调整":request?"提交调休申请":"保存下周选择"}</Save>
       </div>
     </div>
     {failure ? <div className="rs-error" role="alert">{failure}
       {conflict && <button className="rs-link" onClick={reload}>刷新核对</button>}</div> :
       <div className="rs-trial-help">
-        <span>{overdrawn?"假期不足，请减少休息日":signal?"同事能看到你的意愿。原排班和余额保持不变。":
+        <span>{overdrawn?"多休的天数将结转为负数，下月仍自动排 6 天。":signal?"同事能看到你的意愿。原排班和余额保持不变。":
           risk?"想休尚未落实，继续将减少 "+(returns-added)+" 天已排休息。":
           direct?"管理员保存后立即生效。可同时点其他日期换休。":
           request?"可一次申请多天，审批通过后才改班。":

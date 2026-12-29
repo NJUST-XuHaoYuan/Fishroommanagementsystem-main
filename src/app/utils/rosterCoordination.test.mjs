@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { offsetDate, restPreview, scheduleBoards } from "./staffSchedule.ts";
+import { dayRoster, firstEditable, offsetDate, restPreview, scheduleBoards } from "./staffSchedule.ts";
 import { blockReason,clickDate,coordinationDays,dayStaffing,makeTrial,trialResult,workOf } from "./rosterCoordination.ts";
 
 const week="2026-12-28";
@@ -28,7 +28,7 @@ test("a single-week response and the continuous board protect the same duty even
     const result=trialResult(b,row,wish);
     assert.equal(result.changed,true);
     assert.deepEqual(result.affected,[]);
-    assert.deepEqual(result.preview.map(m=>m.bookableAfter),[2,3]);
+    assert.deepEqual(result.preview.map(m=>m.bookableAfter),[2,5]);
     assert.deepEqual(clickDate(b,row,first,dates[0]),first);
   }
 });
@@ -44,19 +44,19 @@ test("two-day trial previews headcount, carries into January once, and undo rest
   const result=trialResult(board,row,newDay);
   assert.deepEqual(result.affected,[dates[3],dates[4]]);
   assert.deepEqual(row.restDates,[dates[3]]);
-  assert.deepEqual(result.preview.map(m=>m.bookableAfter),[3,3]);
+  assert.deepEqual(result.preview.map(m=>m.bookableAfter),[3,5]);
   const work=workOf(board,week);
   assert.equal(dayStaffing(result.rows,work,row.siteId,dates[3]).short.early,0);
   assert.equal(dayStaffing(result.rows,work,row.siteId,dates[4]).early.length,1);
   assert.equal(clickDate(board,row,first,dates[2]),first);
 });
 
-test("requests account for later reservations and never count a released carry twice",()=>{
-  const held=board.balances.map(m=>({...m,available:0}));
+test("signed previews ignore downstream reservations and count a released carry once",()=>{
+  const held=board.balances.map(m=>({...m,remaining:0,available:0}));
   const extra=clickDate(board,row,makeTrial(board,row,"request"),dates[1]);
   assert.equal(trialResult({...board,balances:held},row,extra).overdrawn,true);
   const sameTotal=restPreview(held,row,week,[dates[4]]);
-  assert.deepEqual(sameTotal.map(m=>m.bookableAfter),[0,0]);
+  assert.deepEqual(sameTotal.map(m=>m.bookableAfter),[1,0]);
   assert.deepEqual(restPreview(held,row,week,[]).map(m=>m.bookableAfter),[1,1]);
 });
 
@@ -84,4 +84,17 @@ test("work without any on-duty person is visible even before management sets a n
   assert.match(alerts[0].summary,/无人在岗/);
   const late={...blank,rows:[p],forecast:[],plans:[{...board.plans[0],shift:"late",assignees:[]}]};
   assert.match(coordinationDays(late,"nanjing")[0].summary,/晚班有计划/);
+});
+
+test("the split-week archive never spills into other weeks or accepts pre-cutover edits",()=>{
+  const earlier={until:"2027-01-01",rows:[peer],capacity:board.capacity};
+  const split={...board,earlier,rotaStart:earlier.until};
+  const other={...board,week:"2027-01-04"};
+  const [first,next]=scheduleBoards({...split,weeks:[split,other]});
+  assert.equal(firstEditable(first),"2027-01-01");
+  assert.deepEqual(dayRoster(first,"2026-12-31").rows,[peer]);
+  assert.equal(dayRoster(first,"2027-01-01"),first);
+  assert.equal(next.earlier,undefined);
+  const trial=makeTrial(first,row,"request");
+  assert.equal(clickDate(first,row,trial,"2026-12-31"),trial);
 });

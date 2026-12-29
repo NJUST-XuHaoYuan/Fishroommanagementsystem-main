@@ -1,5 +1,5 @@
 import { coverageDay, coverageIssues, onDuty } from "../../../server/schedule-coverage.mjs";
-import { displayDay, restChanges, restDays, restPreview, shiftOn, siteMembers, siteNames, toggleRest,
+import { displayDay, firstEditable, restChanges, restDays, restPreview, shiftOn, siteMembers, siteNames, toggleRest,
   type Member, type Schedule, type SiteId, type Shift, type WeekWork, type DayNeed, type Plan } from "./staffSchedule.ts";
 
 export type DayStaffing = {
@@ -26,8 +26,8 @@ export type Trial = {
 
 export function makeTrial(board:Schedule,member:Member,mode:Trial["mode"]):Trial {
   return {week:board.week,personId:member.id,site:member.siteId as SiteId,mode,
-    dates:restDays(member),wishes:member.wishDates?.filter(d=>d>=board.today)??[],
-    flex:member.flexDates?.filter(d=>d>=board.today)??[],reason:""};
+    dates:restDays(member),wishes:member.wishDates?.filter(d=>d>=firstEditable(board))??[],
+    flex:member.flexDates?.filter(d=>d>=firstEditable(board))??[],reason:""};
 }
 
 export function blockReason(board:Schedule,member:Member,date:string) {
@@ -42,7 +42,7 @@ export function blockReason(board:Schedule,member:Member,date:string) {
 }
 
 export function clickDate(board:Schedule,member:Member,trial:Trial,date:string) {
-  if (date<board.today || !board.dates.includes(date)) return trial;
+  if (date<firstEditable(board) || !board.dates.includes(date)) return trial;
   if (trial.mode==="signal") {
     return restDays(member).includes(date) ? {...trial,flex:toggleRest(trial.flex,date)}
       : {...trial,wishes:toggleRest(trial.wishes,date)};
@@ -84,7 +84,7 @@ export function unstaffedWork(day:DayStaffing,shipping:boolean) {
 export function coordinationDays(board:Schedule,site:SiteId) {
   const people=siteMembers(board.rows,site,board.me);
   const work=workOf(board,board.week);
-  return board.dates.filter(d=>d>=board.today).flatMap(date=>{
+  return board.dates.filter(d=>d>=firstEditable(board)).flatMap(date=>{
     const day=dayStaffing(board.rows,work,site,date);
     const wishes=people.filter(r=>r.wishDates?.includes(date));
     const flexible=people.filter(r=>r.flexDates?.includes(date));

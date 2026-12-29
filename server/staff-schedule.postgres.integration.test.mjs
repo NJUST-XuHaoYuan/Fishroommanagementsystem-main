@@ -72,6 +72,18 @@ test("PostgreSQL schedule: private aggregates, staff choices, simultaneous last 
   status(await submit(one, rest(1,assigned)),403);
   status(await submit(admin,assign),409);
   const defaults = { action:"defaults", expected:beforeAdmin.defaultsVersion, changes:[{ id:"p4", siteId:"jiangyin",shift:"late" }] };
+  // This week has two rest days per person. Free a slot at the destination
+  // before moving a member with overlapping bookings to the other site.
+  const moving=row(today,4).restDates;
+  const current=await read(admin);
+  const conflicts=moving.filter(day=>current.rows.filter(r=>r.siteId==="jiangyin" && r.restDates.includes(day)).length>=2);
+  if (conflicts.length) status(await submit(admin,defaults),409);
+  for (const date of conflicts) {
+    const board=await read(admin);
+    const swap=board.rows.find(r=>r.siteId==="jiangyin" && r.restDates.includes(date));
+    status(await submit(admin,{action:"assign",week:today.week,personId:swap.id,expected:swap.version,
+      siteId:swap.siteId,shift:swap.shift,days:{},allowChanges:true,restDates:swap.restDates.filter(d=>d!==date)}));
+  }
   status(await submit(admin,defaults));
   status(await submit(admin,defaults),409);
   assert.equal(row(await get(one),4).siteId,"jiangyin");

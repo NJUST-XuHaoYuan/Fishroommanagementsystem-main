@@ -36,7 +36,7 @@ export function ChangeImpact({board,item}:{board:Schedule;item:RestApplication})
       </div>;
     })}
     {balance.map(b=><p key={b.month} className={b.bookableAfter<0?"text-destructive":"text-muted-foreground"}>
-      {b.month} {b.projected?"预计":""}可再排 {b.available} → {b.bookableAfter} 天{b.bookableAfter<0?"，额度不足":""}
+      {b.month} {b.projected?"预计":""}排后余额 {b.remaining} → {b.bookableAfter} 天{b.bookableAfter<0?"，负数结转下月":""}
     </p>)}
   </div>;
 }

@@ -5,7 +5,7 @@ export const weekdays = ["周一", "周二", "周三", "周四", "周五", "周�
 export type SiteId = keyof typeof siteNames;
 export type Shift = "early" | "late";
 export type PlanKind = keyof typeof planNames;
-export type Profile = { id: string; name: string; siteId: SiteId | ""; shift: Shift };
+export type Profile = { id: string; name: string; siteId: SiteId | ""; shift: Shift; restWeekday?: number };
 export type Member = Profile & {
   source: "default" | "admin" | "self" | "open";
   wishDates?: string[]; flexDates?: string[];
@@ -31,6 +31,8 @@ export type RestApplication = {
   status: "pending" | "approved" | "rejected"; createdAt: string;
 };
 export type Schedule = {
+  rotaStart?: string; plannedThrough?: string;
+  earlier?: { until: string; rows: Member[]; capacity: Capacity };
   admin: boolean; me: string; week: string; dates: string[];
   today: string; currentWeek: string; nextWeek: string;
   currentRows: Member[]; currentCapacity: Capacity; nextClosed: boolean;
@@ -39,6 +41,16 @@ export type Schedule = {
   standards: Record<SiteId,Need>; coverage:Record<string,WeekWork>;
   plans: Plan[]; forecast: Forecast[]; profiles?: Profile[]; defaultsVersion?: string;
 };
+export function firstEditable(board: Schedule) {
+  return board.rotaStart && board.rotaStart > board.today ? board.rotaStart : board.today;
+}
+
+export function dayRoster(board: Schedule, date: string) {
+  return board.earlier && date < board.earlier.until ? board.earlier : board;
+}
+
+export const signedDays = (days: number) => (days > 0 ? "+" : "") + days;
+
 export type Panel =
   | { type: "choose" }
   | { type: "needs"; date?: string }
@@ -113,14 +125,6 @@ export function restPreview(balances: RestBalance[], member: Member, week: strin
       const after = entry.remaining + count(changes.removeDates) - count(changes.addDates);
       return { ...entry, after, bookableAfter:after };
     });
-  // A later month may already have used part of this month's carry. Evaluate
-  // released/added dates on both sides of a month boundary before taking the minimum.
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const item = entries[index];
-    const downstream = entries[index + 1]?.bookableAfter ??
-      ((item.available ?? item.remaining) + item.after - item.remaining);
-    item.bookableAfter = Math.min(item.after, downstream);
-  }
   return entries;
 }
 
@@ -168,12 +172,12 @@ export function timelineStart(date: string) {
   return first < firstScheduleMonday ? firstScheduleMonday : first > latest ? latest : first;
 }
 
-type ScheduleSlice = Pick<Schedule, "week" | "dates" | "rows" | "capacity" | "plans" | "forecast">;
+type ScheduleSlice = Pick<Schedule, "week" | "dates" | "rows" | "capacity" | "plans" | "forecast" | "earlier">;
 export type SchedulePage = Schedule & { weeks: ScheduleSlice[] };
 
 export function scheduleBoards(page: SchedulePage): Schedule[] {
   // The server omits nextRows when the FIRST requested week itself is next week.
-  const { weeks, ...shared } = page;
+  const { weeks, earlier: _firstWeekArchive, ...shared } = page;
   const nextRows = shared.nextRows ?? shared.rows;
   const coverage = {...shared.coverage};
   for (const slice of weeks) coverage[slice.week] = {needs:coverage[slice.week]?.needs ?? [], plans:slice.plans};

@@ -1,16 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { statutoryDays } from "./schedule-holidays.mjs";
 import { allowanceBook, issueGrants, weeksLeft } from "./schedule-allowance.mjs";
 import { nextScheduleWake } from "./staff-schedule.mjs";
 
-test("statutory entitlements use actual holiday months, including split Spring Festival, not extended vacations", () => {
-  const year = y => Array.from({length:12},(_,i)=>statutoryDays(y+"-"+String(i+1).padStart(2,"0")));
-  assert.deepEqual(year(2026),[1,4,0,1,2,1,0,0,1,3,0,0]);
-  assert.deepEqual(year(2027),year(2026));
-  assert.deepEqual(year(2028),[5,0,0,1,3,0,0,0,0,4,0,0]);
-  assert.deepEqual(year(2033).slice(0,2),[3,2]);
-  for (let y=2025;y<=2100;y++) assert.equal(year(y).reduce((a,b)=>a+b,0),13);
+test("all twelve entitlements are six, no holiday supplement, signed balances roll over once", async () => {
+  const data = new Map(), put=(key,item)=>data.set(key,item);
+  const profiles=[{id:"a"},{id:"b"}];
+  const issue = day=>issueGrants(profiles,data,day,put,"2027-01");
+  data.set("rest-month:2026-12",{month:"2026-12",base:4,grants:[{personId:"a",carry:20,adjustment:2}]});
+  assert.equal((await issue("2026-12-30")).preview,true);
+  assert.equal(data.size,1);
+  data.set("2027-01-04",{rows:profiles.map(({id})=>({id,restDates:Array.from({length:id==="a"?7:5},
+    (_,i)=>"2027-01-"+String(i+4).padStart(2,"0"))}))});
+  const jan = allowanceBook(data,await issue("2027-01-01"));
+  assert.deepEqual(profiles.map(p=>jan.summary(p.id,"2027-01").remaining),[-1,1]);
+  const feb = allowanceBook(data,await issue("2027-02-01"));
+  assert.deepEqual(profiles.map(p=>feb.summary(p.id,"2027-02").unspent),[5,7]);
+  await issue("2027-12-01");
+  const ledgers=[...data.values()].filter(d=>d.month?.startsWith("2027"));
+  assert.equal(ledgers.length,12);
+  for (const {base,holidays} of ledgers) assert.deepEqual([base,holidays],[6,0]);
 });
 
 test("timer fires at the first of the month, Saturday noon and Monday midnight in China", () => {
@@ -22,7 +31,7 @@ test("timer fires at the first of the month, Saturday noon and Monday midnight i
   assert.equal(weeksLeft("2026-12-28","2027-01"),5);
 });
 
-test("one grant per person and month, prebooking, downstream reservations, catch-up and no retroactive grants for new staff", async () => {
+test("one grant per person and month, prebooking, signed adjustments, catch-up and no retroactive grants for new staff", async () => {
   const data = new Map(), put=(key,item)=>data.set(key,item);
   const profiles = [{id:"a"}];
   const issue = day => issueGrants(profiles,data,day,put);
@@ -33,16 +42,17 @@ test("one grant per person and month, prebooking, downstream reservations, catch
   const december = allowanceBook(data,first);
   const jan = december.balance("a","2027-01");
   assert.equal(jan.projected,true);
-  assert.equal(jan.carry,3);
-  assert.equal(jan.remaining,1);
+  assert.equal(jan.carry,5);
+  assert.equal(jan.remaining,4);
   const version=december.balance("a","2026-12").version;
-  assert.throws(()=>december.adjust({month:first.month,personId:"a",expected:version,delta:-2}),/不足/);
-  assert.throws(()=>december.checkChange({id:"a"},{id:"a",restDates:["2026-12-20","2026-12-21"]}),/不足/);
+  const less=december.adjust({month:first.month,personId:"a",expected:version,delta:-6});
+  assert.equal(allowanceBook(data,less).summary("a",first.month).available,-1);
+  assert.throws(()=>december.adjust({month:first.month,personId:"a",expected:"old",delta:-2}),/已变更/);
   const january = await issue("2027-01-01");
-  assert.equal(allowanceBook(data,january).balance("a","2027-01").remaining,1);
+  assert.equal(allowanceBook(data,january).balance("a","2027-01").remaining,4);
   assert.equal(data.size,4);
   profiles.push({id:"b"});
   const march = allowanceBook(data,await issue("2027-03-02"));
-  assert.equal(march.balance("a","2027-03").remaining,13);
-  assert.equal(march.balance("b","2027-03").remaining,4);
+  assert.equal(march.balance("a","2027-03").remaining,16);
+  assert.equal(march.balance("b","2027-03").remaining,6);
 });

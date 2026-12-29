@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronRight } from "lucide-react";
 import {
-  displayDay, offsetDate, restChanges, restDays, restPreview, restSlots, toggleRest, shiftNames, shiftOn, shortDate,
+  displayDay, firstEditable, signedDays, offsetDate, restChanges, restDays, restPreview, restSlots, toggleRest, shiftNames, shiftOn, shortDate,
   siteNames, weekdays, weekRange, type Member, type Profile,
   type Shift,
 } from "../utils/staffSchedule";
@@ -15,6 +15,7 @@ import { RestManagement } from "./StaffScheduleRest";
 
 function Prefs({ ctx }: { ctx: Props }) {
   const original = ctx.board.profiles ?? [];
+  const cycle=!!ctx.board.rotaStart;
   const [people, setPeople] = useState(original);
   const [filter, setFilter] = useState("");
   const [selected,setSelected]=useState<string[]>([]);
@@ -26,18 +27,20 @@ function Prefs({ ctx }: { ctx: Props }) {
     setFilter("");
     showUnassigned(false);
   };
-  const changes = people.flatMap(({ id, shift, siteId }, index) =>
-    shift === original[index].shift && siteId === original[index].siteId ? [] : [{ id, siteId, shift }]);
+  const changes = people.flatMap(({ id, shift, siteId, restWeekday }, index) =>
+    shift === original[index].shift && siteId === original[index].siteId && restWeekday === original[index].restWeekday
+      ? [] : [{ id, siteId, shift, restWeekday }]);
   const update = (id: string, patch: Partial<Profile>) => setPeople(current =>
     current.map(row => row.id === id ? { ...row, ...patch } : row));
   return <>
     <DialogHeader><DialogTitle>默认排班</DialogTitle>
-      <DialogDescription>勾选同场地、同班次的员工可统一设置。保存后用于本周及以后，保留已自选或单独排好的周次。</DialogDescription>
+      <DialogDescription>勾选员工可批量设置场地和班次，保留已自选或单独安排的周次。
+        {cycle && "默认休息日从下一次生成整月排班时生效，已排好的休息日保留。"}</DialogDescription>
     </DialogHeader>
     <div className="rs-default-header">
       <input type="search" value={filter} placeholder="搜索姓名" aria-label="搜索姓名" onChange={e => setFilter(e.target.value)} />
-      <label className="rs-checkbox"><input type="checkbox" checked={unassigned} onChange={e=>showUnassigned(e.target.checked)}/>
-        只看待分配（{people.filter(person => !person.siteId).length} 人）</label>
+      {cycle ? <span>共 {people.length} 人 · 每人每月排休 6 天</span> : <label className="rs-checkbox"><input type="checkbox" checked={unassigned} onChange={e=>showUnassigned(e.target.checked)}/>
+        只看待分配（{people.filter(person => !person.siteId).length} 人）</label>}
     </div>
     {!!selected.length && <div className="rs-bulk">
       <strong>已选 {selected.length} 人</strong>
@@ -46,20 +49,24 @@ function Prefs({ ctx }: { ctx: Props }) {
       <button onClick={()=>setSelected([])}>清空选择</button>
     </div>}
     <div className="rs-form-scroll">
-      <div className="rs-pref-line rs-pref-label"><span>姓名</span><span>默认场地</span><span>默认班次</span></div>
+      <div className="rs-pref-line rs-pref-label" data-cycle={cycle}><span>姓名</span><span>默认场地</span><span>默认班次</span>{cycle && <span>默认休息日</span>}</div>
       {visible.map(row =>
-        <div className="rs-pref-line" key={row.id} data-modified={changes.some(change => change.id === row.id)}>
+        <div className="rs-pref-line" data-cycle={cycle} key={row.id} data-modified={changes.some(change => change.id === row.id)}>
           <label className="rs-checkbox">
             <input type="checkbox" aria-label={"批量选择"+row.name} checked={selected.includes(row.id)}
               onChange={()=>setSelected(values=>values.includes(row.id)?values.filter(id=>id!==row.id):[...values,row.id])} />
             <b>{row.name}</b>
           </label>
           <select aria-label={row.name + " 默认场地"} value={row.siteId} onChange={e => update(row.id, { siteId: e.target.value as Profile["siteId"] })}>
-            <option value="">待分配</option><option value="nanjing">南京</option><option value="jiangyin">江阴</option>
+            {!cycle && <option value="">待分配</option>}<option value="nanjing">南京</option><option value="jiangyin">江阴</option>
           </select>
           <select aria-label={row.name + " 默认班次"} value={row.shift} onChange={e => update(row.id, { shift: e.target.value as Shift })}>
             <option value="early">早班</option><option value="late">晚班</option>
           </select>
+          {cycle && <select aria-label={row.name + " 默认休息日"} value={row.restWeekday}
+            onChange={e=>update(row.id,{restWeekday:Number(e.target.value)})}>
+            {weekdays.map((day,i)=><option key={day} value={i+1}>{day}</option>)}
+          </select>}
         </div>)}
       {!visible.length && <p className="rs-empty">没有匹配的员工</p>}
     </div>
@@ -92,7 +99,7 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
   const [expanded, expand] = useState(Object.keys(member.days).length > 0);
   const work=workOf(board,week);
   const trialRows = (dates:string[])=>rows.map(row=>row.id===member.id?{...row,siteId,shift,restDates:dates,days}:row);
-  const issues = siteId?worseDays(rows,trialRows(rest),work,weekdays.map((_,i)=>offsetDate(week,i)).filter(date=>date>=board.today)):[];
+  const issues = siteId?worseDays(rows,trialRows(rest),work,weekdays.map((_,i)=>offsetDate(week,i)).filter(date=>date>=firstEditable(board))):[];
   const choosing=self && !requesting;
   const pickDay = (date: string, blocked=false) => {
     if (choosing && blocked && !rest.includes(date)) {
@@ -116,7 +123,7 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
     setDays({ ...days, [day]:value });
   };
   const fullSelection = slots.find(slot => rest.includes(slot.date) && slot.full);
-  const ready = siteId && !leaving && !overdrawn && (!requesting || changed) && !fullSelection && (!self || !issues.length);
+  const ready = siteId && !leaving && (!requesting || changed) && !fullSelection && ((!self && !board.rotaStart) || !issues.length);
   const save = () => {
     if (!siteId || !ready) return;
     if (requesting) {
@@ -170,8 +177,8 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
           <div className="rs-options" role="group" aria-label="休息日">
             {slots.map(({ weekday, date, others, full, limit }) => {
               const selected = rest.includes(date);
-              const past = date < board.today;
-              const blockedBy=!past && !selected && self && worseDays(rows,trialRows([...rest,date]),work,[date])
+              const past = date < firstEditable(board);
+              const blockedBy=!past && !selected && (self || !!board.rotaStart) && worseDays(rows,trialRows([...rest,date]),work,[date])
                 .find(issue=>issue.siteId===siteId);
               const blocked=full||!!blockedBy;
               const wish=choosing && wishes.includes(date);
@@ -186,7 +193,7 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
         </div>
         {requesting ? <label>申请说明（选填）
           <textarea rows={2} maxLength={300} placeholder="说明为什么要调整休息日" value={reason} onChange={e=>setReason(e.target.value)} />
-        </label> : self ? <p className="rs-explainer">周六 12:00 前可调整。想休不扣假，等协商后再落实。完全未选将自动排休。</p>
+        </label> : self ? <p className="rs-explainer">周六 12:00 前可调整。想休不扣假，等协商后再落实。{board.rotaStart?"手动取消的休息日不会自动补排。":"完全未选将自动排休。"}</p>
           : !rest.length && <p className="rs-explainer">保存后该周不休息，系统不会再补排。</p>}
         {!self && <div>
           <button className="rs-detail-toggle" aria-expanded={expanded} onClick={() => expand(!expanded)}>
@@ -198,7 +205,7 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
               return <label key={date} data-selected={date === focusDate}>
                 <span>{day} {shortDate(date)}</span>
                 {rest.includes(date) ? <span className="rs-shift" data-shift="rest">休息</span> :
-                  <select aria-label={displayDay(date) + " 班次"} disabled={date < board.today} value={days[date] ?? ""} onChange={e => {
+                  <select aria-label={displayDay(date) + " 班次"} disabled={date < firstEditable(board)} value={days[date] ?? ""} onChange={e => {
                     const changed = { ...days };
                     if (e.target.value) changed[date] = e.target.value as Shift;
                     else delete changed[date];
@@ -219,12 +226,12 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
     {choosing && wishes.length>0 && changes.removeDates.length>changes.addDates.length &&
       <div className="rs-preview" role="status">想休仍需上班，保存后已排休息将减少 {changes.removeDates.length-changes.addDates.length} 天。</div>}
     {issues.length>0 && <div role="alert" className="rs-error">{explainIssue(issues[0])}
-      {issues.length>1 && "，共 "+issues.length+" 处需协调"}。{self?"请换一天或先协调人员。":"保存后看板会提示缺口，请确认已协调。"}</div>}
+      {issues.length>1 && "，共 "+issues.length+" 处需协调"}。{self || board.rotaStart?"请换一天或先协调人员。":"保存后看板会提示缺口，请确认已协调。"}</div>}
     {siteId && preview.length > 0 && <div className="rs-preview" role="status">
       {preview.map(month => <span key={month.month} data-low={month.bookableAfter < 0}>
-        {Number(month.month.slice(5))} 月{month.projected ? "预计" : ""}可再排 <b>{month.bookableAfter} 天</b>
+        {Number(month.month.slice(5))} 月{month.projected ? "预计" : ""}排后余额 <b>{signedDays(month.bookableAfter)} 天</b>
       </span>)}
-      {overdrawn && <strong>休息额度不足</strong>}
+      {overdrawn && <strong>负数结转下月，仍按 6 天排休</strong>}
     </div>}
     <Actions ctx={ctx}><Save busy={saving} disabled={!ready} onClick={save}>{requesting ? "提交申请" : self ? "确认下周排班" : issues.length?"已知缺口，保存排班":"保存排班"}</Save></Actions>
   </>;
