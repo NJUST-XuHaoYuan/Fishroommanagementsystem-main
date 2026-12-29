@@ -356,6 +356,17 @@ test("projected public metadata, grouping hash, and PDF histories preserve their
   const slip = await readShippingPanel(pool, "main", "sh", true);
   assert.deepEqual(slip.bioRecords.map(row => row.id), ["r1","r2","r3","r4","r6"]);
   assert.deepEqual((await readShippingPanel(pool, "main", "absent", true)).bioRecords, []);
+  const shipments = [
+    { id: "a", orderId: "bundle", status: "outbound", itemStockIds: ["f1"] },
+    { id: "b", orderId: " bundle ", status: "outbound", pickingSlip: { items: [{ stockItemId: "f2" }] } },
+    { id: "c", orderId: "bundle", status: "shipped", itemStockIds: ["other"] },
+    { id: "d", orderId: "different", status: "outbound", itemStockIds: ["other"] },
+  ];
+  await pool.query("UPDATE app_state SET data=jsonb_set(data,'{shipments}',$1) WHERE id='main'", [JSON.stringify(shipments)]);
+  const bundle = await readShippingPanel(pool, "main", null, true, "bundle");
+  assert.deepEqual(bundle.bioRecords.map(row => row.id), ["r1","r2","r3","r4","r6"]);
+  assert.deepEqual((await readShippingPanel(pool, "main", null, true, "absent")).bioRecords, []);
+  assert.deepEqual((await readShippingPanel(pool, "main", "a", true)).bioRecords.map(row => row.id), ["r1","r2","r3","r6"]);
 });
 
 test("two real clients serialize on the parent row, observe new permissions, and roll back both history and fulfillment", { skip }, async t => {

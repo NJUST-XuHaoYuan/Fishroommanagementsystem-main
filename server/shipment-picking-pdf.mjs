@@ -35,9 +35,12 @@ export function pickingPdfDate(value) {
 
 /** Render the authorized buildPickingPdfEntry projection without network/file
  * reads from its fields. PDFKit embeds a subset of the bundled, licensed font. */
-export async function renderPickingSlipPdf(entry) {
+export async function renderPickingSlipPdf(input) {
+  const batches = Array.isArray(input) ? input : [input];
+  const entry = batches[0], multiple = batches.length > 1;
   const slip = entry?.pickingSlip || {}, shipment = entry?.shipment || {}, info = slip.orderInfo || {};
-  const rows = list(entry?.rows), orderNo = pickingPdfText(slip.orderNo || shipment.orderNo) || "订单号未记录";
+  const rows = batches.flatMap((batch, index) => list(batch?.rows).map(row => ({ row: row || {}, index })));
+  const orderNo = pickingPdfText(slip.orderNo || shipment.orderNo) || "订单号未记录";
   const doc = new PDFDocument({
     // Layout owns pagination, including the footer below the content boundary.
     // A zero PDFKit bottom margin avoids a footer creating an extra blank page.
@@ -53,7 +56,7 @@ export async function renderPickingSlipPdf(entry) {
   // A font failure should reject the request rather than silently emit boxes.
   try {
     doc.registerFont("Chinese", FONT).font("Chinese").fontSize(BODY_SIZE);
-    let y = MARGIN, width = 523.28, inTable = false;
+    let y = MARGIN, width = 523.28, inTable = false, batchHeading = "";
     const cols = [32, 214, 44, width - 290];
     const xs = [MARGIN, MARGIN + cols[0], MARGIN + cols[0] + cols[1], MARGIN + cols[0] + cols[1] + cols[2]];
 
@@ -97,8 +100,14 @@ export async function renderPickingSlipPdf(entry) {
       if (shipment.status === "preparing") {
         drawText(`${slip.historicalFallback ? "未出库 / 已取消出库，请先核对" : "已取消出库"} · 请勿据此捞鱼`, MARGIN, y, { size: 11 });
         y += 23;
+      } else if (["shipped", "delivered", "damaged"].includes(shipment.status)) {
+        drawText(`历史出库单 · ${shipment.shipMethod === "pickup" ? "已自提" : "已发货"}，请勿重复捞鱼`, MARGIN, y, { size: 11 });
+        y += 23;
       }
-      if (inTable) tableHeader();
+      if (inTable) {
+        if (batchHeading) { drawText(batchHeading, MARGIN, y); y += 21; }
+        tableHeader();
+      }
     };
     const ensure = height => { if (y + height > PAGE_BOTTOM) addPage(); };
     const paragraph = (value, { size = BODY_SIZE, indent = 0, gap = 4 } = {}) => {
@@ -116,17 +125,21 @@ export async function renderPickingSlipPdf(entry) {
     const pickup = (slip.shipMethod || shipment.shipMethod) === "pickup";
     const carrier = pickingPdfText(shipment.carrier || slip.carrier);
     const created = pickingPdfDate(slip.createdAt || shipment.createdAt);
-    paragraph(`运输：${pickup ? "上门自提" : carrier || "快递 / 物流待确认"}${created ? ` · 出库时间：${created}` : ""}`);
-    if (!pickup && slip.carrier && shipment.carrier && pickingPdfText(slip.carrier) !== pickingPdfText(shipment.carrier)) {
+    if (!multiple) paragraph(`运输：${pickup ? "上门自提" : carrier || "快递 / 物流待确认"}${created ? ` · 出库时间：${created}` : ""}`);
+    if (!multiple && !pickup && slip.carrier && shipment.carrier && pickingPdfText(slip.carrier) !== pickingPdfText(shipment.carrier)) {
       paragraph(`出库时承运方：${pickingPdfText(slip.carrier)}`, { size: 8 });
     }
     if (info.shippingAddress) paragraph(`收货地址：${pickingPdfText(info.shippingAddress)}`);
     if (info.platformOrderNo) paragraph(`${pickingPdfText(info.source) || "平台"}订单号：${pickingPdfText(info.platformOrderNo)}`);
-    if (slip.notes || shipment.notes) paragraph(`发货备注：${pickingPdfText(slip.notes || shipment.notes)}`);
-    y += 5; ensure(58); inTable = true; tableHeader();
+    if (!multiple && (slip.notes || shipment.notes)) paragraph(`发货备注：${pickingPdfText(slip.notes || shipment.notes)}`);
+    if (!multiple) { y += 5; ensure(90); inTable = true; tableHeader(); }
 
+    // Keep the total and its source note on the same page as the last fish.
+    const totalHeight = 10 + LINE_HEIGHT + 10 + LINE_HEIGHT;
     for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-      const row = rows[rowIndex] || {}, quantity = Number.isFinite(Number(row.quantity)) ? Number(row.quantity) : 0;
+      const { row = {}, index } = rows[rowIndex];
+      const quantity = Number.isFinite(Number(row.quantity)) ? Number(row.quantity) : 0;
+      const startsBatch = multiple && rows[rowIndex - 1]?.index !== index;
       const productName = pickingPdfText(row.productName) || "未命名鱼只";
       const productLines = wrap(productName, cols[1] - 14, 11).map(text => ({ text, size: 11 }));
       const specification = [row.size, row.origin].map(pickingPdfText).filter(Boolean).join(" · ");
@@ -134,6 +147,10 @@ export async function renderPickingSlipPdf(entry) {
       const locationLines = wrap(row.location || "缸位待核对", cols[3] - 14);
       const details = [];
       if (row.fishCode) details.push(`鱼只编号：${pickingPdfText(row.fishCode)}`);
+      if (row.pickingNote) {
+        if (!row.fishCode && row.stockItemIds?.length === 1) details.push(`库存编号：${pickingPdfText(row.stockItemIds[0])}`);
+        details.push(`出库备注：${pickingPdfText(row.pickingNote)}`);
+      }
       details.push(...list(row.notes).map(pickingPdfText).filter(Boolean));
       if (row.feedingVideoAvailable && !details.some(value => value.includes("开口视频"))) details.push("有开口视频（在系统查看）");
       details.push(...list(row.maintenanceSummary).map(value => `维护：${pickingPdfText(value)}`));
@@ -141,9 +158,31 @@ export async function renderPickingSlipPdf(entry) {
       const mainCount = Math.max(productLines.length, locationLines.length, 1);
       let mainIndex = 0, detailIndex = 0, continuation = false;
       const fullHeight = 18 + mainCount * LINE_HEIGHT + (detailLines.length ? 5 + detailLines.length * 14 : 0);
+      const keepHeight = fullHeight + (rowIndex === rows.length - 1 ? totalHeight : 0);
+      if (startsBatch) {
+        const batch = batches[index], ticket = batch.pickingSlip, shipping = batch.shipment;
+        const pickupBatch = (shipping.shipMethod || ticket.shipMethod) === "pickup";
+        const method = pickupBatch ? "上门自提" : pickingPdfText(shipping.carrier || ticket.carrier) || "快递 / 物流待确认";
+        const time = pickingPdfDate(ticket.createdAt || shipping.createdAt);
+        const title = `第 ${index + 1} / ${batches.length} 批　${method} · ${batch.totalQuantity} 条${time ? ` · ${time}` : ""}`;
+        const titleLines = wrap(title, width);
+        batchHeading = titleLines.length > 1 ? ellipsisLine(titleLines[0], width, BODY_SIZE) : title;
+        const memo = pickingPdfText(ticket.notes || shipping.notes);
+        const originalCarrier = !pickupBatch && ticket.carrier && shipping.carrier && ticket.carrier !== shipping.carrier;
+        const notes = [originalCarrier && `出库时承运方：${pickingPdfText(ticket.carrier)}`,
+          memo && `发货备注：${memo}`, ticket.historicalFallback && "历史单位置按当前档案显示，请现场核对。"].filter(Boolean);
+        const headingHeight = titleLines.length * LINE_HEIGHT + notes.reduce((h, n) => h + wrap(n, width, 9).length * LINE_HEIGHT + 4, 0) + 46;
+        inTable = false;
+        ensure(Math.min(headingHeight + Math.max(60, keepHeight), 650));
+        y += 12;
+        paragraph(title);
+        for (const note of notes) paragraph(note, { size: 9 });
+        if (y + 88 > PAGE_BOTTOM) { addPage(); paragraph(batchHeading); }
+        inTable = true; tableHeader();
+      }
       // Keep ordinary rows intact when possible. An oversize row is segmented
       // into continuation rows; the final detail is never clipped or omitted.
-      if (fullHeight <= PAGE_BOTTOM - 105) ensure(fullHeight);
+      if (keepHeight <= PAGE_BOTTOM - (multiple ? 140 : 125)) ensure(keepHeight);
       do {
         ensure(60);
         const startY = y; y += 8;
@@ -171,16 +210,20 @@ export async function renderPickingSlipPdf(entry) {
     }
 
     if (!rows.length) { ensure(35); paragraph("本次出库暂无鱼只明细。"); }
-    inTable = false; ensure(44); y += 10;
-    const total = rows.reduce((sum, row) => sum + (Number.isFinite(Number(row?.quantity)) ? Number(row.quantity) : 0), 0);
-    paragraph(`合计 ${total} 条 · ${rows.length} 项`, { size: 11, gap: 10 });
-    if (entry?.supplementNote) paragraph(entry.supplementNote, { size: 8, gap: 0 });
+    inTable = false; ensure(totalHeight); y += 10;
+    const total = rows.reduce((sum, { row }) => sum + (Number.isFinite(Number(row?.quantity)) ? Number(row.quantity) : 0), 0);
+    paragraph(`合计 ${total} 条 · ${rows.length} 项${multiple ? ` · ${batches.length} 批` : ""}`, { size: 11, gap: 10 });
+    const supplement = multiple && batches.some(batch => batch.pickingSlip.historicalFallback)
+      ? "未留存缸位的批次已标注，请现场核对。鱼只备注和维护信息来自当前档案。"
+      : entry?.supplementNote;
+    const noteScope = rows.some(({ row }) => row.pickingNote) ? "出库备注仅用于本次打印。" : "";
+    if (supplement || noteScope) paragraph(noteScope + (supplement || ""), { size: 8, gap: 0 });
 
     const range = doc.bufferedPageRange();
     for (let index = range.start; index < range.start + range.count; index++) {
       doc.switchToPage(index);
       rule(805, 0.4);
-      const id = pickingPdfText(slip.id);
+      const id = multiple ? `本单已出库待交付 · ${batches.length} 批` : pickingPdfText(slip.id);
       // The immutable reference is secondary and does not crowd the page head.
       const idLines = wrap(id, width - 105, 7);
       drawText(idLines.length > 1 ? ellipsisLine(idLines[0], width - 105, 7) : id, MARGIN, 813, { size: 7, width: width - 105 });

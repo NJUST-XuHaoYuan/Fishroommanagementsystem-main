@@ -126,18 +126,9 @@ const recordDate = (value, includeSeconds = false) => {
   return raw.replace("T", " ").slice(0, includeSeconds ? 23 : 16);
 };
 
-/** Safe, read-only PDF projection. The saved picking location is immutable;
- * current fish notes/history supplement it and are explicitly labelled below. */
-export function buildPickingPdfEntry(state, order, shipment, visibleSiteIds) {
-  const entry = shippingWorkbenchEntry(state, order, shipment, visibleSiteIds);
-  const allowed = new Set(list(visibleSiteIds).map(text));
-  const original = shipment.pickingSlip?.version === 1 ? shipment.pickingSlip : entry.pickingSlip;
-  const safeItems = list(entry.pickingSlip.items).map(item => safeTextFields(item, PDF_ITEM_FIELDS));
-  const pickingSlip = { ...safeTextFields(entry.pickingSlip, ["id", "shipmentId", "orderId", "orderNo", "createdAt", "siteId", "siteName", "shipMethod", "carrier", "notes"]),
-    version: 1, historicalFallback: entry.pickingSlip.historicalFallback === true, items: safeItems,
-    ...(entry.pickingSlip.orderInfo ? { orderInfo: safeTextFields(entry.pickingSlip.orderInfo,
-      ["ownerName", "customerName", "customerPhone", "shippingAddress", "source", "platformOrderNo"]) } : {}) };
-  const safeShipment = safeTextFields(entry.shipment, ["id", "orderId", "orderNo", "status", "siteId", "carrier", "shipMethod", "trackingNo", "createdAt", "outboundDate", "shipDate", "shippedAt", "deliveredAt", "notes"]);
+// A whole order can have many outbound batches. Build these request-local
+// indexes once without combining rows belonging to different dispatches.
+function pickingPdfIndexes(state) {
   const stockById = new Map();
   for (const stock of list(state.stock)) { const id = text(stock?.id); stockById.set(id, stockById.has(id) ? null : stock); }
   const recordsByStock = new Map();
@@ -151,6 +142,27 @@ export function buildPickingPdfEntry(state, order, shipment, visibleSiteIds) {
   for (const log of list(state.logs)) for (const id of new Set(list(log?.syncedStockItemIds).map(text))) {
     if (!logsByStock.has(id)) logsByStock.set(id, []); logsByStock.get(id).push(log);
   }
+  return { stockById, recordsByStock, logsByStock };
+}
+
+export function buildPickingPdfEntries(state, order, shipments, visibleSiteIds, notes = new Map()) {
+  const indexes = pickingPdfIndexes(state);
+  return shipments.map(shipment => buildPickingPdfEntry(state, order, shipment, visibleSiteIds, notes.get(shipment.id), indexes));
+}
+
+/** Safe, read-only PDF projection. The saved picking location is immutable;
+ * current fish notes/history supplement it and are explicitly labelled below. */
+export function buildPickingPdfEntry(state, order, shipment, visibleSiteIds, itemNotes = new Map(), indexes = pickingPdfIndexes(state)) {
+  const entry = shippingWorkbenchEntry(state, order, shipment, visibleSiteIds);
+  const allowed = new Set(list(visibleSiteIds).map(text));
+  const original = shipment.pickingSlip?.version === 1 ? shipment.pickingSlip : entry.pickingSlip;
+  const safeItems = list(entry.pickingSlip.items).map(item => safeTextFields(item, PDF_ITEM_FIELDS));
+  const pickingSlip = { ...safeTextFields(entry.pickingSlip, ["id", "shipmentId", "orderId", "orderNo", "createdAt", "siteId", "siteName", "shipMethod", "carrier", "notes"]),
+    version: 1, historicalFallback: entry.pickingSlip.historicalFallback === true, items: safeItems,
+    ...(entry.pickingSlip.orderInfo ? { orderInfo: safeTextFields(entry.pickingSlip.orderInfo,
+      ["ownerName", "customerName", "customerPhone", "shippingAddress", "source", "platformOrderNo"]) } : {}) };
+  const safeShipment = safeTextFields(entry.shipment, ["id", "orderId", "orderNo", "status", "siteId", "carrier", "shipMethod", "trackingNo", "createdAt", "outboundDate", "shipDate", "shippedAt", "deliveredAt", "notes"]);
+  const { stockById, recordsByStock, logsByStock } = indexes;
   const visibleLocation = record => {
     const group = unique(state.tankGroups, record?.tankGroupId);
     const tank = uniqueTank(state.tankGroups, record?.subTankId);
@@ -214,6 +226,11 @@ export function buildPickingPdfEntry(state, order, shipment, visibleSiteIds) {
       row.special = Boolean(row.fishCode || row.notes.length || videos.length);
     } else { row.notes.push("当前鱼只资料不可核对，单独列出"); row.special = true; }
     if (missingHistory) { row.notes.push("维护资料未完整纳入，请在系统核对"); row.special = true; }
+    const printNote = itemNotes.get(entry.pickingSlip.items[index].stockItemId);
+    if (printNote) {
+      row.pickingNote = pdfText(printNote) || "（链接已省略）";
+      row.special = true;
+    }
     const locationKnown = allowed.has(text(savedItem?.siteId)) && ["tank", "treatment", "transfer"].includes(item.locationKind)
       && (item.locationKind !== "tank" || Boolean(item.subTankId));
     const baseKey = JSON.stringify([item.productName, item.size, item.origin, item.siteId, item.tankGroupId, item.subTankId, item.locationKind, item.location]);
@@ -256,8 +273,8 @@ export function buildPickingPdfEntry(state, order, shipment, visibleSiteIds) {
   });
   return { shipment: safeShipment, pickingSlip, rows, totalQuantity: rows.reduce((total, row) => total + row.quantity, 0),
     supplementNote: pickingSlip.historicalFallback
-      ? "历史出库未留存缸位快照；位置、备注和维护信息来自当前档案，仅供核对。"
-      : "缸位按出库时记录；备注和维护信息来自当前档案。" };
+      ? "历史出库未留存缸位快照。位置、鱼只备注和维护信息来自当前档案，仅供核对。"
+      : "缸位按出库时记录。鱼只备注和维护信息来自当前档案。" };
 }
 
 export function normalizePackingMedia(value, label) {

@@ -32,6 +32,11 @@ test("picking PDF is an authorized, read-only attachment and keeps the JSON/mobi
   assert.equal((await pdf("pdf-one", "")).status, 401);
   assert.equal((await pdf("pdf-one", viewer)).status, 403);
   assert.equal((await pdf("pdf-hidden")).status, 403);
+  const forOrder = (orderId) => fetch(`${s.baseUrl}/api/shipments/picking-slip.pdf?orderId=${orderId}`,
+    { headers: { Authorization: `Bearer ${editor}` } });
+  assert.equal((await forOrder("hidden-order")).status, 403);
+  assert.equal((await forOrder("missing")).status, 404);
+  assert.equal((await forOrder("moved-order")).status, 200);
   assert.equal((await pdf("missing")).status, 404);
   const json = await s.request("/api/shipments/picking-slip?shipmentId=pdf-one", { token: editor });
   assert.equal(json.response.status, 200);
@@ -39,4 +44,5 @@ test("picking PDF is an authorized, read-only attachment and keeps the JSON/mobi
   assert.deepEqual(await s.readPersistedState(), before);
   await s.patchTestPersonnel("pricing-editor", { permissions: {} });
   assert.equal((await pdf("pdf-one")).status, 403);
+  assert.equal((await forOrder("moved-order")).status, 403);
 });

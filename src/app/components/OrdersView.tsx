@@ -3971,7 +3971,7 @@ function StockPickerBioDialog({
 // ─── ItemsWithShipments ───────────────────────────────────────────────────────
 
 function ItemsWithShipments({
-  order, orderShipments, shippedItemIds, getProduct, getStockItem, subTankName, onShipmentAction, onEditShipmentFee, onCancelShipment, onCorrectFulfillment, onReturnItem, canReturnItem, flat = false,
+  order, orderShipments, shippedItemIds, getProduct, getStockItem, subTankName, onShipmentAction, onEditShipmentFee, onCancelShipment, onCorrectFulfillment, onViewPickingSlip, pendingPicks, onReturnItem, canReturnItem, flat = false,
 }: {
   order: Order;
   orderShipments: Shipment[];
@@ -3983,6 +3983,8 @@ function ItemsWithShipments({
   onEditShipmentFee?: (shipment: Shipment) => void;
   onCancelShipment?: (shipment: Shipment) => void;
   onCorrectFulfillment?: (shipment: Shipment) => void;
+  onViewPickingSlip?: (shipment: Shipment) => void;
+  pendingPicks?: Shipment[];
   onReturnItem?: (item: OrderItem) => void;
   canReturnItem?: boolean;
   flat?: boolean;
@@ -3990,8 +3992,6 @@ function ItemsWithShipments({
   const { state } = useStore();
   const [detailId, setDetailId] = useState<string | null>(null);
   const [proofShipment, setProofShipment] = useState<{ shipment: Shipment; number: number } | null>(null);
-  const [pickingShipmentId, setPickingShipmentId] = useState<string | null>(null);
-  useEffect(() => { setPickingShipmentId(null); }, [order.id]);
 
   const replacementSide = (replacement: ShipmentDamageReplacement, side: "original" | "replacement") => {
     const stockItemId = side === "original" ? replacement.originalStockItemId : replacement.replacementStockItemId;
@@ -4121,7 +4121,9 @@ function ItemsWithShipments({
               onProgress={onShipmentAction ? () => onShipmentAction(sh) : undefined}
               onEditFee={onEditShipmentFee && canEditShipmentActualShippingFee(sh, orderShippingFeeMode(order), order.status) ? () => onEditShipmentFee(sh) : undefined}
               onViewProof={packingProofs.length || sh.packingVideos?.length ? () => setProofShipment({ shipment: sh, number: si + 1 }) : undefined}
-              onViewPickingSlip={() => setPickingShipmentId(sh.id)}
+              onViewPickingSlip={onViewPickingSlip && !(pendingPicks?.length === 1 && pendingPicks[0].id === sh.id)
+                ? () => onViewPickingSlip(sh) : undefined}
+              pickingLabel={sh.status === "outbound" ? "本批出库单" : "历史出库单"}
               onCorrect={onCorrectFulfillment && sh.status !== "preparing" ? () => onCorrectFulfillment(sh) : undefined}
               onCancel={onCancelShipment && ["outbound", "shipped"].includes(sh.status) ? () => onCancelShipment(sh) : undefined}
             />
@@ -4220,7 +4222,6 @@ function ItemsWithShipments({
         open={!!proofShipment}
         onOpenChange={(nextOpen) => { if (!nextOpen) setProofShipment(null); }}
       />
-      <ShipmentPickingSlipDialog shipmentId={pickingShipmentId} onClose={() => setPickingShipmentId(null)} />
     </>
   );
 }
@@ -4290,8 +4291,8 @@ function OrderDetailDialog({
   const editSaveLock = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shipDialogOpen, setShipDialogOpen] = useState(false);
-  const [pickingShipmentId, setPickingShipmentId] = useState<string | null>(null);
-  useEffect(() => { setPickingShipmentId(null); }, [businessContextKey, open]);
+  const [pickingTarget, setPickingTarget] = useState<{ orderId: string; shipmentId?: string } | null>(null);
+  useEffect(() => { setPickingTarget(null); }, [businessContextKey, open]);
   const [orderTransferSnapshot, setOrderTransferSnapshot] = useState<{ orderId: string; viewerKey: string; items: StockTransferListItem[] } | null>(null);
   const [orderTransfersLoading, setOrderTransfersLoading] = useState(false);
   const [orderTransfersError, setOrderTransfersError] = useState("");
@@ -4698,6 +4699,9 @@ function OrderDetailDialog({
   const displayAmountDue = editMode && editForm ? draftAmountDue : amountDue;
 
   const activeOrderShipments = orderShipments.filter(countsAsFulfillmentShipment);
+  const pendingPicks = editMode || !permission.canUpdate || !order || ["completed", "cancelled"].includes(order.status)
+    ? [] : activeOrderShipments.filter(shipment =>
+      shipment.status === "outbound" && !shipmentHasActuallyShipped(shipment) && !shipment.deliveredAt);
   const pendingActualShippingFee = order ? orderHasPendingActualShippingFee(order, activeOrderShipments) : false;
   const pendingActualShippingFeeCount = order
     ? activeOrderShipments.filter((shipment) => shipmentHasPendingActualShippingFee(order, shipment)).length
@@ -5010,7 +5014,7 @@ function OrderDetailDialog({
       }, state);
       if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return false;
       applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
-      if (result.shipment?.id && result.shipment.orderId === order.id) setPickingShipmentId(result.shipment.id);
+      if (result.shipment?.id && result.shipment.orderId === order.id) setPickingTarget({ orderId: order.id });
     } catch (error) {
       if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
       return false;
@@ -5611,8 +5615,13 @@ function OrderDetailDialog({
               </section>
             {/* ── Items table ── */}
             <div className="rounded-lg border flex flex-col">
-              <div className="px-4 py-2 bg-muted/50 text-xs font-medium text-muted-foreground flex items-center justify-between shrink-0 border-b rounded-t-lg">
+              <div className="px-4 py-2 bg-muted/50 text-xs font-medium text-muted-foreground flex flex-wrap gap-2 items-center justify-between shrink-0 border-b rounded-t-lg">
                 <span>{isPickupOrderSource(order.source) ? "出库与自提记录" : "出库与发货记录"}（{displayItems.length} 条商品）</span>
+                {pendingPicks.length > 0 && <Button type="button" variant="outline"
+                  className="min-h-11 text-primary max-sm:w-full" onClick={() => setPickingTarget({ orderId: order.id })}>
+                  <Download className="size-4" aria-hidden="true" />
+                  {isPickupOrderSource(order.source) ? "待自提出库单" : "待发货出库单"}{pendingPicks.length > 1 && ` · 共 ${pendingPicks.length} 批`}
+                </Button>}
                 {editMode && editForm && (
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <span className="text-emerald-600">小计 ¥{displayItemsTotal.toFixed(2)}</span>
@@ -5719,6 +5728,8 @@ function OrderDetailDialog({
                     getStockItem={getAccessibleStockItem}
                     subTankName={subTankName}
                     onShipmentAction={permission.canUpdate && !["completed", "cancelled"].includes(order.status) ? openShipmentProgress : undefined}
+                    pendingPicks={pendingPicks}
+                    onViewPickingSlip={permission.canUpdate ? shipment => setPickingTarget({ orderId: order.id, shipmentId: shipment.id }) : undefined}
                     onEditShipmentFee={permission.canUpdate && !["completed", "cancelled"].includes(order.status) ? openShipmentFee : undefined}
                     onCancelShipment={canUpdateBusiness && !["completed", "cancelled"].includes(order.status) ? cancelShipment : undefined}
                     onCorrectFulfillment={state.user?.role === "admin" ? setFulfillmentCorrectionTarget : undefined}
@@ -5865,7 +5876,9 @@ function OrderDetailDialog({
         onSubmit={reportShipmentDamage}
       />
 
-      <ShipmentPickingSlipDialog shipmentId={open ? pickingShipmentId : null} onClose={() => setPickingShipmentId(null)} />
+      {open && permission.canUpdate && pickingTarget?.orderId === order.id && <ShipmentPickingSlipDialog
+        shipmentId={pickingTarget.shipmentId} orderId={pickingTarget.shipmentId ? undefined : order.id}
+        onClose={() => setPickingTarget(null)} />}
 
       <ShipDialog
         order={order}

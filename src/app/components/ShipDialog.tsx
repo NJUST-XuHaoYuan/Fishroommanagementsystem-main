@@ -345,7 +345,10 @@ export function ShipDialog({
             </div>
           </div>
 
-          <p className="rounded-lg border bg-muted/30 px-3 py-2.5 text-sm leading-6">生成出库单后按缸位找鱼。{shipMethod === "pickup" ? "自提需上传至少 1 段打包前鱼只视频，再确认自提。" : "快递 / 物流需上传至少 2 张打包照片，再确认发货。"}</p>
+          <p className="rounded-lg border bg-muted/30 px-3 py-2.5 text-sm leading-6">
+            确认后汇总本单已出库、{shipMethod === "pickup" ? "待自提" : "待发货"}的商品，可逐条备注后下载 PDF。
+            {shipMethod === "pickup" ? "自提需上传至少 1 段打包前鱼只视频，再确认自提。" : "快递 / 物流需上传至少 2 张打包照片，再确认发货。"}
+          </p>
           {/* Fee recording happens independently from outbound and delivery. */}
           {shipMethod === "express" && shippingFeeMode === "collect" && (
             <div className="flex items-start gap-2 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm text-muted-foreground">
@@ -362,8 +365,9 @@ export function ShipDialog({
 
           {/* Notes */}
           <div className="grid gap-1.5">
-            <Label className="text-sm">备注</Label>
-            <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="特殊要求…" />
+            <Label htmlFor="outbound-shipment-notes" className="text-sm">本批备注（随出库记录保存）</Label>
+            <Textarea id="outbound-shipment-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)}
+              placeholder="本批共同要求。单条鱼的临时备注可在生成出库单后填写。" />
           </div>
         </div>
 

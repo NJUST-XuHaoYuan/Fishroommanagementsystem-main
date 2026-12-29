@@ -4,11 +4,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
-let server, Content, groupPickingItems, isPickingEntryForShipment;
+let server, Content, groupPickingItems, isPickingEntryForShipment, isPendingPickingPreview, pickingItemKey, pickingPrintRequest;
 before(async () => {
   server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true, entries: [] }, esbuild: { jsx: "automatic" } });
   ({ ShipmentPickingSlipContent: Content } = await server.ssrLoadModule("/src/app/components/ShipmentPickingSlipDialog.tsx"));
-  ({ groupPickingItems, isPickingEntryForShipment } = await server.ssrLoadModule("/src/app/utils/shipmentPickingSlip.ts"));
+  ({ groupPickingItems, isPickingEntryForShipment, isPendingPickingPreview, pickingItemKey, pickingPrintRequest }
+    = await server.ssrLoadModule("/src/app/utils/shipmentPickingSlip.ts"));
 });
 after(async () => { await server?.close(); });
 
@@ -16,6 +17,32 @@ const fish = (id, tank = "A-1", extra = {}) => ({ stockItemId: id, fishCode: `�
 const slip = { version: 1, id: "CK-sh1", shipmentId: "sh1", orderId: "o1", orderNo: "SO-2026-TEST", createdAt: "2026-12-06T08:15:00", createdBy: "staff", createdByName: "操作员", siteId: "nj", siteName: "南京", shipMethod: "express", carrier: "顺丰", notes: "付款金额 ¥12345 不属于捞鱼信息", items: [fish("one"), fish("two"), fish("three", "A-2")] };
 const shipment = { id: "sh1", orderId: "o1", status: "outbound", carrier: "顺丰", shipMethod: "express" };
 const render = (patch = {}, shipmentPatch = {}) => renderToStaticMarkup(createElement(Content, { slip: { ...slip, ...patch }, shipment: { ...shipment, ...shipmentPatch } }));
+
+test("validates all batches and avoids mixing stock IDs across orders or shipping statuses", () => {
+  const a = { shipment, pickingSlip: slip };
+  const b = { shipment: { ...shipment, id: "new" }, pickingSlip: { ...slip, shipmentId: "new", items: [fish("four")] } };
+  assert.equal(isPendingPickingPreview([a, b], "o1"), true);
+  for (const invalid of [[], null, [a, a], [a, { ...b, pickingSlip: { ...b.pickingSlip, items: [fish("one")] } }],
+    [a, { ...b, shipment: { ...b.shipment, status: "shipped" } }], [{...a, shipment: {...shipment, shippedAt: "2026-12-28"} }]]) {
+    assert.equal(isPendingPickingPreview(invalid, "o1"), false);
+  }
+  assert.equal(isPendingPickingPreview([a, b], "o2"), false);
+});
+
+test("optional note is keyed by shipment plus fish, rendered inline, and posts no customer, pricing or media fields", () => {
+  const notes = new Map([
+    [pickingItemKey("sh1", "two"), "  单独装袋  "],
+    [pickingItemKey("sh1", "one"), "   "],
+    [pickingItemKey("old", "three"), "旧批次不应带入"],
+  ]);
+  const html = renderToStaticMarkup(createElement(Content, { slip, shipment, batchLabel: "第 1 / 2 批", editor: { notes, change() {}, disabled: false } }));
+  for (const value of ["第 1 / 2 批", "单独装袋", "给粉蓝 鱼-three加备注", "移除粉蓝 鱼-two的出库备注", 'maxLength="200"']) assert.ok(html.includes(value), value);
+  assert.doesNotMatch(html, /旧批次不应带入/);
+  assert.deepEqual(pickingPrintRequest([{ shipment, pickingSlip: slip }], notes), { batches: [
+    { shipmentId: "sh1", status: "outbound", items: [{ stockItemId: "one" }, { stockItemId: "two", note: "单独装袋" }, { stockItemId: "three" }] },
+  ] });
+  assert.doesNotMatch(render(), /单独装袋|出库备注|加备注/);
+});
 
 test("groups by actual site and tank while preserving distinct fish identifiers", () => {
   const groups = groupPickingItems([...slip.items, fish("four", "A-1", { siteId: "jy", siteName: "江阴", location: "江阴 / A缸组 / A-1" })]);

@@ -17,6 +17,7 @@ type Props = {
   onEditFee?: () => void;
   onViewProof?: () => void;
   onViewPickingSlip?: () => void;
+  pickingLabel?: string;
   onCorrect?: () => void;
   onCancel?: () => void;
 };
@@ -32,7 +33,7 @@ function recordedTime(value?: string) {
 }
 
 /** Shipment facts, the next routine action, and corrections have separate places. */
-export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, statusBadge, onProgress, onEditFee, onViewProof, onViewPickingSlip, onCorrect, onCancel }: Props) {
+export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, statusBadge, onProgress, onEditFee, onViewProof, onViewPickingSlip, pickingLabel = "出库单", onCorrect, onCancel }: Props) {
   const pickup = shipment.shipMethod === "pickup";
   const outbound = shipment.status === "outbound";
   const editable = !["completed", "cancelled"].includes(order.status);
@@ -70,7 +71,7 @@ export function ShipmentWorkflowHeader({ order, shipment, number, itemCount, sta
         <p className="mt-1 text-xs leading-5 text-muted-foreground">{recordLabel}：{recordedTime(recordTime)}</p>
       </div>
       <div className="order-shipment-actions flex flex-wrap items-start gap-2">
-      {onViewPickingSlip && <Button type="button" variant="outline" className="min-h-[44px]" onClick={onViewPickingSlip}><ClipboardList className="size-4" aria-hidden="true" />出库单</Button>}
+      {onViewPickingSlip && <Button type="button" variant="outline" className="min-h-[44px]" onClick={onViewPickingSlip}><ClipboardList className="size-4" aria-hidden="true" />{pickingLabel}</Button>}
       {showProgress && <div className="flex w-full flex-col items-start gap-1.5 sm:w-auto sm:max-w-72 sm:items-end">
         <Button type="button" className="h-auto min-h-[44px] max-w-full whitespace-normal" disabled={outbound && Boolean(fulfillment?.shippingTimePending)} onClick={onProgress}>
           {outbound ? <Camera className="size-4" aria-hidden="true" /> : <PackageCheck className="size-4" aria-hidden="true" />}

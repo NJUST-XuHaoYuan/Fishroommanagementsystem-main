@@ -86,13 +86,19 @@ export const trimChars = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\
 // the saved snapshot and legacy itemStockIds count. Read hidden records too:
 // PDF grouping must distinguish incomplete or restricted histories. The
 // existing renderer still applies its site and operator visibility rules.
-export async function readShippingPanel(pool, stateId, shipmentId, pdf) {
+export async function readShippingPanel(pool, stateId, shipmentId, pdf, pendingOrderId = null) {
   if (!detachedHistory) {
     const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
     return rows[0]?.data ?? {};
   }
   const fields = ["personnel", "sites", "systemSettings", "orders", "shipments", "customers", "stock", "products", "tankGroups"];
   if (pdf) fields.push("logs");
+  // Read the order and all its pending fish in the same database snapshot.
+  // Never let the printed list (or a list of IDs from the client) drive a
+  // series of independent per-shipment reads.
+  const match = pendingOrderId == null
+    ? "btrim(shipment->>'id',$3)=$2"
+    : "btrim(shipment->>'orderId',$3)=$2 AND shipment->>'status'='outbound'";
   const { rows } = await pool.query(`SELECT fields.* ${pdf ? `,
     COALESCE((SELECT json_agg(record ORDER BY position) FROM app_bio_records
       WHERE state_id=$1 AND btrim(record->>'stockItemId',$3) = ANY(ARRAY(
@@ -104,9 +110,9 @@ export async function readShippingPanel(pool, stateId, shipmentId, pdf) {
           SELECT item->>'stockItemId' AS id FROM jsonb_array_elements(
             CASE WHEN jsonb_typeof(shipment#>'{pickingSlip,items}')='array' THEN shipment#>'{pickingSlip,items}' ELSE '[]'::jsonb END
           ) AS i(item)
-        ) AS ids WHERE btrim(shipment->>'id',$3)=$2
+        ) AS ids WHERE ${match}
       )::text[])), '[]'::json) AS "bioRecords"` : ""}
-    ${stateProjection(fields)}`, pdf ? [stateId, String(shipmentId ?? "").trim(), trimChars] : [stateId]);
+    ${stateProjection(fields)}`, pdf ? [stateId, String(pendingOrderId ?? shipmentId ?? "").trim(), trimChars] : [stateId]);
   return rows[0] ?? {};
 }
 async function readEvidenceTarget(client, stateId, orderId, detail = false) {

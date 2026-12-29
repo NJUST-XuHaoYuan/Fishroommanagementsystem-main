@@ -237,7 +237,8 @@ import {
 } from "./order-pricing-rules.mjs";
 import { normalizeOrderCareMemo } from "./order-care-memo.mjs";
 import { isSupportedImageMime, validateImageUploadBuffer } from "./media-upload-rules.mjs";
-import { buildPickingSlip, buildPickingPdfEntry, shippingWorkbenchEntry, sanitizePickingSlipForVisibleSites, normalizePackingMedia, assertPackingMediaCount, videoHeaderMatchesMime } from "./shipment-picking.mjs";
+import { buildPickingSlip, buildPickingPdfEntries, shippingWorkbenchEntry, sanitizePickingSlipForVisibleSites, normalizePackingMedia, assertPackingMediaCount, videoHeaderMatchesMime } from "./shipment-picking.mjs";
+import { pendingOrderShipments, pendingPickingPreview, pickingNotesForPreview } from "./order-picking.mjs";
 import { createConcurrencyLimiter } from "./concurrency-limiter.mjs";
 import { createPublicCosStreamHandler } from "./public-cos-stream.mjs";
 import { createPublicPhotoPreviewHandler, isPublicPhotoPreviewKey } from "./public-photo-preview.mjs";
@@ -15512,27 +15513,49 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  if (["/api/shipping-workbench", "/api/shipments/picking-slip", "/api/shipments/picking-slip.pdf"].includes(url.pathname) && req.method === "GET") {
+  const pickingPdf = url.pathname === "/api/shipments/picking-slip.pdf";
+  const pickingRequest = pickingPdf || url.pathname === "/api/shipments/picking-slip";
+  if ((req.method === "GET" && (pickingRequest || url.pathname === "/api/shipping-workbench")) || (pickingPdf && req.method === "POST")) {
     try {
-      const state = normalizePickupShipmentsForState(await readShippingPanel(
-        pool, stateId, url.searchParams.get("shipmentId"), url.pathname.endsWith(".pdf")));
+      const shipmentId = url.searchParams.get("shipmentId")?.trim();
+      const orderId = pickingRequest ? url.searchParams.get("orderId")?.trim() : undefined;
+      if (pickingRequest && (!shipmentId && !orderId || url.searchParams.getAll("shipmentId").length + url.searchParams.getAll("orderId").length !== 1)) {
+        throw httpError(400, "请指定一张订单或出库单。", "PICKING_TARGET_INVALID");
+      }
+      // POST carries temporary print notes. No state mutation, upload, log of
+      // the body, or note in the request URL, even on failed downloads.
+      let preview;
+      if (req.method === "POST") {
+        const body = await readBody(req, 1024 * 1024);
+        try { preview = JSON.parse(body); }
+        catch { throw httpError(400, "出库单格式不正确，请重新加载。", "PICKING_INPUT_INVALID"); }
+      }
+      const state = normalizePickupShipmentsForState(await readShippingPanel(pool, stateId, shipmentId, pickingPdf, orderId));
       refreshLockedOrderMutationAuth(req, state);
       if (!orderPermissionAllowedForAccount(req.auth.account, "update")) throw httpError(403, "当前账号没有发货操作权限", "SHIPMENT_PERMISSION_REQUIRED");
       const visibleSiteIds = visibleSiteIdsForAccount(req.auth.account, state);
-      if (["/api/shipments/picking-slip", "/api/shipments/picking-slip.pdf"].includes(url.pathname)) {
-        const { shipment, order } = resolveAuthorizedLockedShipmentTarget(req, state, String(url.searchParams.get("shipmentId") ?? "").trim());
-        if (url.pathname.endsWith(".pdf")) {
+      if (pickingRequest) {
+        const { shipment, order } = orderId ? resolveAuthorizedLockedOrderTarget(req, state, orderId)
+          : resolveAuthorizedLockedShipmentTarget(req, state, shipmentId);
+        // A single pending batch uses the same live item rules. Finished or
+        // cancelled slips remain individually viewable as historical records.
+        const shipments = orderId || shipment.status === "outbound"
+          ? pendingOrderShipments(state, order, shipmentId) : [shipment];
+        if (pickingPdf) {
+          const notes = preview === undefined ? undefined : pickingNotesForPreview(shipments, preview);
           const { renderPickingSlipPdf } = await import("./shipment-picking-pdf.mjs");
-          const buffer = await renderPickingSlipPdf(buildPickingPdfEntry(state, order, shipment, visibleSiteIds));
+          const buffer = await renderPickingSlipPdf(buildPickingPdfEntries(state, order, shipments, visibleSiteIds, notes));
           if (res.destroyed) return;
-          const name = `出库单-${String(order.orderNo || shipment.id).replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_").slice(0, 100)}.pdf`;
+          const name = `出库单-${String(order.orderNo || orderId || shipment.id).replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_").slice(0, 100)}.pdf`;
           res.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": buffer.length,
             "Content-Disposition": `attachment; filename="picking-slip.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`,
             "Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" });
           res.end(buffer);
           return;
         }
-        sendJson(req, res, 200, { ok: true, ...shippingWorkbenchEntry(state, order, shipment, visibleSiteIds) }, { "Cache-Control": "no-store, private" });
+        const result = orderId ? { entries: pendingPickingPreview(state, order, shipments, visibleSiteIds) }
+          : shippingWorkbenchEntry(state, order, shipments[0], visibleSiteIds);
+        sendJson(req, res, 200, { ok: true, ...result }, { "Cache-Control": "no-store, private" });
       } else {
         const siteId = String(url.searchParams.get("siteId") ?? "").trim();
         if (siteId && siteId !== ALL_SITE_ID) requireVisibleSiteForAuth(req, state, siteId);

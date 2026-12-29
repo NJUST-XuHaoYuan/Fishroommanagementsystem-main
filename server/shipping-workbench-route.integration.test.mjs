@@ -49,6 +49,64 @@ test("outbound persists an authoritative partial picking slip; reads are safe, b
   assert.equal(duplicate.response.status, 400); assert.equal((await s.readPersistedState()).shipments.length, 2);
 });
 
+test("the order slip follows partial outbound and shipping, with read-only per-fish PDF notes and a fresh list at download", async t => {
+  const s = await setup(t);
+  const path = "/api/shipments/picking-slip?orderId=moved-order";
+  const print = (body, role = "pricing-editor", query = "orderId=moved-order") =>
+    fetch(`${s.baseUrl}/api/shipments/picking-slip.pdf?${query}`, {
+      method: "POST", headers: { "Content-Type": "application/json", ...(role && { Authorization: `Bearer ${s.tokens[role]}` }) },
+      body: JSON.stringify(body),
+    });
+  const batch = (shipment, note) => ({ shipmentId: shipment.id, status: "outbound",
+    items: shipment.itemStockIds.map(stockItemId => ({ stockItemId, note })) });
+  assert.equal((await s.req(path)).body.code, "PICKING_LIST_EMPTY");
+  const first = await s.outbound();
+  const firstOnly = { batches: [batch(first, "本次单独装袋")] };
+  const one = await s.req(path); ok(one);
+  assert.deepEqual(one.body.entries.map(e => e.pickingSlip.items.map(item => item.stockItemId)), [["moved-fish"]]);
+  const second = await s.outbound(["unrelated-fish"]);
+  const before = await s.readPersistedState();
+  const both = { batches: [...firstOnly.batches, batch(second, "标记第二箱")] };
+  const scope = await s.req(path); ok(scope);
+  assert.deepEqual(scope.body.entries.map(e => e.shipment.id).sort(), [first.id, second.id].sort());
+  assert.doesNotMatch(JSON.stringify(scope.body), /packingProof|packingVideos|actualShippingFee|payments|discount|commission/);
+  assert.match(scope.response.headers.get("cache-control"), /no-store/);
+  assert.equal((await s.req(path, undefined, "pricing-viewer")).response.status, 403);
+  assert.equal((await print(both, "")).status, 401);
+  assert.equal((await print(both, "pricing-viewer")).status, 403);
+  assert.equal((await print(both, "pricing-editor", "orderId=moved-order&shipmentId=" + first.id)).status, 400);
+  assert.equal((await print(firstOnly)).status, 409);
+  assert.equal((await print({ batches: [batch(first, "错".repeat(201)), batch(second)] })).status, 400);
+  assert.equal((await print({ batches: [batch(first), batch(first)] })).status, 409);
+  const wrongFish = structuredClone(both);
+  wrongFish.batches[0].items[0].stockItemId = "unrelated-fish";
+  assert.equal((await print(wrongFish)).status, 409);
+  for (const res of [await print(both), await print(firstOnly, "pricing-editor", "shipmentId=" + first.id)]) {
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("cache-control"), /no-store/);
+    assert.equal(res.headers.get("content-type"), "application/pdf");
+    assert.equal(Buffer.from(await res.arrayBuffer()).subarray(0, 5).toString(), "%PDF-");
+  }
+  assert.deepEqual(await s.readPersistedState(), before);
+  assert.deepEqual((await s.req(path)).body, scope.body);
+  assert.doesNotMatch(s.output, /本次单独装袋|标记第二箱/);
+  const ship = async shipment => ok(await s.req("/api/shipments/confirm", { shipmentId: shipment.id,
+    expectedPackingProof: [], expectedPackingVideos: [], packingProof: photos, packingVideos: [] }));
+  await ship(first);
+  const stale = await print(both);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "PICKING_LIST_CHANGED");
+  assert.equal((await print(firstOnly, "pricing-editor", "shipmentId=" + first.id)).status, 409);
+  assert.deepEqual((await s.req(path)).body.entries.map(e => e.shipment.id), [second.id]);
+  const last = await print({ batches: [batch(second, "标记第二箱")] });
+  assert.equal(last.status, 200);
+  await last.arrayBuffer();
+  await ship(second);
+  assert.equal((await s.req(path)).body.code, "PICKING_LIST_EMPTY");
+  assert.equal((await print(both)).status, 409);
+  ok(await s.req("/api/shipments/picking-slip?shipmentId=" + first.id));
+});
+
 test("packing draft persists/reopens, rejects stale and false evidence, and confirms idempotently without waiting for finance", async t => {
   const s = await setup(t); const shipment = await s.outbound(); const shipmentId = shipment.id;
   for (const payload of [{ packingProof: [] }, { packingProof: [photos[0]] }, { packingProof: [photos[0], photos[0]] },

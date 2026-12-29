@@ -34,6 +34,25 @@ test("same product and actual location merge despite unique database IDs", () =>
   assert.equal(result.pickingSlip.orderInfo.ownerName, "负责人甲");
 });
 
+test("a print-only note singles out precisely its fish and never enters the saved snapshot or another print", () => {
+  const input = fixture();
+  const { state, order, shipment } = input;
+  const before = structuredClone(input);
+  const print = notes => buildPickingPdfEntry(state, order, shipment, ["nanjing"], new Map(notes));
+  const result = print([["fish-1", "标记 2 号 https://example.com/secret"]]);
+  assert.equal(result.totalQuantity, 3);
+  assert.deepEqual(result.rows.map(row => row.quantity), [2, 1]);
+  assert.deepEqual(result.rows[0].stockItemIds, ["fish-0", "fish-2"]);
+  assert.deepEqual(result.rows[1].stockItemIds, ["fish-1"]);
+  assert.equal(result.rows[1].pickingNote, "标记 2 号");
+  assert.equal(result.rows[1].special, true);
+  assert.doesNotMatch(JSON.stringify(result), /example\.com|secret/);
+  assert.deepEqual(print([["fish-0", "分袋"], ["fish-2", "分袋"]]).rows.map(row => row.quantity), [1, 1, 1]);
+  assert.deepEqual(input, before);
+  assert.equal(view(input).rows.length, 1);
+  assert.doesNotMatch(JSON.stringify(view(input)), /标记 2 号|分袋|pickingNote/);
+});
+
 test("different specifications, origins and saved tank locations stay separate", () => {
   for (const [field, value] of [["size", "8-10"], ["origin", "印尼"], ["subTankId", "tank2"]]) {
     const input = fixture(); input.shipment.pickingSlip.items[0][field] = value;

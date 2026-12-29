@@ -52,3 +52,29 @@
   body [data-shipment-picking-print] .shipment-picking-checkbox { display: block !important; border-color: black; }
   body [data-shipment-picking-print] .shipment-picking-image { width: 48px; height: 48px; }
 }
+
+@media screen {
+  [data-slot="dialog-content"].shipment-picking-dialog {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
+    overflow: hidden;
+    gap: 12px;
+  }
+  .shipment-picking-dialog .picking-scroll {
+    padding: 4px;
+    margin: -4px;
+    scroll-padding-block: 12px;
+    overflow-wrap: anywhere;
+  }
+  @media (max-height: 465px) {
+    [data-slot="dialog-content"].shipment-picking-dialog {
+      max-height: 96dvh;
+      padding-block: 10px;
+      gap: 6px;
+    }
+    .shipment-picking-dialog .shipment-picking-no-print:has(> [role="alert"]) {
+      max-height: 35dvh;
+      overflow-y: auto;
+    }
+  }
+}

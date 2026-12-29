@@ -46,6 +46,20 @@ test("long row and many rows paginate without rasterizing", async () => {
   assert.doesNotMatch(bytes.toString("latin1"), /\/Subtype\s*\/Image\b|\/URI\b/);
 });
 
+test("two pending batches share one A4 document and repeat table headers when long notes wrap", async () => {
+  const group = (carrier, start, length) => {
+    const data = entry(Array.from({ length }, (_, i) => ({ ...row(start + i), pickingNote: "分袋核对".repeat(50) })));
+    data.shipment.carrier = carrier;
+    data.totalQuantity = length;
+    return data;
+  };
+  const short = await renderPickingSlipPdf([group("顺丰", 1, 1), group("京东", 2, 1)]);
+  assert.equal(pageCount(short), 1);
+  const long = await renderPickingSlipPdf([group("顺丰", 1, 4), group("高铁", 5, 3)]);
+  assert.equal(pageCount(long), 2);
+  assert.doesNotMatch(long.toString("latin1"), /\/Subtype\s*\/Image\b|\/URI\b|\/Annots\b/);
+});
+
 test("empty historical picking slip still produces one usable page", async () => {
   const data = entry([]); data.shipment.status = "preparing"; data.pickingSlip.historicalFallback = true;
   assert.equal(pageCount(await renderPickingSlipPdf(data)), 1);
