@@ -149,7 +149,7 @@ test("the latest request wins; stock, points and a separate confirmation prevent
   reply(listing, 200, requests[1]);
   await first;
   assert.equal(page.data.items[1].image, "");
-  for (const [number, blocked] of [[1, "已兑完"], [2, "还差 750 积分"]]) {
+  for (const [number, blocked] of [[1, "暂无库存"], [2, "还差 750 积分"]]) {
     page.onItemTap(eventFor(id(number)));
     assert.equal(page.data.selected.blocked, blocked);
     await page.onRedeem();
@@ -274,7 +274,7 @@ test("if a retry key cannot be persisted no redemption request leaves the device
   assert.equal(page.data.submitting, false);
 });
 
-test("wallet has its own member entry and exclusive receipts, with one shared seven-face catalog product", async () => {
+test("wallet has its own member entry and preserves wallet-only receipts, with one shared seven-face catalog product", async () => {
   const { page: member, navigated } = harness(accountSource);
   assert.ok(JSON.parse(await read("app.json")).pages.includes("pages/vouchers/index"));
   assert.match(await read("pages/account/index.wxml"), /bindtap="onVouchersTap"[\s\S]*我的券包/);
@@ -587,7 +587,7 @@ test("cart supports mixed products and variants, explicit review, and one scoped
   assert.equal(page.data.records.length, 2);
 });
 
-test("the cart persists references only, clears stale selections, isolates bindings and excludes vouchers", async () => {
+test("the cart persists references only, clears stale selections, isolates bindings and clears removed SKUs", async () => {
   const h = harness();
   await h.open(mall);
   const { page, storage } = h;
@@ -793,7 +793,7 @@ test("product gallery keeps cover first, loads only local shop image paths, skip
   const two = product.imageUrl.replace(id(5), id(6)), three = two.replace(id(6), id(7));
   const galleryUrls = [two, "https://outside.invalid/", "/assets/vouchers-v1/10.jpg", three, two, product.imageUrl];
   await open({ ...listing, items: [{ ...product, galleryUrls, description: "精装\n随单寄送" }] });
-  assert.equal(requests[0].header["X-Fishroom-Shop"], "catalog-v2");
+  assert.equal(requests[0].header["X-Fishroom-Shop"], "catalog-v3");
   page.onItemTap(eventFor(product.id));
   const { selected } = page.data;
   assert.deepEqual([...selected.photos], [product.imageUrl, two, three].map(path => base + path));
@@ -808,19 +808,22 @@ test("product gallery keeps cover first, loads only local shop image paths, skip
   assert.equal(page.data.items[0].image, base + two);
 });
 
-test("shop routes a selected denomination to fresh wallet confirmation, never to shipping, cart or automatic spend", async () => {
+test("a direct shop voucher buy needs a face and explicit confirmation, with no jump or wallet-only spend", async () => {
   const h = harness(), { page } = h;
   const art = [...voucher.voucherAmounts].reverse().map(amount => "/assets/vouchers-v1/" + amount + ".jpg");
   const paper = { ...voucher, imageUrl: art[0], galleryUrls: art.slice(1) };
-  await h.open({ ...vouchers, cartLimit: 20, items: [paper, picture] });
+  const data = { ...vouchers, cartLimit: 20, items: [paper, picture] };
+  await h.open(data);
   assert.equal(page.data.items[0].fromPrice, true);
   page.onQuickAdd(eventFor(voucher.id));
   assert.deepEqual([...page.data.selected.photos], art.map(s => base + s));
-  page.onOpenWallet();
+  page.onBuyNow(); page.onAddCart();
+  assert.equal(page.data.cart.count, 0);
+  assert.equal(page.data.review, null);
   page.onFaceTap(face(1000));
   assert.match(page.data.selected.blocked, /还差/);
-  page.onOpenWallet();
-  assert.equal(h.navigated.length, 0);
+  page.onBuyNow();
+  assert.equal(page.data.review, null);
   page.onFaceTap(face(88));
   page.onFaceTap(face(12));
   assert.equal(page.data.selected.photoIndex, 4);
@@ -828,24 +831,95 @@ test("shop routes a selected denomination to fresh wallet confirmation, never to
   assert.equal(page.data.selected.after, "3,950");
   page.onPhotoChange({ ...eventFor(voucher.id), detail: { source: "touch", current: 5 } });
   assert.equal(page.data.selected.voucherAmount, 50);
-  assert.equal(page.data.selected.cost, "5,000");
-  page.onFaceTap(face(88));
   page.onQuantityStep(step(1));
-  page.onBuyNow(); page.onAddCart(); await page.onRedeem();
-  assert.equal(page.data.selected.quantity, 1);
-  assert.equal(page.data.cart.count, 0);
-  assert.equal(page.data.review, null);
-  page.onOpenWallet(); page.onOpenWallet();
-  assert.match(await read("pages/points-shop/index.wxml"), /<page-container show="{{!leavingForWallet[^>]*bind:afterleave="onAfterItemLeave"/);
-  assert.equal(page.data.leavingForWallet, true);
-  page.onCloseItem();
-  page.onFaceTap(face(50));
-  page.onPhotoChange({ ...eventFor(voucher.id), detail: { source: "touch", current: 5 } });
+  assert.equal(page.data.selected.cost, "10,000");
+  page.onBuyNow();
+  assert.equal(page.data.review.delivery, "digital");
+  assert.equal(page.data.review.rows[0].image, banknote(50));
+  assert.equal(page.data.review.quantity, 2);
+  page.onFaceTap(face(10));
+  page.onPhotoChange({ ...eventFor(voucher.id), detail: { source: "touch", current: 1 } });
+  assert.equal(page.data.selected.voucherAmount, 50);
+  assert.equal(page.data.review.after, "2,750");
   assert.equal(h.navigated.length, 0);
-  page.onAfterItemLeave(); page.onAfterItemLeave();
-  assert.deepEqual(h.navigated, ["/pages/vouchers/index?from=shop&itemId=" + voucher.id + "&revision=7&amount=88"]);
-  assert.equal(h.requests.length, 1);
-  const options = Object.fromEntries(new URLSearchParams(h.navigated[0].split("?")[1]));
+  assert.equal(postCount(h), 0);
+  const submitted = page.onRedeem();
+  await page.onRedeem();
+  const request = h.requests.at(-1);
+  assert.equal(postCount(h), 1);
+  assert.equal(request.url, base + "/api/mini/points-shop/redeem");
+  assert.equal(request.header["X-Fishroom-Shop"], "catalog-v3");
+  assert.deepEqual(structuredClone(request.data.lines), [{ itemId: voucher.id, revision: 7, quantity: 2, voucherAmount: 50 }]);
+  const redemptions = [1, 2].map((n, index) => ({ ...issued, id: id(n), quantity: 1, voucherAmount: 50,
+    points: 5000, itemName: "代金券 · 50 元", mutationId: request.data.mutationId + ":" + index }));
+  h.reply({ redemptions, points: 2750 });
+  await tick();
+  h.reply({ ...data, redemptions, points: 2750 });
+  await submitted;
+  assert.equal(page.data.tab, "records");
+  assert.equal(page.data.records.length, 2);
+  assert.equal(page.data.records[0].label, "已发至券包");
+  assert.match(page.data.notice, /我的券包/);
+  assert.equal(h.storage.size, 1);
+  page.onViewWallet(); page.onViewWallet();
+  assert.deepEqual(h.navigated, ["/pages/vouchers/index?from=shop"]);
+});
+
+test("mixed cart keeps face and physical variant distinct, checks shared stock and requires every individual receipt", async () => {
+  const h = harness(), { page } = h;
+  const data = { ...mall, items: [{ ...voucher, imageUrl: "" }, picture], points: 19000 };
+  await h.open(data);
+  for (const n of [10, 88, 10]) {
+    page.onQuickAdd(eventFor(voucher.id));
+    page.onFaceTap(face(n));
+    page.onAddCart();
+  }
+  page.onQuickAdd(eventFor(picture.id));
+  page.onAddCart();
+  assert.deepEqual(h.storage.get(page.context.cartKey).rows, [
+    { itemId: voucher.id, revision: 7, voucherAmount: 10, quantity: 2, checked: true },
+    { itemId: voucher.id, revision: 7, voucherAmount: 88, quantity: 1, checked: true },
+    { itemId: picture.id, revision: 7, variantName: "小幅", quantity: 1, checked: true }
+  ]);
+  page.onCartCheckout();
+  assert.equal(page.data.review, null);
+  assert.match(page.data.cart.blocked, /合计最多可兑 2 张/);
+  edit(page, "minus");
+  page.onCartCheckout();
+  assert.equal(page.data.review.delivery, "mixed");
+  assert.equal(page.data.review.total, "10,600");
+  assert.equal(page.data.review.rows[0].image, banknote(10));
+  assert.equal(page.data.review.rows[1].image, banknote(88));
+  assert.equal(postCount(h), 0);
+  const submission = page.onRedeem();
+  const request = structuredClone(h.requests.at(-1).data);
+  assert.deepEqual(request.lines, [
+    { itemId: voucher.id, revision: 7, voucherAmount: 10, quantity: 1 },
+    { itemId: voucher.id, revision: 7, voucherAmount: 88, quantity: 1 },
+    { itemId: picture.id, revision: 7, variantName: "小幅", quantity: 1 }
+  ]);
+  const redemptions = [
+    { ...issued, id: id(4), voucherAmount: 10, points: 1000, quantity: 1 },
+    { ...issued, id: id(5), quantity: 1 },
+    { ...exchanged, itemId: picture.id, variantName: "小幅", quantity: 1, points: 800 }
+  ];
+  h.reply({ redemptions: [redemptions[0], redemptions[0], redemptions[2]] });
+  await tick(); h.reply(data); await submission;
+  assert.equal(page.data.cart.retry, true);
+  page.onCartCheckout();
+  const retry = page.onRedeem();
+  assert.deepEqual(structuredClone(h.requests.at(-1).data), request);
+  h.reply({ redemptions, points: 8400 });
+  await tick();
+  h.reply({ ...data, points: 8400, redemptions: redemptions.map((r, i) => ({ ...r, mutationId: request.mutationId + ":" + i })) });
+  await retry;
+  assert.equal(page.data.records.length, 3);
+  assert.equal(page.data.cart.count, 0);
+  assert.match(page.data.notice, /代金券已到账/);
+});
+
+test("a legacy deep link can still open its original wallet confirmation", async () => {
+  const options = { from: "shop", itemId: voucher.id, revision: "7", amount: "88" };
   for (const [patch, warning] of [[{}, null], [{ items: [] }, /已更新/], [{ points: 8 }, /还差/],
     [{ items: [{ ...voucher, revision: 8 }] }, /已更新/], [{ items: [{ ...voucher, stock: 0 }] }, /已兑完/]]) {
     const next = harness(walletSource);
@@ -864,18 +938,20 @@ test("shop routes a selected denomination to fresh wallet confirmation, never to
   }
 });
 
-test("returning from the wallet keeps search mounted but clears the previous member and refreshes merchandise", async () => {
+test("tab switching and returning from the wallet keep search mounted but clears the previous member and refreshes merchandise", async () => {
   const wxml = await read("pages/points-shop/index.wxml");
   const filters = wxml.indexOf('hidden="{{loading || !!error || !hasFilters}}" class="shop-filters"');
   const inputAt = wxml.indexOf('class="search-input"', filters);
+  assert.match(wxml.slice(0, inputAt), /<view hidden="{{tab !== 'items'}}">/);
+  assert.doesNotMatch(wxml.slice(0, inputAt), /wx:if="{{tab === 'items'}}"/);
+  assert.doesNotMatch(wxml, /去券包确认兑换|onOpenWallet|face-link/);
   assert.ok(filters > 0 && inputAt > filters && inputAt < wxml.indexOf('wx:if="{{loading}}"'));
   const { page, open, reply, requests } = harness();
   await open({ ...vouchers, items: [voucher, picture], cartLimit: 20 });
   page.onSearch({ detail: { value: voucher.name } });
-  page.onItemTap(eventFor(voucher.id));
-  page.onFaceTap(face(88));
-  page.onOpenWallet();
-  page.onAfterItemLeave();
+  for (const tab of ["cart", "records", "items"]) page.onTabTap(event({ tab }));
+  assert.equal(page.data.query, voucher.name);
+  page.onViewWallet();
   page.onHide();
   for (const key of ["selected", "cart", "points"]) assert.equal(page.data[key], null);
   assert.equal(page.data.query, "");
@@ -890,7 +966,6 @@ test("returning from the wallet keeps search mounted but clears the previous mem
   assert.equal(page.data.points, "10");
   assert.equal(page.data.hasFilters, false);
   assert.equal(page.data.items[0].stock, 0);
-  assert.equal(page.data.leavingForWallet, false);
   assert.deepEqual(requests.map(request => request.method), ["GET", "GET"]);
 });
 
@@ -911,34 +986,53 @@ test("wallet uses one native back arrow on normal stacks and keeps route-specifi
   }
 });
 
-test("wallet navigation restores the chosen face on failure and cancels on background or ordinary close", async () => {
-  const { page, open, wx, alerts, requests } = harness();
-  const routes = [];
-  wx.navigateTo = options => routes.push(options);
-  await open(vouchers);
+test("a lost direct coupon response keeps the exact intent, separate from the one-coupon wallet", async () => {
+  const h = harness(), { page } = h;
+  const data = { ...vouchers, cartLimit: 20 };
+  await h.open(data);
   page.onItemTap(eventFor(voucher.id));
-  page.onFaceTap(face(88));
-  page.onOpenWallet();
-  page.onCloseItem();
-  page.onAfterItemLeave();
-  assert.equal(routes.length, 1);
-  routes[0].fail();
-  routes[0].complete();
-  assert.equal(page.data.leavingForWallet, false);
-  assert.equal(page.data.selected.voucherAmount, 88);
-  assert.match(alerts[0], /打开失败/);
-  page.onCloseItem();
-  page.onAfterItemLeave();
-  assert.equal(page.data.selected, null);
-  assert.equal(routes.length, 1);
+  page.onFaceTap(face(10));
+  page.onQuantityStep(step(1));
+  page.onBuyNow();
+  const send = page.onRedeem();
+  const order = structuredClone(h.requests.at(-1).data);
+  page.onHide(); h.requests.at(-1).fail(); await send;
+  const wallet = harness(walletSource, h.storage);
+  await wallet.open(vouchers);
+  assert.equal(wallet.page.data.offers.some(o => o.retry), false);
+  await h.open(data);
   page.onItemTap(eventFor(voucher.id));
-  page.onFaceTap(face(50));
-  page.onOpenWallet();
-  page.onHide();
-  page.onAfterItemLeave();
-  assert.equal(page.data.leavingForWallet, false);
-  assert.equal(routes.length, 1);
-  assert.deepEqual(requests.map(request => request.method), ["GET"]);
+  assert.equal(page.data.selected.retry, true);
+  page.onFaceTap(face(1000));
+  page.onQuantityStep(step(-1));
+  page.onBuyNow();
+  const retry = page.onRedeem();
+  assert.deepEqual(structuredClone(h.requests.at(-1).data), order);
+  h.requests.at(-1).fail(); await tick();
+  h.reply({ ...data, redemptions: [
+    { ...issued, mutationId: order.mutationId + ":0", quantity: 1, voucherAmount: 10, points: 1000 }
+  ] });
+  await retry;
+  assert.equal(page.data.tab, "records");
+  assert.equal(h.storage.size, 1);
+  assert.match(page.data.notice, /已查到/);
+});
+
+test("zero stock stays visible, can be inspected, and cannot be bought or added", async () => {
+  const h = harness(), { page } = h;
+  const calendar = { ...product, name: "2027 海水鱼纪念钞台历", stock: 0, points: 2000, description: "含底座" };
+  await h.open({ ...mall, items: [voucher, calendar] });
+  page.onSearch(input("台历"));
+  assert.equal(page.data.items.length, 1);
+  page.onQuickAdd(eventFor(calendar.id)); page.onItemTap(eventFor(calendar.id));
+  assert.equal(page.data.selected.unitCost, "2,000");
+  assert.equal(page.data.selected.blocked, "暂无库存");
+  page.onBuyNow(); page.onAddCart(); await page.onRedeem();
+  assert.equal(page.data.cart.count, 0);
+  assert.equal(page.data.review, null);
+  page.onCloseItem(); page.onStockFilter();
+  assert.equal(page.data.items.length, 0);
+  assert.equal(postCount(h), 0);
 });
 
 test("unrecognized or duplicate voucher merchandise fails closed, a single price can be selected directly", async () => {

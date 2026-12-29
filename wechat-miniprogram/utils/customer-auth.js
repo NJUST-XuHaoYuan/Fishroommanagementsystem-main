@@ -39,7 +39,7 @@ function request(path, method = "GET", data, authenticated = false) {
   return new Promise((resolve, reject) => wx.request({
     url: buildUrl(`/api/mini/${path}`), method, data, timeout: 12000,
     header: { "Content-Type": "application/json", Accept: "application/json",
-      ...(path === "points-shop" && method === "GET" ? { "X-Fishroom-Shop": "catalog-v2" } : {}),
+      ...(shop && !wallet ? { "X-Fishroom-Shop": "catalog-v3" } : {}),
       ...(path === "membership" && method === "GET" ? { "X-Fishroom-Membership": "summary-v1" } : {}),
       ...(session ? { Authorization: `Bearer ${session.token}` } : {}) },
     success(response) {
@@ -185,8 +185,9 @@ function redeemPoints(order) {
 
 function redeemCart(order) {
   return submitShopOrder(order, {
-    lines: order.lines.map(({ itemId, revision, variantName, quantity }) => ({
-      itemId, revision, quantity, ...(variantName !== undefined ? { variantName } : {})
+    lines: order.lines.map(({ itemId, revision, variantName, voucherAmount, quantity }) => ({
+      itemId, revision, quantity, ...(variantName !== undefined ? { variantName } : {}),
+      ...(voucherAmount !== undefined ? { voucherAmount } : {})
     }))
   });
 }

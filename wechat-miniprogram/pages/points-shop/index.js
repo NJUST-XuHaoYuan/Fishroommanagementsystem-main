@@ -4,8 +4,7 @@ const { readTickets, newTicket, clearTicket, saveTicket, validId, integer } = re
 const { returnToParent, getNavigationMetrics } = require("../../utils/navigation");
 
 const basket = require("../../utils/points-cart");
-const { numberText } = basket;
-const voucherFaces = [1000, 500, 200, 100, 88, 50, 10];
+const { numberText, faces: voucherFaces } = basket;
 const notePath = amount => "/assets/vouchers-v1/" + amount + ".jpg";
 const imagePath = "/api/mini/points-shop/images/";
 function productMedia(item, faces) {
@@ -18,7 +17,7 @@ function productMedia(item, faces) {
   return { photos: paths.map(path => buildUrl(path)), banknote: !!paper.length && paper.includes(paths[0]) };
 }
 const filters = { sort: 0, query: "", categoryIndex: 0, stockOnly: false, enoughOnly: false };
-const empty = { ...filters, points: null, items: [], categories: [], hasFilters: false, records: [], status: "", selected: null, review: null, leavingForWallet: false, cart: null, cartError: "", notice: "", error: "" };
+const empty = { ...filters, points: null, items: [], categories: [], hasFilters: false, records: [], status: "", selected: null, review: null, cart: null, cartError: "", notice: "", error: "" };
 const statusNames = { pending: "待发放", fulfilled: "已发放", cancelled: "已取消" };
 const statusOptions = Object.entries(statusNames).map(([value, label]) => ({ value, label }));
 const notify = title => wx.showToast({ title, icon: "none" });
@@ -28,6 +27,17 @@ const timeText = value => {
   const stamp = Date.parse(value);
   return Number.isFinite(stamp) ? new Date(stamp + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ") : "";
 };
+
+function delivery(rows) {
+  const count = rows.filter(row => row.voucherAmount).length;
+  return !count ? "regular" : count === rows.length ? "digital" : "mixed";
+}
+
+function submitted(mode) {
+  if (mode === "digital") return "兑换成功，代金券已存入「我的券包」";
+  if (mode === "mixed") return "代金券已到账，其余商品由客服确认领取方式";
+  return "兑换已提交，可在「我的兑换」查看进度";
+}
 
 function pricedItem(item, available, selection = {}, retry = false) {
   const { variantName, quantity = 1 } = selection;
@@ -41,7 +51,8 @@ function pricedItem(item, available, selection = {}, retry = false) {
   const choose = item.variants.length > 1 && !retry;
   const fromPrice = item.voucherAmounts ? !face && item.voucherAmounts.length > 1 : choose && item.variants.some(v => v.stock && v.points > price);
   let blocked = "";
-  if (!optionStock) blocked = "已兑完";
+  if (!optionStock) blocked = "暂无库存";
+  else if (item.voucherAmounts && !face) blocked = "请选择面额";
   else if (!quantity) blocked = "请输入兑换数量";
   else if (quantity > maxQuantity) blocked = "本次最多兑换 " + maxQuantity + " 件";
   else if (difference < 0) blocked = "还差 " + numberText(-difference) + " 积分";
@@ -50,7 +61,7 @@ function pricedItem(item, available, selection = {}, retry = false) {
     ...(variant ? { variantName: variant.name } : {}),
     ...(face ? { voucherAmount: face } : {}),
     caption: item.voucherAmounts ? (item.voucherAmounts.length === 1 ? item.voucherAmounts[0] + " 元" : item.voucherAmounts.length + " 种面额") + " · 即时到账"
-      : choose ? item.variants.length + " 种规格可选" : variant ? variant.name : item.description === item.name ? "" : item.description,
+      : choose ? item.variants.length + " 种规格可选" : variant ? variant.name : item.description === item.name ? "" : item.description.split(/\r?\n/, 1)[0],
     unitCost: numberText(price), points, cost: numberText(points), after: numberText(Math.max(0, difference))
   };
 }
@@ -109,15 +120,18 @@ function shopData(result) {
     }, result.points, { variantName: first?.name });
   });
   const byId = new Map(items.map(item => [item.id, item]));
-  const records = result.redemptions.filter(r => r?.voucherAmount === undefined).map(record => {
+  const records = result.redemptions.filter(r => r?.voucherAmount === undefined || r.mutationId?.includes(":")).map(record => {
     if (!record || !validId(record.id) || typeof record.itemName !== "string" || !integer(record.points)
       || !record.points || !Object.prototype.hasOwnProperty.call(statusNames, record.status)) throw invalid;
     const item = byId.get(record.itemId);
-    const image = item && (record.itemName === item.name || record.itemName.startsWith(item.name + " · ")
+    const face = record.voucherAmount;
+    if (face !== undefined && (!voucherFaces.includes(face) || record.points !== face * 100 ||
+      record.status !== "fulfilled" || record.quantity !== 1 || record.variantName !== undefined)) throw invalid;
+    const image = face ? buildUrl(notePath(face)) : item && (record.itemName === item.name || record.itemName.startsWith(item.name + " · ")
       || record.itemName.startsWith(item.name + " × ")) ? item.image : "";
     return {
       itemId: item?.id || "", image, id: record.id, itemName: record.itemName, cost: numberText(record.points), status: record.status,
-      label: statusNames[record.status], time: timeText(record.createdAt), completed: timeText(record.completedAt),
+      voucherAmount: face || 0, label: face ? "已发至券包" : statusNames[record.status], time: timeText(record.createdAt), completed: timeText(record.completedAt),
       note: typeof record.note === "string" ? record.note.trim() : ""
     };
   });
@@ -127,8 +141,9 @@ function shopData(result) {
 
 function canRetry(item, ticket) {
   const { voucherAmount, variantName, quantity = 1 } = ticket;
-  return !item.voucherAmounts && voucherAmount === undefined && integer(quantity) && quantity >= 1 && quantity <= 99
-    && (item.variants.length ? item.variants.some(v => v.name === variantName) : variantName === undefined);
+  if (!integer(quantity) || quantity < 1 || quantity > 99) return false;
+  if (item.voucherAmounts) return item.voucherAmounts.includes(voucherAmount) && variantName === undefined;
+  return voucherAmount === undefined && (item.variants.length ? item.variants.some(v => v.name === variantName) : variantName === undefined);
 }
 
 Page({
@@ -167,14 +182,18 @@ Page({
       const key = "marineforest.shop.v1:" + getApiBaseUrl() + ":" + bindingKey;
       const limit = integer(result.cartLimit) ? Math.min(result.cartLimit, 20) : 0;
       const cartKey = "marineforest.cart.v1:" + getApiBaseUrl() + ":" + bindingKey;
-      this.context = { key, memberNo, bindingKey, available: result.points, catalog: shop.items, media,
+      // Wallet-only single-coupon retries retain the previous key and protocol.
+      const voucherKey = key + ":shop-vouchers";
+      this.context = { key, voucherKey, memberNo, bindingKey, available: result.points, catalog: shop.items, media,
         records: shop.records, cartKey, limit, pending: null };
-      for (const ticket of readTickets(key)) {
-        if (ticket.voucherAmount !== undefined) continue;
-        const confirmed = result.redemptions.some(entry => entry.mutationId === ticket.mutationId);
+      const direct = readTickets(key).filter(t => t.voucherAmount === undefined);
+      const coupons = readTickets(voucherKey).filter(t => t.voucherAmount !== undefined);
+      for (const ticket of [...direct, ...coupons]) {
+        const slot = ticket.voucherAmount !== undefined ? ticket.mutationId + ":0" : ticket.mutationId;
+        const confirmed = result.redemptions.some(entry => entry.mutationId === slot);
         const unchanged = shop.items.find(item => item.id === ticket.itemId && item.revision === ticket.revision);
         if (confirmed || !unchanged || !canRetry(unchanged, ticket)) {
-          clearTicket(key, ticket);
+          clearTicket(ticket.voucherAmount !== undefined ? voucherKey : key, ticket);
           this.setData({ tab: "records" });
           notice = confirmed ? "已查到上次的兑换记录" : "商品已变动，请先核对上次的兑换记录";
         } else {
@@ -260,13 +279,15 @@ Page({
     if (!selected) return;
     const photos = this.context.media.get(selected.id) || [];
     const faces = selected.voucherAmounts?.map(amount => ({ amount, value: numberText(amount), cost: numberText(amount * 100) })) || [];
-    const item = faces.length === 1 ? pricedItem(selected, this.context.available, { voucherAmount: faces[0].amount }) : selected;
-    this.setData({ selected: { ...item, photos, photoIndex: 0, faces } });
+    const item = faces.length === 1 && !selected.retry
+      ? pricedItem(selected, this.context.available, { voucherAmount: faces[0].amount }) : selected;
+    const photoIndex = item.voucherAmount ? Math.max(0, photos.indexOf(buildUrl(notePath(item.voucherAmount)))) : 0;
+    this.setData({ selected: { ...item, photos, photoIndex, faces } });
   },
   onPhotoChange(event) {
     const selected = this.data.selected;
     const current = event.detail.current;
-    if (selected && !this.data.leavingForWallet && selected.id === event.currentTarget.dataset.id && integer(current)
+    if (selected && !selected.retry && !this.data.review && !this.sending && selected.id === event.currentTarget.dataset.id && integer(current)
       && current < selected.photos.length && selected.photoIndex !== current && event.detail.source === "touch") {
       // A deliberate swipe to another printed denomination must not leave an
       // old amount on the confirmation button. Custom artwork is display only.
@@ -280,33 +301,19 @@ Page({
   onFaceTap(event) {
     const item = this.data.selected;
     const voucherAmount = Number(event.currentTarget.dataset.amount);
-    if (!this.context || !item?.voucherAmounts?.includes(voucherAmount) || this.sending || this.hidden || this.data.leavingForWallet) return;
+    if (!this.context || !item?.voucherAmounts?.includes(voucherAmount) || this.sending || this.hidden
+        || item.retry || this.data.review || item.voucherAmount === voucherAmount) return;
     const selected = pricedItem(item, this.context.available, { voucherAmount });
     const slide = item.photos.indexOf(buildUrl(notePath(voucherAmount)));
     if (slide >= 0) selected.photoIndex = slide;
     this.setData({ selected });
   },
-  onOpenWallet() {
-    const { selected: item, leavingForWallet } = this.data;
-    if (!this.context || leavingForWallet || this.openingWallet || this.sending || this.hidden || item?.blocked ||
-        !item?.voucherAmounts?.includes(item.voucherAmount)) return;
-    // Finish closing the page-container before the wallet opens its own sheet.
-    // Keep the selection intact so a failed navigation can reopen this detail.
-    this.setData({ leavingForWallet: true });
-  },
-  onAfterItemLeave() {
-    const { selected: item, leavingForWallet } = this.data;
-    if (!leavingForWallet || !item || !this.context || this.hidden || this.openingWallet) return;
-    // Pass only product metadata. The wallet refreshes binding, balance,
-    // revision and stock, then requires a separate explicit confirmation.
+  onViewWallet() {
+    if (!this.context || this.hidden || this.sending || this.openingWallet || this.data.review || this.data.selected) return;
     this.openingWallet = true;
     wx.navigateTo({
-      url: "/pages/vouchers/index?from=shop&itemId=" + item.id + "&revision=" + item.revision + "&amount=" + item.voucherAmount,
-      fail: () => {
-        if (this.hidden || !this.data.leavingForWallet) return;
-        this.setData({ leavingForWallet: false });
-        notify("券包打开失败，请重试");
-      },
+      url: "/pages/vouchers/index?from=shop",
+      fail: () => notify("券包打开失败，请重试"),
       complete: () => { this.openingWallet = false; }
     });
   },
@@ -319,9 +326,9 @@ Page({
   },
   updateQuantity(quantity) {
     const item = this.data.selected;
-    if (!this.context || !item || this.data.review || this.sending || item.retry || item.voucherAmounts || !item.optionStock
+    if (!this.context || !item || this.data.review || this.sending || item.retry || (item.voucherAmounts && !item.voucherAmount) || !item.optionStock
       || !integer(quantity) || quantity > 99) return;
-    this.setData({ selected: pricedItem(item, this.context.available, { variantName: item.variantName, quantity }) });
+    this.setData({ selected: pricedItem(item, this.context.available, { variantName: item.variantName, voucherAmount: item.voucherAmount, quantity }) });
   },
   onQuantityStep(event) {
     const item = this.data.selected;
@@ -334,7 +341,7 @@ Page({
     this.updateQuantity(/^\d{1,2}$/.test(value) ? Number(value) : 0);
   },
   onCloseItem() {
-    if (!this.sending && !this.data.leavingForWallet && (this.data.review || this.data.selected)) {
+    if (!this.sending && (this.data.review || this.data.selected)) {
       this.setData({ review: null, selected: null });
     }
   },
@@ -379,7 +386,8 @@ Page({
   onAddCart() { this.addItem(this.data.selected); },
   addItem(item) {
     const { cart, review } = this.data;
-    if (!this.context || !item || item.voucherAmounts || item.retry || !cart || cart.retry || review || this.sending || this.hidden) return;
+    if (!this.context || !item || item.retry || !cart || cart.retry || review || this.sending || this.hidden) return;
+    if (item.voucherAmounts && !item.voucherAmount) return notify("请选择面额");
     if (!item.quantity || item.quantity > item.maxQuantity) return notify(item.blocked || "请核对数量");
     try {
       const rows = basket.add(this.context, cart, item);
@@ -409,15 +417,18 @@ Page({
     const { cart, selected, review } = this.data;
     if (!this.context || this.sending || !cart || cart.blocked || selected || review || this.hidden) return;
     const { total, after, quantity, retry } = cart;
-    this.setData({ review: { cart: true, retry, rows: cart.rows.filter(row => row.checked), total, after, quantity } });
+    const rows = cart.rows.filter(row => row.checked);
+    this.setData({ review: { cart: true, retry, rows, total, after, quantity, delivery: delivery(rows) } });
   },
   onBuyNow() {
     const { selected: item, review, cart, cartError } = this.data;
-    if (!this.context || !item || item.voucherAmounts || item.blocked || this.sending || this.hidden || review) return;
+    if (!this.context || !item || item.blocked || this.sending || this.hidden || review) return;
     if (cart?.retry || cartError) return notify("请先核对上次的购物车兑换");
-    const { name, image, variantName, id, quantity, unitCost, cost, after, retry } = item;
-    const row = { key: id, itemId: id, name, image, quantity, unitCost, cost, variantName: variantName || "" };
-    this.setData({ review: { cart: false, retry, rows: [row], quantity, total: cost, after } });
+    const { name, voucherAmount, variantName, id, quantity, unitCost, cost, after, retry } = item;
+    const image = basket.thumbnail(this.context, item, voucherAmount);
+    const row = { key: id, itemId: id, name, image, quantity, unitCost, cost,
+      ...(variantName ? { variantName } : {}), ...(voucherAmount ? { voucherAmount } : {}) };
+    this.setData({ review: { cart: false, retry, rows: [row], quantity, total: cost, after, delivery: delivery([row]) } });
   },
   async submitCart(account, review) {
     let ticket;
@@ -427,15 +438,10 @@ Page({
     }
     this.sending = true;
     this.setData({ submitting: true });
-    let notice = "兑换已提交，客服将与你确认领取方式", tab = "records";
+    let notice = submitted(review.delivery), tab = "records";
     try {
       const result = await auth.redeemCart({ ...ticket, memberNo: account.memberNo, bindingKey: account.bindingKey });
-      if (!Array.isArray(result?.redemptions) || result.redemptions.length !== review.rows.length
-        || result.redemptions.some((record, index) => {
-          const row = review.rows[index];
-          return !validId(record?.id) || record.itemId !== row.itemId || record.voucherAmount !== undefined
-            || record.quantity !== row.quantity || record.variantName !== row.variantName || record.points !== row.amount;
-        })) throw new Error();
+      if (!basket.verifyReceipts(review.rows, result?.redemptions)) throw new Error();
       basket.finish(account, ticket, true);
     } catch (error) {
       if (rejected(error)) {
@@ -458,15 +464,16 @@ Page({
     const review = this.data.review;
     if (!account || !review || this.sending || this.hidden) return;
     if (review.cart) return this.submitCart(account, review);
-    if (!item || item.voucherAmounts || item.blocked || this.data.cart?.retry || this.data.cartError) return;
-    const tickets = readTickets(account.key);
+    if (!item || item.blocked || this.data.cart?.retry || this.data.cartError) return;
+    const key = item.voucherAmount ? account.voucherKey : account.key;
+    const tickets = readTickets(key);
     const previous = tickets.find(t => t.itemId === item.id && t.revision === item.revision);
-    if ((item.retry && !previous) || (previous && (previous.voucherAmount !== undefined
+    if ((item.retry && !previous) || (previous && (previous.voucherAmount !== item.voucherAmount
       || previous.variantName !== item.variantName || (previous.quantity ?? 1) !== item.quantity))) {
       return this.reload("请重新核对兑换记录");
     }
     const ticket = previous || newTicket(item);
-    try { saveTicket(account.key, ticket); }
+    try { saveTicket(key, ticket); }
     catch (_) {
       wx.showToast({ title: "无法保存兑换请求，请清理存储空间后重试", icon: "none" });
       return;
@@ -476,15 +483,21 @@ Page({
     let notice;
     let records = true;
     try {
-      const result = await auth.redeemPoints({ ...ticket, memberNo: account.memberNo, bindingKey: account.bindingKey });
-      if (!validId(result?.redemption?.id) || result.redemption.itemId !== item.id || result.redemption.points !== item.points
-        || result.redemption.voucherAmount !== undefined || result.redemption.variantName !== item.variantName
-        || (result.redemption.quantity ?? 1) !== item.quantity) throw new Error();
-      clearTicket(account.key, ticket);
-      notice = "兑换已提交，可在「我的兑换」查看进度";
+      const order = { ...ticket, memberNo: account.memberNo, bindingKey: account.bindingKey };
+      if (item.voucherAmount) {
+        const result = await auth.redeemCart({ ...order, lines: [{ ...ticket, quantity: item.quantity }] });
+        if (!basket.verifyReceipts(review.rows, result?.redemptions)) throw new Error();
+      } else {
+        const result = await auth.redeemPoints(order);
+        if (!validId(result?.redemption?.id) || result.redemption.itemId !== item.id || result.redemption.points !== item.points
+          || result.redemption.voucherAmount !== undefined || result.redemption.variantName !== item.variantName
+          || (result.redemption.quantity ?? 1) !== item.quantity) throw new Error();
+      }
+      clearTicket(key, ticket);
+      notice = submitted(review.delivery);
     } catch (error) {
       if (rejected(error)) {
-        clearTicket(account.key, ticket);
+        clearTicket(key, ticket);
         records = false;
         notice = error.message || "兑换未成功，请核对商品与积分";
       } else {

@@ -180,6 +180,15 @@ test("pending orders preserve delivery blocks while invalid block data cannot tu
   order.points = 8800;
   await assert.rejects(requestShop(current, signal), /商城数据不完整/);
   assert.equal((await requestShop(wallet, signal)).redemptions[0].voucherAmount, 88);
+  order.status = "fulfilled";
+  order.completedAt = order.createdAt;
+  delete order.blockReason;
+  assert.equal((await requestShop(current, signal)).redemptions[0].voucherAmount, 88);
+  order.usedAt = order.createdAt;
+  order.orderNo = "TEST";
+  await assert.rejects(requestShop(current, signal), /商城数据不完整/);
+  delete order.usedAt;
+  delete order.orderNo;
   order.blockReason = 0;
   await assert.rejects(requestShop(wallet, signal), /商城数据不完整/);
 });
@@ -211,7 +220,7 @@ test("combined catalog reads one voucher, limits artwork URLs and saves to the s
   const data = { ok: true, canManage: true, items: [item, voucher], redemptions: [] };
   t.mock.method(globalThis, "fetch", async (url, init) => { calls.push({ url, init }); return Response.json(data); });
   assert.deepEqual((await requestShop(current, signal)).items, data.items);
-  assert.equal(calls[0].init.headers["X-Fishroom-Shop"], "catalog-v2");
+  assert.equal(calls[0].init.headers["X-Fishroom-Shop"], "catalog-v3");
   await requestShop(current, signal, { kind: "item", body: { ...fields, voucherAmounts: [10, 88], mutationId: "x" } });
   assert.equal(calls[1].url, "/api/customers/vouchers/items");
   assert.equal(calls[1].init.method, "POST");

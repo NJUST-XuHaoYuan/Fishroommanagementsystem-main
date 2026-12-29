@@ -2,12 +2,14 @@
 // live on the device. Rehydrate all display values from a fresh bound shop response.
 const { validId, integer, newMutationId } = require("./exchange-tickets");
 const numberText = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-const sku = line => line.itemId + ":" + (line.variantName || "");
-const fields = ({ itemId, variantName, quantity, revision }) => ({
-  itemId, revision, quantity, ...(variantName ? { variantName } : {})
+const faces = [1000, 500, 200, 100, 88, 50, 10];
+const sku = line => line.itemId + (line.voucherAmount ? ":face:" + line.voucherAmount : ":spec:" + (line.variantName || ""));
+const fields = ({ itemId, variantName, voucherAmount, quantity, revision }) => ({
+  itemId, revision, quantity, ...(variantName ? { variantName } : {}), ...(voucherAmount ? { voucherAmount } : {})
 });
 const validLine = line => line && typeof line === "object" && validId(line.itemId) && integer(line.revision) && line.revision > 0
   && integer(line.quantity) && line.quantity >= 1 && line.quantity <= 99
+  && (line.voucherAmount === undefined || (faces.includes(line.voucherAmount) && line.variantName === undefined))
   && (line.variantName === undefined || (typeof line.variantName === "string" &&
     line.variantName.trim().length && Array.from(line.variantName).length <= 30));
 const validList = (rows, limit) => Array.isArray(rows) && rows.length <= limit &&
@@ -36,21 +38,29 @@ function matches(rows, lines) {
     sku(row) === sku(lines[i]) && row.revision === lines[i].revision && row.quantity === lines[i].quantity);
 }
 
+function thumbnail(account, item, face) {
+  if (!item) return "";
+  if (!face || !item.banknote) return item.image;
+  return account.media.get(item.id)?.find(path => path.endsWith("/" + face + ".jpg")) || item.image;
+}
+
 function snapshot(account, lines, pending = null) {
-  const catalog = new Map(account.catalog.filter(item => !item.voucherAmounts).map(item => [item.id, item]));
+  const catalog = new Map(account.catalog.map(item => [item.id, item]));
   const rows = lines.map(line => {
     const item = catalog.get(line.itemId);
     const variant = item?.variants.find(option => option.name === line.variantName);
-    const missing = !item || (item.variants.length ? !variant : line.variantName !== undefined);
+    const face = line.voucherAmount;
+    const missing = !item || (item.voucherAmounts ? !item.voucherAmounts.includes(face)
+      : face !== undefined || (item.variants.length ? !variant : line.variantName !== undefined));
     const stock = missing ? 0 : variant ? variant.stock : item.stock;
-    const price = missing ? 0 : variant ? variant.points : item.basePoints;
+    const price = missing ? 0 : face ? face * 100 : variant ? variant.points : item.basePoints;
     const changed = !!item && item.revision !== line.revision;
     const max = stock ? Math.min(stock, 99, Math.floor(1000000 / price)) : 0;
     const quantity = line.quantity;
     const reason = !item ? "已下架" : missing ? "原规格已下架" : !stock ? "已兑完"
       : item.retry ? "请先核对上次兑换" : quantity > max ? "最多可兑 " + max + " 件" : "";
     return { ...fields(line), key: sku(line), revision: item?.revision ?? line.revision,
-      name: item?.name || "商品已下架", image: item?.image || "", missing, reason, changed,
+      name: item?.name || "商品已下架", image: thumbnail(account, item, face), missing, reason, changed,
       checked: !reason && !changed && !!line.checked, stock, max, price,
       amount: price * quantity, unitCost: numberText(price), cost: numberText(price * quantity) };
   });
@@ -64,13 +74,17 @@ function snapshot(account, lines, pending = null) {
 function totals(rows, available) {
   const quantity = rows.reduce((n, row) => n + row.quantity, 0);
   const cost = rows.reduce((n, row) => n + row.amount, 0);
-  const blocked = !quantity ? "请选择商品" : cost > 1000000 ? "单次最多使用 100 万积分"
+  // All denominations draw from the same stock. Unchecked rows do not reserve units.
+  const coupons = rows.filter(row => row.voucherAmount);
+  const count = coupons.reduce((n, row) => n + row.quantity, 0);
+  const blocked = !quantity ? "请选择商品" : count > coupons[0]?.stock ? "代金券合计最多可兑 " + coupons[0].stock + " 张"
+    : cost > 1000000 ? "单次最多使用 100 万积分"
     : cost > available ? "还差 " + numberText(cost - available) + " 积分" : "";
   return { quantity, total: numberText(cost), after: numberText(Math.max(0, available - cost)), blocked };
 }
 
-// A successful multi-line checkout produces one independently refundable
-// receipt per SKU. Never send a new request automatically on a network error.
+// A committed batch includes all its receipts. Never send a new request
+// automatically on a network error.
 function restore(account, receipts) {
   const { cartKey, limit } = account;
   let { rows, pending } = load(cartKey, limit);
@@ -97,9 +111,8 @@ function restore(account, receipts) {
 }
 
 function add(account, cart, item) {
-  if (item.voucherAmounts) throw new Error("请在我的券包确认兑换");
-  const row = { itemId: item.id, revision: item.revision, quantity: item.quantity,
-    ...(item.variantName ? { variantName: item.variantName } : {}), checked: true };
+  if (item.voucherAmounts && !item.voucherAmounts.includes(item.voucherAmount)) throw new Error("请选择面额");
+  const row = { ...fields({ ...item, itemId: item.id }), checked: true };
   const previous = cart.rows.find(r => r.key === sku(row));
   if (previous) row.quantity += previous.quantity;
   if (!previous && cart.rows.length >= account.limit) throw new Error("购物车已满，请先结算或移除商品");
@@ -135,4 +148,25 @@ function finish(account, ticket, success) {
   persist(account.cartKey, success ? current.rows.filter(r => !r.checked) : current.rows);
 }
 
-module.exports = { numberText, snapshot, restore, update, add, begin, finish };
+// Match every receipt before clearing a pending cart. One physical SKU is
+// delivered together, while individual vouchers can be used on separate orders.
+function verifyReceipts(rows, receipts) {
+  if (!Array.isArray(receipts)) return false;
+  let index = 0;
+  const ids = new Set();
+  for (const row of rows) {
+    const units = row.voucherAmount ? row.quantity : 1;
+    for (let i = 0; i < units; i++) {
+      const record = receipts[index++];
+      if (!validId(record?.id) || ids.has(record.id) || record.itemId !== row.itemId ||
+          record.voucherAmount !== row.voucherAmount || record.variantName !== row.variantName ||
+          record.quantity !== (row.voucherAmount ? 1 : row.quantity) ||
+          record.points !== (row.voucherAmount ? row.voucherAmount * 100 : row.amount) ||
+          (row.voucherAmount && record.status !== "fulfilled")) return false;
+      ids.add(record.id);
+    }
+  }
+  return index === receipts.length;
+}
+
+module.exports = { numberText, faces, thumbnail, snapshot, restore, update, add, begin, finish, verifyReceipts };

@@ -203,8 +203,11 @@ export function createMiniProgramAuth({ pool, appId = "", appSecret = "", identi
         if (url.search) throw new MiniAuthError(400, "积分商城请求格式不正确");
         const body = req.method === "POST" ? await readMembershipBody(req, readBody,
           path === "/api/mini/points-shop/redeem" ? 12288 : 2048) : null;
-        return reply(200, { ok: true, ...await pointsShop(current, body, path.startsWith("/api/mini/vouchers"),
-          path === "/api/mini/points-shop" && req.headers["x-fishroom-shop"] === "catalog-v2") });
+        const wallet = path.startsWith("/api/mini/vouchers");
+        const version = req.headers["x-fishroom-shop"];
+        const checkout = !wallet && version === "catalog-v3";
+        return reply(200, { ok: true, ...await pointsShop(current, body, wallet,
+          checkout || (!wallet && version === "catalog-v2"), checkout) });
       }
       if (profile && path === "/api/mini/profile" && ["GET", "POST"].includes(req.method)) {
         const current = await session(req);

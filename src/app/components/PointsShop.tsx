@@ -83,7 +83,8 @@ function ItemEditor({ item, categories, viewer, save, back }: {
       const detail = fields.voucherAmounts
         ? "可选面额为 " + [...fields.voucherAmounts].reverse().join("、") + " 元，每元 " + pointsPerYuan + " 积分，共可兑换 " + fields.stock + " 张。"
         : "「" + fields.name + "」将以 " + priceLabel(fields) + " 展示，共可兑换 " + fields.stock + " 件。";
-      if (fields.enabled && !confirmWrite(item?.voucherAmounts ? "保存并在商城和券包开放兑换？" : "保存并上架商品？", detail)) return;
+      const title = !fields.stock ? "上架展示，暂不开放兑换？" : item?.voucherAmounts ? "保存并在商城和券包开放兑换？" : "保存并上架商品？";
+      if (fields.enabled && !confirmWrite(title, detail)) return;
       if (item?.voucherAmounts && item.enabled && !fields.enabled &&
           !confirmWrite("确认下架代金券？", "商城和券包将同时停止新兑换。已到账的券仍可使用。")) return;
       setError("");
@@ -110,7 +111,7 @@ function ItemEditor({ item, categories, viewer, save, back }: {
     </label>
     {item?.voucherAmounts && <fieldset className="min-w-0">
       <legend>可兑换面额</legend>
-      <p className="mt-1 text-xs leading-5 text-muted-foreground">每 1 元抵用金额需 {pointsPerYuan} 积分，所有面额共用库存。</p>
+      <p className="mt-1 text-xs leading-5 text-muted-foreground">每 1 元面额需 {pointsPerYuan} 积分，所有面额共享库存。支持加入购物车，确认兑换后逐张存入会员券包。</p>
       <div className="mt-2 grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 md:grid-cols-4 md:gap-3">
         {[...voucherOptions].reverse().map(amount => <label key={amount}
           className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-md border px-3 py-2 tabular-nums has-checked:border-primary has-checked:bg-accent/40">
@@ -254,7 +255,7 @@ function ItemRow({ item, viewer, canManage, edit, save }: {
     </div>
     <div className="col-span-2 flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums md:col-span-1 md:gap-x-5">
       <span className="font-semibold md:min-w-28 md:text-right">{priceLabel(item)}</span>
-      <span className="text-xs text-muted-foreground md:min-w-24">库存 {number.format(item.stock)} {item.voucherAmounts ? "张" : "件"}</span>
+      <span className="text-xs text-muted-foreground md:min-w-24">库存 {number.format(item.stock)} {item.voucherAmounts ? "张" : "件"}{item.enabled && !item.stock ? " · 仅展示" : ""}</span>
       <span className="text-xs text-muted-foreground md:min-w-16">排序 {item.sortOrder}</span>
     </div>
     {canManage && <div className="col-span-2 flex justify-end gap-2 md:col-span-1">
@@ -297,7 +298,7 @@ function VoucherOverview({ item, canManage, edit }: { item: ShopItem; canManage:
   </section>;
 }
 
-function RedemptionRow({ order, review }: { order: Redemption; review: (action: ReviewAction) => void }) {
+function RedemptionRow({ order, review, wallet }: { order: Redemption; wallet: boolean; review: (action: ReviewAction) => void }) {
   return <li className="grid min-w-0 gap-3 py-4 text-sm [overflow-wrap:anywhere] sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
     <div className="flex min-w-0 items-center gap-3">
       {order.voucherAmount && <div className="w-20 shrink-0 sm:w-32"><VoucherPicture amount={order.voucherAmount} /></div>}
@@ -321,7 +322,7 @@ function RedemptionRow({ order, review }: { order: Redemption; review: (action: 
     {order.status === "pending" ? <div className="flex items-center justify-end gap-2">
       <Button size="sm" variant="ghost" className={buttonSize} onClick={() => review("cancelled")}>取消兑换</Button>
       <Button size="sm" className={buttonSize} onClick={() => review("fulfilled")}>核对发放</Button>
-    </div> : <span className="text-sm text-muted-foreground">{order.usedAt ? "已抵扣" : order.voucherAmount && order.status === "fulfilled" ? "可使用" : states[order.status]}</span>}
+    </div> : <span className="text-sm text-muted-foreground">{order.usedAt ? "已抵扣" : order.voucherAmount && order.status === "fulfilled" ? (wallet ? "可使用" : "已发至券包") : states[order.status]}</span>}
   </li>;
 }
 
@@ -477,7 +478,7 @@ export function PointsShop({ customers, wallet = false }: { customers: Customer[
           {total ? <ul className="divide-y border-t">
             {itemsTab ? items.slice(0, limit).map(item => <ItemRow key={item.id} item={item} viewer={viewer} canManage={canManage} save={save}
               edit={() => setPanel({ kind: "item", item })} />)
-              : orders.slice(0, limit).map(order => <RedemptionRow key={order.id} order={order} review={action => setPanel({ kind: "review", action, order })} />)}
+              : orders.slice(0, limit).map(order => <RedemptionRow wallet={wallet} key={order.id} order={order} review={action => setPanel({ kind: "review", action, order })} />)}
           </ul> : <div className="grid justify-items-center gap-3 border-t px-4 py-10 text-center text-sm text-muted-foreground">
             <ShoppingBag aria-hidden className="size-7" />
             <span>{term || category ? "没有找到匹配的结果" : itemsTab ? "商城还没有商品" : status === "pending" ? "暂时没有待发放的兑换" : "暂无相关兑换记录"}</span>

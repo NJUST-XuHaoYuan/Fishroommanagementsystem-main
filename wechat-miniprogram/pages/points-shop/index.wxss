@@ -157,11 +157,23 @@
   background: var(--brand-soft);
 }
 .single .shop-photo { padding-top: 75%; }
-.shop-image, .photo-fallback, .sold-label { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.shop-image, .photo-fallback { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .photo-fallback { margin: auto; width: 34px; height: 34px; opacity: .46; }
-.sold-label { display: flex; align-items: center; justify-content: center; background: rgba(11, 20, 38, .56); color: #fff; font-size: 16px; font-weight: 600; }
+.sold-label {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .95);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
 .card-copy { padding: var(--card-inset) var(--card-inset) 0; }
 .item-name { font-size: 15px; font-weight: 600; line-height: 1.45; color: var(--ink); word-break: break-word; }
+.card-copy .item-name { text-wrap: balance; }
 .item-intro { margin: 5px 0 0; color: var(--muted); line-height: 18px; font-size: 12px; font-weight: 400; }
 .card-footer {
   display: flex;
@@ -549,12 +561,21 @@
 .paper-photo .shop-image, .paper-back { position: absolute; width: 85%; height: 64%; inset: 0; margin: auto; }
 .paper-photo .paper-back { transform: translate(3%, -13%) rotate(8deg); }
 .paper-photo .paper-front { transform: translate(-2%, 11%) rotate(-6deg); }
-.shop .face-link text { font-size: 27px; font-weight: 400; line-height: 1; color: var(--brand-dark); margin-top: -3px; }
+.shop .record-wallet {
+  margin: 0 0 0 auto;
+  padding: 0;
+  width: auto;
+  min-height: 44px;
+  font-size: 14px;
+  color: var(--brand-dark);
+  background: transparent;
+}
 .detail-photo.detail-paper { height: min(56vw, 33vh, 342px); }
 .detail-slides { height: 100%; width: 100%; }
 .detail-slides .detail-image { height: calc(100% - 26px); }
 .detail-paper .detail-image { width: calc(100% - 2 * var(--gutter)); margin: 0 auto; }
-.face-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 2px; }
+.face-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 10px; }
+.voucher-copy { background: var(--surface); padding: 14px var(--gutter); margin: 0 0 10px; }
 .shop .face-options .spec-option { width: 100%; padding: 8px 3px; align-items: center; }
 .face-options .spec-price { font-size: 11px; }
 @media (min-width: 375px) {

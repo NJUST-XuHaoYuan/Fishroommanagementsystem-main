@@ -191,23 +191,23 @@ export function normalizeShopItem(body) {
     gallery: normalizeGallery(body.gallery), mutationId: body.mutationId };
 }
 
-function normalizeRedemption(body) {
+function normalizeRedemption(body, voucherLine = false) {
   fields(body, ["itemId", "revision", "mutationId", "memberNo", "bindingKey", "voucherAmount", "variantName", "quantity"]);
   const quantity = body.quantity === undefined ? 1 : body.quantity;
   if (!inRange(quantity, 1, 99)) fail(400, "每次可兑换 1 至 99 件");
   if (body.variantName !== undefined) string(body.variantName, 30, "规格名称", true);
-  if (body.voucherAmount !== undefined && (!VOUCHER_AMOUNTS.includes(body.voucherAmount) || quantity !== 1 || body.variantName !== undefined)) {
-    fail(400, "请选择一种面额，每次兑换一张抵扣券");
+  if (body.voucherAmount !== undefined && (!VOUCHER_AMOUNTS.includes(body.voucherAmount) || (!voucherLine && quantity !== 1) || body.variantName !== undefined)) {
+    fail(400, voucherLine ? "请选择有效的代金券面额" : "请选择一种面额，每次兑换一张抵扣券");
   }
   if (!valid(uuid, body.itemId) || !inRange(body.revision, 1, 2147483647) || !valid(ticket, body.mutationId) ||
     !valid(/^MF\d{8}$/, body.memberNo) || !valid(/^[a-f0-9]{64}$/, body.bindingKey)) fail(400, "兑换信息不完整，请刷新后重试");
   return { ...body, quantity };
 }
 
-// The legacy single-item and wallet requests keep their wire format. A basket
-// cannot contain a voucher, a duplicate SKU or a client-supplied price.
+// The legacy single-item and wallet endpoints keep their wire format. The v3
+// shop uses lines for both buy-now vouchers and mixed carts. Never trust prices.
 const CART_LIMIT = 20;
-function normalizeCheckout(body, wallet) {
+function normalizeCheckout(body, wallet, voucherCheckout) {
   if (body?.lines === undefined) {
     const line = normalizeRedemption(body);
     if ((line.voucherAmount !== undefined) !== wallet) {
@@ -221,21 +221,20 @@ function normalizeCheckout(body, wallet) {
     fail(400, "购物车一次可结算 1 至 " + CART_LIMIT + " 种商品规格");
   }
   const seen = new Set();
-  const lines = body.lines.map(value => {
-    fields(value, ["itemId", "revision", "variantName", "quantity"]);
-    const line = normalizeRedemption({ ...value, mutationId, memberNo, bindingKey });
-    const key = JSON.stringify([line.itemId, line.variantName]);
+  const allowed = ["itemId", "revision", "variantName", "quantity"];
+  if (voucherCheckout) allowed.push("voucherAmount");
+  const lines = body.lines.flatMap(value => {
+    fields(value, allowed);
+    const line = normalizeRedemption({ ...value, mutationId, memberNo, bindingKey }, voucherCheckout);
+    const key = JSON.stringify([line.itemId, line.variantName, line.voucherAmount]);
     if (seen.has(key)) fail(400, "相同商品规格请合并数量");
     seen.add(key);
-    return line;
+    // The wallet and order picker identify a single usable coupon by receipt ID.
+    // Split only after the per-SKU quantity and duplicate checks. Preserve order.
+    return line.voucherAmount === undefined ? [line]
+      : Array.from({ length: line.quantity }, () => ({ ...line, quantity: 1 }));
   });
   return { mutationId, memberNo, bindingKey, cart: true, lines };
-}
-
-// Colons are not valid in a single redemption key. Probe all possible slots,
-// even if a retry asks for fewer lines, to detect truncated/reordered replays.
-function cartKeys(id) {
-  return Array.from({ length: CART_LIMIT }, (_, i) => id + ":" + i);
 }
 
 function samePurchase(row, line, customerId, memberNo) {
@@ -282,7 +281,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
 
   async function items(client, staff, wallet, catalog = false) {
     // Older clients cannot display vouchers in the general list. Only opt-in
-    // clients see the unified catalog. Checkout and receipt scopes stay separate.
+    // clients see the unified catalog. v3 additionally supports voucher checkout.
     const { rows } = await client.query(`SELECT i.id, name, category, description, points, stock, enabled,
         sort_order, revision, image_id, voucher_amounts, variants,
         ARRAY(SELECT g.image_id FROM mini_points_shop_gallery g
@@ -402,9 +401,11 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
 
   async function checkout(client, request, memberInfo, points, wallet) {
     const { customerId, memberNo, bindingRevision } = memberInfo;
-    const slots = cartKeys(request.mutationId);
+    // A committed basket always has contiguous slots starting at zero. Include
+    // one extra to catch truncated replays, plus the legacy single-request key.
+    const slots = Array.from({ length: request.lines.length + 1 }, (_, i) => request.mutationId + ":" + i);
     const candidates = [request.mutationId, ...slots];
-    const keys = request.cart ? slots.slice(0, request.lines.length) : [request.mutationId];
+    const keys = request.cart ? slots.slice(0, -1) : [request.mutationId];
     const { rows: prior } = await client.query(`SELECT * FROM mini_points_redemptions
       WHERE state_id=$1 AND mutation_id=ANY($2::text[])`, [stateId, candidates]);
     const result = (rows, points) => request.cart
@@ -445,26 +446,25 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     if (total > MAX_UNITS) fail(400, "单次兑换不能超过 100 万积分，请减少数量");
     if (points < total) fail(409, "可用积分不足，请刷新后查看");
 
-    // Existing staff actions continue to fulfill or cancel each SKU independently.
+    // Physical SKUs remain individually fulfillable. Each voucher is issued now.
     // A failed line, write or COMMIT rolls back the entire reservation and ledger.
     for (const item of locked) await persistStock(client, item);
-    const receipts = [];
-    for (const entry of entries) {
-      const { rows: [row] } = await client.query(`INSERT INTO mini_points_redemptions
-        (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision,voucher_amount,variant_name,quantity,
-         status,completed_at,handled_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-          CASE WHEN $14 THEN 'fulfilled' ELSE 'pending' END,
-          CASE WHEN $14 THEN clock_timestamp() END, CASE WHEN $14 THEN '系统自动发放' END) RETURNING *`,
-      [stateId, entry.id, entry.key, customerId, memberNo, entry.itemId, entry.name, entry.revision, entry.cost, bindingRevision,
-        entry.amount, entry.variant, entry.quantity, wallet]);
-      receipts.push(row);
-    }
-    return result(receipts, points - total);
+    const { rows: receipts } = await client.query(`INSERT INTO mini_points_redemptions
+      (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision,
+       voucher_amount,variant_name,quantity,status,completed_at,handled_by)
+      SELECT $1,x.id,x.key,$2,$3,x."itemId",x.name,x.revision,x.cost,$4,x.amount,x.variant,x.quantity,
+        CASE WHEN x.amount IS NOT NULL THEN 'fulfilled' ELSE 'pending' END,
+        CASE WHEN x.amount IS NOT NULL THEN clock_timestamp() END,
+        CASE WHEN x.amount IS NOT NULL THEN '系统自动发放' END
+      FROM jsonb_to_recordset($5::jsonb) AS x(id uuid,key text,"itemId" uuid,name text,revision int,
+        cost int,amount int,variant text,quantity int) RETURNING *`,
+    [stateId, customerId, memberNo, bindingRevision, JSON.stringify(entries)]);
+    const byKey = new Map(receipts.map(row => [row.mutation_id, row]));
+    return result(keys.map(key => byKey.get(key)), points - total);
   }
 
-  async function customer(current, body, wallet = false, catalog = false) {
-    const request = body === null ? null : normalizeCheckout(body, wallet);
+  async function customer(current, body, wallet = false, catalog = false, voucherCheckout = false) {
+    const request = body === null ? null : normalizeCheckout(body, wallet, voucherCheckout);
     return transaction({ write: Boolean(request), staff: false }, async (client, state) => {
       const memberInfo = await member(client, state, current);
       const { customerId, memberNo, bindingKey } = memberInfo;
@@ -482,8 +482,9 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
             AND (r.member_no=$3 OR (r.status='fulfilled' AND u.used_at IS NULL))
           ORDER BY r.created_at DESC, r.id`, [stateId, customerId, memberNo])
           : await client.query(`SELECT * FROM mini_points_redemptions
-          WHERE state_id=$1 AND customer_id=$2 AND member_no=$3 AND voucher_amount IS NULL
-          ORDER BY created_at DESC, id LIMIT 100`, [stateId, customerId, memberNo]);
+          WHERE state_id=$1 AND customer_id=$2 AND member_no=$3
+            AND (voucher_amount IS NULL OR ($4 AND mutation_id LIKE '%:%' AND status='fulfilled'))
+          ORDER BY created_at DESC, id LIMIT 100`, [stateId, customerId, memberNo, voucherCheckout]);
         return { points, memberNo, bindingKey, ...(wallet ? {} : { cartLimit: CART_LIMIT }), items: await items(client, false, wallet, catalog),
           redemptions: rows.map(r => r.member_no === memberNo ? { ...redemption(r), mutationId: r.mutation_id }
             : { ...redemption(r), note: "" }) };
@@ -549,16 +550,19 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     [stateId, id, body.action, actor.name || actor.username, String(actor.id), note]);
   }
 
-  async function list(client, state, canManage, wallet, actor, catalog) {
+  async function list(client, state, canManage, wallet, actor, version) {
+    const catalog = version === "catalog-v2" || version === "catalog-v3";
+    const shopReceipts = !wallet && version === "catalog-v3";
     const sites = wallet && (canManage || ["create", "update", "delete"].some(action => hasPermission(actor, "orders", action)))
       ? visibleSiteIdsForAccount(actor, state) : [];
     const { rows } = await client.query(`SELECT r.*,u.used_at,
         CASE WHEN u.site_id=ANY($3::text[]) THEN u.order_no ELSE '' END AS order_no FROM (
         (SELECT * FROM mini_points_redemptions WHERE state_id=$1 AND (voucher_amount IS NOT NULL)=$2 AND status='pending')
-        UNION ALL (SELECT * FROM mini_points_redemptions WHERE state_id=$1 AND (voucher_amount IS NOT NULL)=$2 AND status<>'pending'
+        UNION ALL (SELECT * FROM mini_points_redemptions WHERE state_id=$1 AND status<>'pending'
+          AND ((voucher_amount IS NOT NULL)=$2 OR ($4 AND status='fulfilled' AND mutation_id LIKE '%:%'))
           ORDER BY completed_at DESC LIMIT 200)
-      ) r LEFT JOIN mini_voucher_usages u ON u.state_id=r.state_id AND u.redemption_id=r.id AND u.released_at IS NULL
-      ORDER BY (r.status='pending') DESC,COALESCE(r.completed_at,r.created_at) DESC,r.id`, [stateId, wallet, sites]);
+      ) r LEFT JOIN mini_voucher_usages u ON $2 AND u.state_id=r.state_id AND u.redemption_id=r.id AND u.released_at IS NULL
+      ORDER BY (r.status='pending') DESC,COALESCE(r.completed_at,r.created_at) DESC,r.id`, [stateId, wallet, sites, shopReceipts]);
     const names = new Map();
     const blocks = await fulfillmentBlocks(client, state, rows);
     for (const c of state.customers ?? []) if (c?.id) names.set(c.id, names.has(c.id) ? "" : c.name);
@@ -613,7 +617,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
           const actor = req.auth.account;
           const admin = authorize(actor);
           if (picture) return image(client, path.slice(prefix.length + "/images/".length), true);
-          if (!input) return list(client, state, admin, wallet, actor, req.headers["x-fishroom-shop"] === "catalog-v2");
+          if (!input) return list(client, state, admin, wallet, actor, req.headers["x-fishroom-shop"]);
           if (saveItem) await save(client, input, actor);
           else await review(client, state, decision[1], input, actor, wallet);
           return {};

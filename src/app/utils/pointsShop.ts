@@ -167,7 +167,7 @@ export async function requestShop(viewer: ShopSession, signal: AbortSignal, chan
   const path = change?.kind === "item" ? "/items" : change ? "/redemptions/" + encodeURIComponent(change.id) + "/review" : "";
   const wallet = viewer.wallet || (change?.kind === "item" && !!change.body.voucherAmounts);
   const response = await fetch((wallet ? "/api/customers/vouchers" : base) + path, {
-    method: change ? "POST" : "GET", headers: change ? authJsonHeaders() : { ...authHeaders(), "X-Fishroom-Shop": "catalog-v2" },
+    method: change ? "POST" : "GET", headers: change ? authJsonHeaders() : { ...authHeaders(), "X-Fishroom-Shop": "catalog-v3" },
     body: change ? JSON.stringify(change.body) : undefined, cache: "no-store", signal, redirect: "error",
   });
   const body = await response.json().catch(() => null);
@@ -179,7 +179,8 @@ export async function requestShop(viewer: ShopSession, signal: AbortSignal, chan
   if (change) return null;
   if (typeof body.canManage !== "boolean" || !Array.isArray(body.items) || !body.items.every((item: ShopItem) => validItem(item) && (!viewer.wallet || !!item.voucherAmounts))
     || body.items.filter((item: ShopItem) => item.voucherAmounts).length > 1
-    || !Array.isArray(body.redemptions) || !body.redemptions.every((r: Redemption) => validRedemption(r) && !!r.voucherAmount === !!viewer.wallet)) {
+    || !Array.isArray(body.redemptions) || !body.redemptions.every((r: Redemption) => validRedemption(r)
+      && (viewer.wallet ? !!r.voucherAmount : !r.voucherAmount || (r.status === "fulfilled" && !r.usedAt)))) {
     throw new Error("商城数据不完整，请重新加载。");
   }
   return { items: body.items, redemptions: body.redemptions, canManage: body.canManage };
