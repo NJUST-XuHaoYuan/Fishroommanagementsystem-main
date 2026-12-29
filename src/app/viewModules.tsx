@@ -41,6 +41,7 @@ function viewModule<T extends ComponentType<any>>(load: () => Promise<T>) {
 }
 
 export const Dashboard = viewModule(() => import("./components/Dashboard").then(m => m.Dashboard));
+export const StaffScheduleView = viewModule(() => import("./components/StaffScheduleView").then(m => m.StaffScheduleView));
 export const MobileWorkbenchView = viewModule(() => import("./components/MobileWorkbenchView").then(m => m.MobileWorkbenchView));
 export const SpeciesView = viewModule(() => import("./components/SpeciesView").then(m => m.SpeciesView));
 export const ProductsView = viewModule(() => import("./components/ProductsView").then(m => m.ProductsView));
@@ -62,6 +63,7 @@ export const PublicCatalogPage = viewModule(() => import("./components/PublicCat
 
 const modules: Partial<Record<ViewKey, { preload(): Promise<unknown> }>> = {
   dashboard: Dashboard,
+  staffSchedule: StaffScheduleView,
   workbench: MobileWorkbenchView,
   species: SpeciesView,
   products: ProductsView,
@@ -86,6 +88,7 @@ const modules: Partial<Record<ViewKey, { preload(): Promise<unknown> }>> = {
 
 export function preloadView(view: ViewKey, mobile: boolean) {
   if (mobile && view === "finance") return;
+  if (mobile && view === "staffSchedule") return;
   if (!mobile && ["workbench", "workbenchInventory", "workbenchSales"].includes(view)) return;
   void modules[view]?.preload();
 }

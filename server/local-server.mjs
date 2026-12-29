@@ -44,6 +44,7 @@ import { normalizeLegacyDouyinOrderRequest } from "./order-source-compat.mjs";
 import { assertOrderBusinessMutationOwner, isOrderBusinessMutationOwner } from "./order-mutation-ownership.mjs";
 import { createPurchaseBatchHandler, assertPurchaseBatchCostingPatch } from "./purchase-batch-api.mjs";
 import { BATCH_RECEIVED_IDS_SQL, batchEditLocksForResponse } from "./purchase-batch-access-projection.mjs";
+import { createScheduleHandler, STAFF_SCHEDULE_SCHEMA, startScheduleRollover } from "./staff-schedule.mjs";
 import { configureStateConnection, lockOrderEdit, lockPersonnelEdit, readInboxCounts, readOrderPanel, readPersonalOrderTasks, readShippingPanel, saveFulfillmentEdit, saveOrderEdit, stateProjection } from "./state-projection.mjs";
 import { personalOrderTasks } from "./personal-order-tasks.mjs";
 import { initializeOnce, migrateCoreUploads, readStartupSection, updateStartupSection } from "./startup-state.mjs";
@@ -9158,6 +9159,7 @@ async function initializeSchema() {
       await revisionMigrationClient.query(
         "SELECT pg_advisory_xact_lock(hashtext('fishroom'), hashtext('app_state_revision_v1'))"
       );
+      await revisionMigrationClient.query(STAFF_SCHEDULE_SCHEMA);
       await revisionMigrationClient.query("CREATE SEQUENCE IF NOT EXISTS app_state_revision_seq");
       await revisionMigrationClient.query(`
         CREATE TABLE IF NOT EXISTS app_state (
@@ -9372,6 +9374,11 @@ async function initializeSchema() {
     else await pool.query(STORED_VALUE_SCHEMA + POINTS_SHOP_SCHEMA + DAILY_CHECKIN_SCHEMA);
     await backfillCustomerApprovals(pool, stateId, Boolean(miniProgramAppId));
 }
+
+const handleSchedule = createScheduleHandler({
+  pool, stateId, refreshAuth: refreshLockedMutationAuth, sendJson,
+  readJson: req => readMembershipBody(req, readBody, 32 * 1024),
+});
 
 const handleStoredValue = createStoredValueHandler({
   pool, stateId, hasPermission: hasModulePermission, refreshAuth: refreshLockedMutationAuth, sendJson,
@@ -9780,7 +9787,7 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  if (url.pathname === "/api/orders/my-tasks" || url.pathname === "/api/dashboard-summary" || url.pathname === "/api/dashboard-focus" || url.pathname === "/api/stock/loss-price" ||
+  if (url.pathname === "/api/schedule" || url.pathname === "/api/orders/my-tasks" || url.pathname === "/api/dashboard-summary" || url.pathname === "/api/dashboard-focus" || url.pathname === "/api/stock/loss-price" ||
       url.pathname === "/api/shipments/fulfillment-correction" ||
       url.pathname === "/api/batches/detail" || url.pathname === "/api/batches/fish-history" || url.pathname === "/api/batches/order-detail" ||
       url.pathname === "/api/orders/new-customer/linked-detail" || url.pathname === "/api/public-catalog/stock-options" ||
@@ -9881,6 +9888,7 @@ async function handleApi(req, res, url) {
     req.auth = auth;
   }
 
+  if (await handleSchedule(req, res, url)) return;
   if (await handleStoredValue(req, res, url)) return;
   if (await pointsShop.handle(req, res, url, true)) return;
   if (await handleCustomerService(req, res, url)) return;
@@ -19024,10 +19032,12 @@ server.listen(port, host, () => {
     void ensureSchema().catch(error => console.error("[startup]", diagnosticCode(error)));
   }
   if (process.env.FISHROOM_DISABLE_BACKGROUND_TASKS === "true") {
-    console.log("本地测试环境：已关闭订单自动流转和凭证草稿定时清理");
+    console.log("本地测试环境：已关闭订单自动流转、每周排休和凭证草稿定时清理");
     return;
   }
   scheduleAutomaticOrderTransitions();
+  startScheduleRollover({ pool, stateId, ensureSchema,
+    report: error => console.error("[schedule-rollover]", diagnosticCode(error)) });
   // A bounded, dedicated cleanup never touches normal uploads or submitted proof.
   const evidenceCleanupTimer = setInterval(() => {
     void cleanupNewCustomerEvidenceDrafts().catch(() => undefined);

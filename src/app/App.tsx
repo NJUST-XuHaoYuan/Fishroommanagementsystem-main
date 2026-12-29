@@ -1,6 +1,7 @@
 import {
   Dashboard,
   MobileWorkbenchView,
+  StaffScheduleView,
   SpeciesView,
   ProductsView,
   TankGroupsView,
@@ -119,6 +120,7 @@ const VIEW_STATE_KEYS: Record<ViewKey, PersistedKey[]> = {
   workbenchSales: ["systemSettings", "orders", "customers", "customerSources", "stock", "products", "species", "tankGroups", "shipments", "personnel"],
   workbenchInventory: ["species", "products", "tankGroups", "batches", "stock", "orders", "shipments"],
   notifications: [],
+  staffSchedule: [],
   species: ["species", "speciesCategories", "speciesCategoryMajorMap", "products"],
   categorySettings: ["species", "speciesCategories", "speciesCategoryMajorMap"],
   products: ["species", "products", "productOrigins"],
@@ -810,6 +812,10 @@ function AdminApp() {
   useEffect(() => {
     viewRef.current = view;
   }, [view]);
+
+  useEffect(() => {
+    if (isMobileWorkbench && view === "staffSchedule") setView("dashboard");
+  }, [isMobileWorkbench, view]);
 
   const hasLoadedKeys = (keys: PersistedKey[]) =>
     keys.every((key) => loadedKeys.has(key));
@@ -2386,6 +2392,7 @@ function AdminApp() {
     }
     switch (view) {
       case "dashboard":  return <Dashboard key={taskReadingCache.current.key} onOpenOrder={requestOpenOrder} taskReading={taskReadingCache.current.value} />;
+      case "staffSchedule": return isMobileWorkbench ? null : <StaffScheduleView key={currentUserKey} />;
       case "notifications": return <NotificationCenterView readingState={notificationReadingCache.current.value} onOpenOrder={requestOpenOrder} onOpenFinance={isMobileWorkbench ? undefined : requestOpenFinanceOrder} financeOnDesktopOnly={isMobileWorkbench} />;
       case "species":    return <SpeciesView />;
       case "products":   return <ProductsView />;

@@ -14,6 +14,7 @@ import {
   Fish,
   PackageSearch,
   CalendarCheck,
+  CalendarDays,
   HeartPulse,
   Boxes,
   ArchiveX,
@@ -58,6 +59,7 @@ export type ViewKey =
   | "workbenchSales"
   | "workbenchInventory"
   | "notifications"
+  | "staffSchedule"
   | "species"
   | "products"
   | "tankGroups"
@@ -240,6 +242,8 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
         ? "工作台"
       : view === "notifications"
         ? "站内信中心"
+      : view === "staffSchedule"
+        ? "排班与计划"
       : view === "profile"
         ? "个人中心"
       : view === "permissions"
@@ -259,7 +263,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
   const currentSection =
     view === "dashboard"
       ? null
-      : view === "notifications"
+      : view === "notifications" || view === "staffSchedule"
         ? null
       : view === "profile"
         ? null
@@ -318,6 +322,14 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
           </span>
           <NotificationNavBadge unreadCount={notificationUnreadCount} />
         </button>
+        {!isMobile && <button
+          onClick={() => navigate("staffSchedule")}
+          aria-current={view === "staffSchedule" ? "page" : undefined}
+          className={navButtonClass(view === "staffSchedule")}
+        >
+          <CalendarDays className="size-4 shrink-0" />
+          <span>排班与计划</span>
+        </button>}
         {NAV.filter((section) => section.title !== "财务管理" || (!isMobile && canSeeFinance)).map((section) => {
           return (
             <div key={section.title} className="fishroom-nav-section">
@@ -495,7 +507,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
               <SaveStatus saveStatus={saveStatus} />
             </div>
             {view !== "catalogManagement" && <AIAssistantPanel />}
-            <label className="fishroom-control relative flex max-w-[34vw] items-center gap-2 rounded-lg border px-3 text-sm text-muted-foreground">
+            {view !== "staffSchedule" && <label className="fishroom-control relative flex max-w-[34vw] items-center gap-2 rounded-lg border px-3 text-sm text-muted-foreground">
               <MapPin className="size-4 shrink-0 text-primary" />
               <span className="hidden shrink-0 lg:inline">当前场地</span>
               <select
@@ -510,7 +522,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
                 ))}
               </select>
               <ChevronDown className="pointer-events-none absolute right-2.5 size-4" />
-            </label>
+            </label>}
           </div>
         </header>
         <div

@@ -7,25 +7,30 @@ const source = await readFile(new URL("./local-server.mjs", import.meta.url), "u
 const listenSource = source.slice(source.lastIndexOf("server.listen(port, host, () => {"));
 
 function invokeStartup(flag) {
-  const calls = { orders: 0, timers: [], messages: [] };
+  const calls = { orders: 0, rosters: 0, timers: [], messages: [] };
   new Function("server", "process", "console", "port", "host", "pgConfig", "scheduleAutomaticOrderTransitions", "setInterval",
-    "cleanupNewCustomerEvidenceDrafts", "cleanupPaymentEvidenceDrafts", "pool", "stateId", "uploadDir", listenSource)(
+    "cleanupNewCustomerEvidenceDrafts", "cleanupPaymentEvidenceDrafts", "pool", "stateId", "uploadDir", "startScheduleRollover", "ensureSchema", listenSource)(
     { listen: (_port, _host, callback) => callback() }, { env: { FISHROOM_DISABLE_BACKGROUND_TASKS: flag } },
     { log: message => calls.messages.push(message) }, 8787, "127.0.0.1", { database: "fishroom_test" },
     () => { calls.orders += 1; }, (callback, delay) => { calls.timers.push({ callback, delay }); return { unref() {} }; },
     async () => {}, async () => {}, {}, "main", "/private/local-test-uploads",
+    ({ stateId, ensureSchema }) => {
+      assert.equal(stateId, "main");
+      assert.equal(typeof ensureSchema, "function");
+      calls.rosters += 1;
+    }, async () => {},
   );
   return calls;
 }
 
-test("explicit local-test flag starts neither the automatic order scheduler nor evidence cleanup timer", () => {
-  const calls = invokeStartup("true"); assert.equal(calls.orders, 0); assert.deepEqual(calls.timers, []);
-  assert.ok(calls.messages.some(message => message.includes("已关闭订单自动流转和凭证草稿定时清理")));
+test("explicit local-test flag disables automatic orders, weekly roster rollover and evidence cleanup", () => {
+  const calls = invokeStartup("true"); assert.equal(calls.orders, 0); assert.equal(calls.rosters, 0); assert.deepEqual(calls.timers, []);
+  assert.ok(calls.messages.some(message => message.includes("已关闭订单自动流转、每周排休和凭证草稿定时清理")));
 });
 
 test("unset or false local-test flag preserves ordinary production scheduling", () => {
   for (const flag of [undefined, "false"]) {
-    const calls = invokeStartup(flag); assert.equal(calls.orders, 1); assert.equal(calls.timers.length, 1);
+    const calls = invokeStartup(flag); assert.equal(calls.orders, 1); assert.equal(calls.rosters, 1); assert.equal(calls.timers.length, 1);
     assert.equal(calls.timers[0].delay, 30 * 60 * 1000);
   }
 });
