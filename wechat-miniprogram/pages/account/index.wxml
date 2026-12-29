@@ -48,60 +48,62 @@
         <view class="member-card">
           <view wx:if="{{membership.memberNo}}" class="member-number">
             <view class="number-line">
-              <text>会员编号</text>
+              <text class="member-number-label">会员编号</text>
               <text user-select="{{true}}">{{membership.memberNo}}</text>
             </view>
             <button class="copy-number" size="mini" bindtap="onCopyMemberNo" disabled="{{copyingMembershipCode}}"
               aria-label="复制会员编号 {{membership.memberNo}}">
-              <image src="/assets/mall-copy.svg" aria-hidden="true" />复制
+              <image class="number-copy-icon" src="/assets/mall-copy.svg" aria-hidden="true" />复制
             </button>
           </view>
           <view wx:if="{{membership.storedBalanceText}}" class="stored-balance">
             <text>储值余额</text><text class="stored-amount">{{membership.storedBalanceText}}</text>
           </view>
           <view class="points-summary {{membership.pointsText.length > 14 ? 'long-number' : ''}}">
-            <view class="balance-figure">
-              <view class="balance-caption">当前积分</view>
-              <view class="points-total" style="--digits: {{membership.pointsText.length || 1}};">{{membership.pointsText}} <text>分</text></view>
-            </view>
-            <button class="ledger-link" size="mini" bindtap="onHistoryTap" disabled="{{savingProfile || checkingIn}}">
-              <text>积分记录</text><view class="row-arrow" aria-hidden="true"></view>
+            <button class="balance-figure" size="mini" bindtap="onHistoryTap" disabled="{{savingProfile || checkingIn}}"
+              aria-label="当前积分 {{membership.pointsText}} 分，查看积分记录">
+              <view class="balance-caption">当前积分<view class="balance-detail">明细<view class="row-arrow" aria-hidden="true"></view></view></view>
+              <view class="points-total" style="--digits: {{membership.pointsText.length || 1}};">{{membership.pointsText}} <text class="points-unit">分</text></view>
             </button>
+            <block wx:if="{{membership.checkIn}}">
+              <view wx:if="{{checkingIn || checkInError}}" class="checkin-state" role="status">
+                <text wx:if="{{checkingIn}}">确认中…</text>
+                <button wx:else class="checkin-retry" size="mini" bindtap="onCheckInTap" disabled="{{savingProfile || busy}}">
+                  <text>重新查询</text><text class="checkin-hint">{{checkInError}}</text>
+                </button>
+              </view>
+              <view wx:elif="{{membership.checkIn.limited}}" class="checkin-state" role="status">
+                <text>今日已签</text><text class="checkin-hint">{{membership.checkIn.hint}}</text>
+              </view>
+              <button wx:elif="{{membership.checkIn.claimed}}" class="checkin-status" size="mini" bindtap="onOpenCheckIn"
+                disabled="{{savingProfile || busy}}" aria-label="今日已签，已连签 {{membership.checkIn.days}} 天，{{membership.checkIn.hint}}，查看签到规则">
+                <view class="checkin-streak"><view class="checkin-tick" aria-hidden="true"></view>已连签 {{membership.checkIn.days}} 天</view>
+                <view class="checkin-hint">{{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view></view>
+              </button>
+              <view wx:else class="checkin-actions">
+                <button class="checkin-claim" size="mini" bindtap="onCheckInTap" disabled="{{savingProfile || busy}}"
+                  aria-label="签到领 {{membership.checkIn.reward}} 分">
+                  <view class="claim-label"><image class="claim-icon" src="/assets/checkin-calendar.svg" aria-hidden="true" />签到 +{{membership.checkIn.reward}} 分</view>
+                </button>
+                <button class="checkin-info" size="mini" bindtap="onOpenCheckIn" disabled="{{savingProfile || busy}}"
+                  aria-label="查看签到规则和奖励进度">
+                  {{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view>
+                </button>
+              </view>
+            </block>
           </view>
         </view>
         <view class="member-links">
           <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{savingProfile || checkingIn}}">
-            <image src="/assets/mall-bag.svg" aria-hidden="true" />
+            <image class="shop-link-icon" src="/assets/mall-bag.svg" aria-hidden="true" />
             <text>积分商城</text><view class="row-arrow" aria-hidden="true"></view>
           </button>
           <button class="shop-link" size="mini" bindtap="onVouchersTap" disabled="{{savingProfile || checkingIn}}">
-            <image src="/assets/mall-tickets.svg" aria-hidden="true" />
+            <image class="shop-link-icon" src="/assets/mall-tickets.svg" aria-hidden="true" />
             <text>我的券包</text>
             <text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text>
             <view class="row-arrow" aria-hidden="true"></view>
           </button>
-        </view>
-      </view>
-      <view wx:if="{{membership.checkIn}}" class="daily">
-        <view class="daily-row">
-          <view class="daily-copy">
-            <view class="daily-title" role="heading">每日签到<text wx:if="{{membership.checkIn.days && !checkInError && !membership.checkIn.limited}}" class="streak">已连签 {{membership.checkIn.days}} 天</text></view>
-            <view class="daily-hint" role="status">{{checkInError || membership.checkIn.hint}}</view>
-          </view>
-          <button wx:if="{{checkingIn || checkInError || (!membership.checkIn.claimed && !membership.checkIn.limited)}}"
-            class="claim" size="mini" bindtap="onCheckInTap" disabled="{{checkingIn || savingProfile || busy}}">
-            {{checkingIn ? '确认中…' : checkInError ? '重新查询' : '签到领 ' + membership.checkIn.reward + ' 分'}}
-          </button>
-          <view wx:else class="claimed" role="status">
-            <view class="stamp-tick" aria-hidden="true"></view><text>今日已签</text><text wx:if="{{!membership.checkIn.limited}}"> +{{membership.checkIn.reward}} 分</text>
-          </view>
-        </view>
-        <view wx:if="{{!checkInError && !membership.checkIn.limited}}" class="reward-track">
-          <view wx:for="{{membership.checkIn.steps}}" wx:key="amount" class="reward-step {{item.done ? 'earned' : item.current ? 'today' : ''}}"
-            aria-label="{{item.label + '，' + item.amount + ' 积分' + (item.done ? '，已领取' : item.current ? '，今日可领' : '')}}">
-            <text class="reward-label">{{item.label}}</text>
-            <view class="reward-value">+{{item.amount}}</view>
-          </view>
         </view>
       </view>
       <view class="profile-section">
@@ -209,4 +211,36 @@
     </view>
     <button wx:if="{{customer || checking}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
   </view>
+  <page-container wx:if="{{customer && !checking && membership && membership.status === 'active' && membership.checkIn}}"
+    show="{{checkInOpen}}" position="bottom" round="{{true}}" bind:leave="onCloseCheckIn">
+    <scroll-view wx:if="{{checkInOpen}}" scroll-y="{{true}}" class="checkin-scroll">
+      <view class="checkin-sheet">
+        <view class="reward-head">
+          <image class="reward-fish" src="/assets/shop-017.jpg" mode="widthFix" aria-hidden="true" />
+          <view role="heading" class="reward-title">每日签到</view>
+          <button class="reward-close" size="mini" bindtap="onCloseCheckIn" aria-label="关闭签到详情">
+            <view class="reward-cross" aria-hidden="true"></view>
+          </button>
+          <view wx:if="{{membership.checkIn.days}}" class="reward-streak">已连签 <text class="reward-days">{{membership.checkIn.days}}</text> 天</view>
+          <view wx:else class="reward-streak">首次签到</view>
+          <view class="reward-preview">
+            <text class="reward-phrase">今天 +{{membership.checkIn.reward}} 分</text>
+            <text class="reward-phrase">明天 +{{membership.checkIn.tomorrow}} 分</text>
+          </view>
+        </view>
+        <view class="reward-track">
+          <view wx:for="{{membership.checkIn.steps}}" wx:key="amount"
+            class="reward-step {{item.done ? 'earned' : ''}} {{item.current ? 'today' : ''}}"
+            aria-label="{{item.label + '，' + item.amount + ' 积分' + (item.current && !membership.checkIn.claimed ? '，今日可领' : item.done ? '，已领取' : '')}}">
+            <text class="reward-value">+{{item.amount}}</text>
+            <view class="reward-mark" aria-hidden="true"></view>
+            <text class="reward-label">{{item.label}}</text>
+          </view>
+        </view>
+        <view class="reward-note">每天签一次，按北京时间零点更新。奖励逐日翻倍，<text class="reward-phrase">第 6 天起</text>每天 32 分，漏签后从 1 分重新开始。</view>
+        <button wx:if="{{!membership.checkIn.claimed && !membership.checkIn.limited}}" class="account-primary"
+          bindtap="onCheckInTap" disabled="{{checkingIn || savingProfile || busy}}">签到领 {{membership.checkIn.reward}} 分</button>
+      </view>
+    </scroll-view>
+  </page-container>
 </view>

@@ -34,12 +34,13 @@ function checkInDisplay(value) {
     || typeof value.limited !== "boolean" || (value.claimed && (!value.days || value.limited))
     || !(value.limited ? value.reward === 0 : rewards.includes(value.reward)) || !rewards.includes(value.tomorrow)) return null;
   const { claimed, limited, days, reward, tomorrow } = value;
-  const hint = limited ? "同一微信每天可签一次" : claimed ? "明天可领 " + tomorrow + " 分"
-    : days >= 5 ? "已达上限，连签每天领 32 分" : "连续翻倍，每天最高 32 分";
+  const hint = limited ? "同一微信每天限签一次"
+    : claimed ? (days >= rewards.length ? "明天仍可领 " : "明天可领 ") + tomorrow + " 分"
+      : days ? "已连签 " + days + " 天" : "签到规则";
   return {
-    claimed, limited, days, reward, hint,
+    claimed, limited, days, reward, tomorrow, hint,
     steps: rewards.map((amount, i) => ({
-      amount, done: i < days, current: !limited && !claimed && amount === reward,
+      amount, done: i < days, current: !limited && amount === reward,
       label: i === 5 ? "第6天起" : "第" + (i + 1) + "天"
     }))
   };
@@ -80,18 +81,19 @@ Page({
     profileFields, ...emptyProfile,
     showCustomerTools, serviceWechatId, serviceName: "", personalService: false, copyingServiceWechat: false,
     customer: null, membership: null,
-    checking: true, checkingIn: false, checkInError: "", busy: false, applying: false, accepted: false, error: "",
+    checking: true, checkingIn: false, checkInOpen: false, checkInError: "", busy: false, applying: false, accepted: false, error: "",
     membershipError: "", ...emptyApplication(), copyingMembershipCode: false
   },
   onShow() { this._contactHidden = false; this.refreshAccount(); },
   async onPullDownRefresh() {
     try {
-      if (this.data.customer && !this.data.profileDraft) await this.refreshAccount();
+      if (this.data.customer && !this.data.profileDraft && !this.data.checkInOpen) await this.refreshAccount();
     } finally { wx.stopPullDownRefresh(); }
   },
   onHide() { this._contactHidden = true; this.stopCheckIn(); clearServiceContact(this); },
   onUnload() { this._contactHidden = true; this.stopCheckIn(); this._contactRequest = null; },
   onBackTap() {
+    if (this.data.checkInOpen) return this.onCloseCheckIn();
     if (this.data.savingProfile) return;
     this.confirmDiscard(() => returnToParent("pages/catalog/index"));
   },
@@ -225,7 +227,17 @@ Page({
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
   onHistoryTap() { this.openMemberPage("points-history", "积分记录"); },
+  onOpenCheckIn() {
+    const { customer, membership, checking, checkingIn, checkInError, savingProfile, busy } = this.data;
+    if (!customer || membership?.status !== "active" || !membership.checkIn || membership.checkIn.limited
+      || !this._daily || this._contactHidden || checking || checkingIn || checkInError || savingProfile || busy) return;
+    this.setData({ checkInOpen: true });
+  },
+  onCloseCheckIn() {
+    if (this.data.checkInOpen) this.setData({ checkInOpen: false });
+  },
   stopCheckIn() {
+    this.onCloseCheckIn();
     if (this._midnight) clearTimeout(this._midnight);
     this._midnight = this._daily = this._activityRequest = null;
   },
@@ -256,7 +268,8 @@ Page({
       this.setData({ "membership.checkIn": next, "membership.points": result.points,
         "membership.pointsText": formatPoints(result.points), checkInError: "" });
     };
-    this.setData({ checkingIn: true, checkInError: "" });
+    // Close the reward sheet on an explicit claim or a server-day refresh.
+    this.setData({ checkingIn: true, checkInOpen: false, checkInError: "" });
     try {
       if (submit) {
         try {
