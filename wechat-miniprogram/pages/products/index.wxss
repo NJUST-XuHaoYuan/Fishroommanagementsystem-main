@@ -57,7 +57,7 @@
   display: flex;
   align-items: center;
   min-height: 92px;
-  padding: 14px 136px 14px 0;
+  padding: 14px 0;
   border-top: 1px solid var(--engraving);
   border-bottom: var(--rule) solid var(--line);
   color: var(--engraving);
@@ -69,13 +69,30 @@
   overflow-wrap: anywhere;
 }
 .category-products { margin-top: 6px; color: var(--ink-soft); }
-.category-plate { position: absolute; top: 0; right: 0; bottom: 0; width: 130px; overflow: hidden; }
-/* Use the coral plate when the cover has no fish from this family. */
-.category-engraving { position: absolute; right: 0; bottom: 0; width: 340px; height: 481px; }
-.tang .category-engraving { top: -284px; width: 526px; height: 744px; transform: scaleX(-1); }
-.butterfly .category-engraving { top: 0; width: 400px; height: 566px; transform: scaleX(-1); }
-.angel .category-engraving { top: -9px; width: 393px; height: 556px; }
-.damsel .category-engraving { top: -236px; width: 530px; height: 750px; }
+.category-band.illustrated { padding-right: 142px; }
+.category-plate {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 132px;
+  height: 82px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  isolation: isolate;
+}
+.category-engraving {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--surface);
+}
+.category-engraving.face-left { transform: scaleX(-1); }
+
+/* Blue ink over the monochrome plate, with a plain black print as a fallback. */
+@supports (mix-blend-mode: screen) {
+  .category-plate { background: var(--engraving); }
+  .category-engraving { mix-blend-mode: screen; }
+}
 
 .search-box { margin: 16px 0 20px; }
 .product-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 0 0 14px; }
@@ -126,8 +143,8 @@
 @media (max-width: 359px) {
   .major-label, .category-products { gap: 3px 8px; font-size: 12px; }
   .major-label text + text::before, .category-products text + text::before { margin-right: 8px; }
-  .category-plate { width: 129px; }
-  .category-band { padding-right: 130px; }
+  .category-plate { width: 122px; height: 78px; }
+  .category-band.illustrated { padding-right: 130px; }
   .category-title { font-size: 24px; }
 }
 @media (min-width: 600px) {
