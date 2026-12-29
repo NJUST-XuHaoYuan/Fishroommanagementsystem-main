@@ -1,6 +1,7 @@
 import type { ViewKey } from "../components/Layout";
 
-export type LinkedOrderSourceView = Extract<ViewKey, "stockIn" | "daily" | "notifications" | "workbenchInventory">;
+export type LinkedOrderSourceView = Extract<ViewKey, "dashboard" | "stockIn" | "daily" | "notifications" | "workbenchInventory">;
+export type LinkedOrderTarget = "info" | "cashier" | "logistics" | "completion";
 
 type LinkedOrderNavigationInput = {
   orderId: string;
@@ -23,7 +24,7 @@ export function buildLinkedOrderNavigation(input: LinkedOrderNavigationInput): {
   const targetSiteId = (input.requestedSiteId ?? input.cachedOrderSiteId ?? input.activeSiteId).trim();
   if (!orderId || !targetSiteId || !input.canAccessSite(targetSiteId)) return null;
   const sourceView = input.sourceView;
-  const returnView = sourceView === "stockIn" || sourceView === "daily" ||
+  const returnView = sourceView === "dashboard" || sourceView === "stockIn" || sourceView === "daily" ||
     sourceView === "notifications" || sourceView === "workbenchInventory"
     ? sourceView
     : undefined;

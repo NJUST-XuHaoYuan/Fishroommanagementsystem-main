@@ -23,6 +23,7 @@ import { DashboardDateFilter, DashboardSalespersonFilter, type DashboardDateRang
 import { dashboardSalespersonChart, singleDaySalespersonOffsets, type DailySalespersonPoint, type SelectedDailySalespersonPoint } from "../utils/dashboardSalespeople";
 import { canAccessAdminDashboard, canAccessDashboard } from "../utils/dashboardAccess";
 import { PersonalCommissionDashboard } from "./PersonalCommissionDashboard";
+import { PersonalOrderTasks, type PersonalOrderProps } from "./PersonalOrderTasks";
 import { LossPriceEditor } from "./LossPriceEditor";
 import { applyLossPricingUpdate, type LossPricingSnapshot, type LossPricingUpdate } from "../utils/lossPricing";
 
@@ -964,12 +965,16 @@ function buildDocxFromJpegs(images: Array<{ bytes: Uint8Array; width: number; he
   return new Blob([zip], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
 }
 
-export function Dashboard() {
+export function Dashboard({ onOpenOrder, taskReading }: PersonalOrderProps) {
   const { state } = useStore();
   if (!canAccessDashboard(state.user)) return null;
-  return canAccessAdminDashboard(state.user)
+  const overview = canAccessAdminDashboard(state.user)
     ? <AdminDashboard />
     : <PersonalCommissionDashboard key={state.user?.username} />;
+  return <div className={canAccessAdminDashboard(state.user) ? "order-home" : "order-home order-home-personal"}>
+    <PersonalOrderTasks onOpenOrder={onOpenOrder} taskReading={taskReading} />
+    {overview}
+  </div>;
 }
 
 function AdminDashboard() {

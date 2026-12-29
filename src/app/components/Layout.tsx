@@ -296,7 +296,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
             className={navButtonClass(view === "dashboard")}
           >
             <LayoutDashboard className="size-4 shrink-0" />
-            <span>{user?.role === "admin" ? "首页概览" : "首页 · 我的提成"}</span>
+            <span>{user?.role === "admin" ? "首页概览" : "首页 · 待办与提成"}</span>
           </button>
         )}
         {isMobile && <button

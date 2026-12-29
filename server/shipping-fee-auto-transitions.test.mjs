@@ -137,7 +137,7 @@ function stateWithShipment(mode, {
   };
 }
 
-test("pending prepaid and free fees allow auto-delivery but defer auto-completion until recorded", () => {
+test("auto-delivery never closes prepaid or free orders, even after all fees have been recorded", () => {
   const clock = { today: "2026-10-23" };
   const applyAutomaticOrderTransitions = createAutomaticTransitions(clock);
 
@@ -159,9 +159,11 @@ test("pending prepaid and free fees allow auto-delivery but defer auto-completio
         actualShippingFee: 18.5,
       })),
     };
-    const completed = applyAutomaticOrderTransitions(feeRecordedState);
-    assert.equal(completed.summary.autoCompletedCount, 1);
-    assert.equal(completed.state.orders[0].status, "completed");
+    const result = applyAutomaticOrderTransitions(feeRecordedState);
+    assert.equal(result.summary.autoCompletedCount, 0);
+    assert.equal(result.changed, false);
+    assert.deepEqual(result.state.orders, feeRecordedState.orders);
+    assert.equal(result.state.orders[0].loyaltyCompletedAt, undefined);
 
     clock.today = "2026-10-23";
   }
@@ -204,7 +206,7 @@ test("packing workflow cannot auto-ship after three days without explicit staff 
   }
 });
 
-test("automatic batch skips each financial blocker and continues completing settled orders", () => {
+test("automatic batch leaves settled, outstanding and previously completed orders untouched", () => {
   const apply = createAutomaticTransitions({ today: "2026-10-27" });
   const state = stateWithShipment("collect", { shipmentStatus: "delivered" });
   const first = state.orders[0], shipment = { ...state.shipments[0], deliveredAt: "2026-10-20T10:00:00" };
@@ -220,12 +222,13 @@ test("automatic batch skips each financial blocker and continues completing sett
   ];
   state.shipments = state.orders.map(order => ({ ...shipment, id: `shipment-${order.id}`, orderId: order.id }));
   const result = apply(state);
-  assert.equal(result.summary.autoCompletedCount, 1);
+  assert.equal(result.summary.autoCompletedCount, 0);
+  assert.equal(result.changed, false);
   assert.deepEqual(result.state.orders.map(order => [order.id, order.status]), [
     ["unpaid", "shipped"], ["pending-payment", "shipped"], ["pending-proof", "shipped"],
-    ["pending-refund", "shipped"], ["overpaid", "shipped"], ["settled", "completed"], ["old-completed", "completed"],
+    ["pending-refund", "shipped"], ["overpaid", "shipped"], ["settled", "shipped"], ["old-completed", "completed"],
   ]);
   assert.deepEqual(result.state.orders.at(-1), state.orders.at(-1));
-  assert.ok(Date.parse(result.state.orders.find((order) => order.id === "settled").loyaltyCompletedAt));
+  assert.equal(result.state.orders.find((order) => order.id === "settled").loyaltyCompletedAt, undefined);
   assert.equal(result.state.orders.find((order) => order.id === "pending-refund").loyaltyCompletedAt, undefined);
 });

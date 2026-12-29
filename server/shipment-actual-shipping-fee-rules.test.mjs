@@ -85,6 +85,18 @@ test("plans a two-decimal update for exactly one visible prepaid express shipmen
   assert.equal(result.order, state.orders[0]);
 });
 
+test("recording legacy freight starts a clock, re-saving it unchanged does not reset that clock", () => {
+  const state = stateFixture();
+  const firstAt = "2026-12-22T08:00:00Z";
+  const first = plan(state, requestFixture(), { now: firstAt });
+  assert.equal(first.updatedShipment.actualShippingFeeRecordedAt, firstAt);
+  const next = { ...state, shipments: first.shipments };
+  const same = plan(next, requestFixture({ expectedActualShippingFee: 18.5 }), { now: "2026-12-29T08:00:00Z" });
+  assert.equal(same.updatedShipment.actualShippingFeeRecordedAt, firstAt);
+  const changed = plan(next, requestFixture({ actualShippingFee: 20, expectedActualShippingFee: 18.5 }), { now: "2026-12-29T08:00:00Z" });
+  assert.equal(changed.updatedShipment.actualShippingFeeRecordedAt, "2026-12-29T08:00:00Z");
+});
+
 test("fails closed when a shipment id is duplicated across sites", () => {
   const state = stateFixture();
   state.orders.push({

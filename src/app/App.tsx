@@ -45,7 +45,8 @@ import { Toaster } from "./components/ui/sonner";
 import { normalizePermissions, permissionStateForUser } from "./utils/permissions";
 import { resolveDashboardView } from "./utils/dashboardAccess";
 import { buildLinkedOrderNavigation } from "./utils/linkedOrderNavigation";
-import type { LinkedOrderSourceView } from "./utils/linkedOrderNavigation";
+import type { LinkedOrderSourceView, LinkedOrderTarget } from "./utils/linkedOrderNavigation";
+import type { OrderTaskReadingState } from "./utils/personalOrderTasks";
 import { buildFinanceOrderNavigation, financeNavigationViewerKey, type FinanceOrderOpenRequest } from "./utils/financeOrderNavigation";
 import { isViewStateReady } from "./utils/viewReadiness";
 import type { LoadedViewState } from "./utils/viewReadiness";
@@ -101,6 +102,7 @@ type BatchDetailRequest = { batchId: string; siteId: string };
 type OpenOrderRequest = {
   orderId: string;
   requestId: number;
+  target?: LinkedOrderTarget;
   returnView?: LinkedOrderSourceView;
   returnSiteId?: string;
 };
@@ -697,6 +699,11 @@ function AdminApp() {
   const notificationReadingCache = useRef({ context: notificationReadingContext, value: createNotificationReadingState() });
   if (notificationReadingCache.current.context !== notificationReadingContext) {
     notificationReadingCache.current = { context: notificationReadingContext, value: createNotificationReadingState() };
+  }
+  // Remember navigation only, never order data. Re-read the list when the detail closes.
+  const taskReadingCache = useRef<{ context: string; key: number; value: OrderTaskReadingState }>({ context: notificationReadingContext, key: 0, value: {} });
+  if (taskReadingCache.current.context !== notificationReadingContext) {
+    taskReadingCache.current = { context: notificationReadingContext, key: taskReadingCache.current.key + 1, value: {} };
   }
   const currentUserKeyRef = useRef(currentUserKey);
   const previousUserKeyRef = useRef(currentUserKey);
@@ -2378,7 +2385,7 @@ function AdminApp() {
       </WorkbenchView>;
     }
     switch (view) {
-      case "dashboard":  return <Dashboard />;
+      case "dashboard":  return <Dashboard key={taskReadingCache.current.key} onOpenOrder={requestOpenOrder} taskReading={taskReadingCache.current.value} />;
       case "notifications": return <NotificationCenterView readingState={notificationReadingCache.current.value} onOpenOrder={requestOpenOrder} onOpenFinance={isMobileWorkbench ? undefined : requestOpenFinanceOrder} financeOnDesktopOnly={isMobileWorkbench} />;
       case "species":    return <SpeciesView />;
       case "products":   return <ProductsView />;
@@ -2431,7 +2438,7 @@ function AdminApp() {
     }
   };
 
-  function requestOpenOrder(orderId: string, siteId?: string) {
+  function requestOpenOrder(orderId: string, siteId?: string, target?: LinkedOrderTarget) {
     const current = stateRef.current;
     if (!current.user) return;
     const targetOrder = current.orders.find((order) => order.id === orderId);
@@ -2450,7 +2457,7 @@ function AdminApp() {
     const { targetSiteId, ...request } = navigation;
     if (targetSiteId !== activeSiteId) setActiveSiteId(targetSiteId);
     orderRequestSequence.current += 1;
-    setOpenOrderRequest({ ...request, requestId: orderRequestSequence.current });
+    setOpenOrderRequest({ ...request, target, requestId: orderRequestSequence.current });
     setOpenFinanceOrderRequest(null);
     setView("orders");
   }

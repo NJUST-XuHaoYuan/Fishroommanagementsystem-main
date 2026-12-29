@@ -215,10 +215,14 @@ export function planActualShippingFeeUpdate({
     });
   }
 
+  // A newly entered charge on a legacy shipment also starts its own
+  // reminder clock. Re-saving a known amount must not make it new again.
+  const feeChanged = currentCents !== Math.round(parsed.actualShippingFee * 100);
+  const firstZero = newSettlement && parsed.actualShippingFee === 0 && !shipment.actualShippingFeeRecordedAt;
   const updatedShipment = {
     ...shipment,
     actualShippingFee: parsed.actualShippingFee,
-    ...(newSettlement ? { actualShippingFeeRecordedAt: now } : {}),
+    ...(feeChanged || firstZero ? { actualShippingFeeRecordedAt: now } : {}),
   };
   return {
     order,

@@ -34,6 +34,38 @@ export async function readInboxCounts(client, stateId, username) {
   return rows[0] ?? {};
 }
 
+// One consistent snapshot for the personal home. Narrow the working set in
+// PostgreSQL, then re-check identity, legacy name ambiguity and site visibility
+// against the personnel and sites from this same snapshot before returning rows.
+export async function readPersonalOrderTasks(client, stateId, personnelId) {
+  const { rows } = await client.query(
+    `WITH snapshot AS MATERIALIZED (
+       SELECT fields.* ${stateProjection(["personnel", "sites", "orders", "shipments", "customers"])}
+     ), actor_names AS (
+       SELECT btrim(label, $3) AS name
+       FROM snapshot, jsonb_array_elements(personnel) AS people(p),
+            LATERAL (VALUES (p->>'username'), (p->>'name')) AS names(label)
+       WHERE btrim(p->>'id', $3) = $2 AND btrim(label, $3) <> ''
+     ), candidates AS MATERIALIZED (
+       SELECT o FROM snapshot, jsonb_array_elements(orders) AS items(o)
+       WHERE COALESCE(o->>'status', '') NOT IN ('cancelled', 'completed')
+         AND (btrim(o->>'contactPersonnelId', $3) = $2 OR (
+           btrim(COALESCE(o->>'contactPersonnelId', ''), $3) = ''
+           AND btrim(o->>'contactPerson', $3) IN (SELECT name FROM actor_names)))
+     )
+     SELECT personnel, sites,
+       COALESCE((SELECT jsonb_agg(o) FROM candidates), '[]'::jsonb) AS orders,
+       COALESCE((SELECT jsonb_agg(s - 'pickingSlip' - 'packingProof' - 'packingVideos' - 'damageProof')
+         FROM jsonb_array_elements(shipments) AS dispatch(s)
+         WHERE s->>'orderId' IN (SELECT o->>'id' FROM candidates)), '[]'::jsonb) AS shipments,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object('id', c->'id', 'name', c->'name'))
+         FROM jsonb_array_elements(customers) AS account(c)
+         WHERE c->>'id' IN (SELECT o->>'customerId' FROM candidates)), '[]'::jsonb) AS customers
+     FROM snapshot`,
+    [stateId, String(personnelId ?? "").trim(), trimChars]);
+  return rows[0] ?? {};
+}
+
 // Changing credentials or permissions and recording an audit entry do not
 // require loading inventory, customer data, other attachments or orders.
 export async function lockPersonnelEdit(client, stateId, { audit = true } = {}) {

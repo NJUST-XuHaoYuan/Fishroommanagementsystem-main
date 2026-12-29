@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { detachedHistory } from "./bio-storage.mjs";
-import { lockOrderEdit, readInboxCounts, readShippingPanel, saveFulfillmentEdit, saveOrderEdit } from "./state-projection.mjs";
+import { lockOrderEdit, readInboxCounts, readPersonalOrderTasks, readShippingPanel, saveFulfillmentEdit, saveOrderEdit } from "./state-projection.mjs";
 import { joinInFlight, readDetachedCatalog } from "./public-catalog-read.mjs";
 import { PUBLIC_SPECIMEN_HISTORY_SQL } from "./public-specimen-groups.mjs";
 import { workbenchOrderLookup } from "./order-shipment-mutation-targets.mjs";
@@ -279,6 +279,33 @@ test("media conversion cannot overwrite a concurrent sale and skips rows with no
     return { orders: [] };
   }), /数据已变化/);
   assert.deepEqual(await read(), before);
+});
+
+test("the home snapshot selects open candidates with their own shipment and minimal customer columns", { skip }, async t => {
+  const pool = await isolated(t);
+  const state = {
+    sites: [{ id: "nanjing" }], personnel: [{ id: "me", username: "staff", name: "陈" }],
+    orders: [
+      { id: "first", contactPersonnelId: " me　", customerId: "c1" },
+      { id: "legacy", contactPerson: "陈", customerId: "c1" },
+      { id: "legacy-login", contactPerson: " staff　" },
+      { id: "different-person", contactPerson: "张" },
+      { id: "unassigned" },
+      { id: "second", contactPersonnelId: "other", contactPerson: "陈" },
+      { id: "old", contactPersonnelId: "me", status: "completed" },
+      { id: "cancel", contactPersonnelId: "me", status: "cancelled" },
+    ],
+    shipments: [{ orderId: "first", packingProof: ["secret"], pickingSlip: { name: "private" } }, { orderId: "second" }],
+    customers: [{ id: "c1", name: "客户", phone: "private" }, { id: "c2", name: "other" }],
+  };
+  await pool.query("INSERT INTO app_state (id,data) VALUES ('main',$1)", [state]);
+  const snapshot = await readPersonalOrderTasks(pool, "main", "me");
+  assert.deepEqual(snapshot.orders.map(o => o.id).sort(), ["first", "legacy", "legacy-login"]);
+  assert.deepEqual(snapshot.shipments, [{ orderId: "first" }]);
+  assert.deepEqual(snapshot.customers, [{ id: "c1", name: "客户" }]);
+  assert.deepEqual(snapshot.personnel, state.personnel);
+  await pool.query("UPDATE app_state SET data = jsonb_set(data, '{orders,0,status}', '\"completed\"')");
+  assert.deepEqual((await readPersonalOrderTasks(pool, "main", "me")).shipments, []);
 });
 
 test("the badge reads only this recipient, preserving ties and every site but no order details", { skip }, async t => {

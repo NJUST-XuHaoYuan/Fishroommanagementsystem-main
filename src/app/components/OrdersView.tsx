@@ -8,6 +8,7 @@ import {
 } from "../store";
 import { DataTable } from "./common";
 import { MobileOrderCard, type OrderDetailTab } from "./MobileOrderCard";
+import type { LinkedOrderTarget } from "../utils/linkedOrderNavigation";
 import { OrdersToolbar } from "./OrdersToolbar";
 import { itemDamageLabel, orderHandlingLabels, OrderProcessingHistory } from "./OrderProcessingHistory";
 import { OrderVoucherPicker, voucherBlock } from "./OrderVoucherPicker";
@@ -4250,7 +4251,7 @@ type DamageResult =
   | { resolution: "reship"; notes: string; replacements: ReshipReplacement[] };
 
 function OrderDetailDialog({
-  order, open, onOpenChange, allStock, allTankGroups, initialTab = "info", onFollowupSaved,
+  order, open, onOpenChange, allStock, allTankGroups, initialTab = "info", showCompletionChecks, onFollowupSaved,
 }: {
   order: Order | null;
   open: boolean;
@@ -4258,6 +4259,7 @@ function OrderDetailDialog({
   allStock?: StockItem[];
   allTankGroups?: TankGroup[];
   initialTab?: OrderDetailTab;
+  showCompletionChecks?: boolean;
   onFollowupSaved?: () => void;
 }) {
   const { state, setState, saveStateTransform } = useStore();
@@ -5781,6 +5783,7 @@ function OrderDetailDialog({
                   <div className="mo-completion sm:ml-auto">
                     <OrderCompletionActions
                       key={refundContextKey}
+                      showChecksOnOpen={showCompletionChecks}
                       checks={completionChecks}
                       orderNo={order.orderNo}
                       amountDue={amountDue}
@@ -7211,7 +7214,7 @@ type OrdersViewProps = {
   personalWorkspace?: boolean;
   allStock?: StockItem[];
   allTankGroups?: TankGroup[];
-  openOrderRequest?: { orderId: string; requestId: number } | null;
+  openOrderRequest?: { orderId: string; requestId: number; target?: LinkedOrderTarget } | null;
   onOpenOrderRequestHandled?: () => void;
 };
 
@@ -7507,7 +7510,7 @@ export function OrdersView({
     if (!openOrderRequest) return;
     const targetOrder = state.orders.find((order) => order.id === openOrderRequest.orderId);
     if (targetOrder) {
-      setDetailInitialTab("info");
+      setDetailInitialTab(openOrderRequest.target === "completion" ? "info" : openOrderRequest.target ?? "info");
       setViewOrder(targetOrder);
     } else {
       toast.error("没有找到对应订单，可能已被删除或不属于当前场地");
@@ -8197,6 +8200,7 @@ export function OrdersView({
       <OrderDetailDialog
         order={syncedViewOrder}
         initialTab={detailInitialTab}
+        showCompletionChecks={openOrderRequest?.target === "completion" && openOrderRequest.orderId === viewOrder?.id}
         onFollowupSaved={() => setFollowupAttempt(value => value + 1)}
         allStock={allStock}
         allTankGroups={allTankGroups}

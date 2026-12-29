@@ -20,6 +20,7 @@ export interface OrderCompletionCheck {
 
 export interface OrderCompletionActionsProps {
   checks: OrderCompletionCheck[];
+  showChecksOnOpen?: boolean;
   orderNo: string;
   amountDue: number;
   verifiedNetReceived: number;
@@ -33,7 +34,7 @@ const money = (amount: number) => Number.isFinite(amount)
   : "待核实";
 
 export function OrderCompletionActions({
-  checks, orderNo, amountDue, verifiedNetReceived, saving, onNavigate, onComplete,
+  checks, orderNo, amountDue, verifiedNetReceived, saving, onNavigate, onComplete, showChecksOnOpen = false,
 }: OrderCompletionActionsProps) {
   const checklistTitleId = useId();
   const [checklistOpen, setChecklistOpen] = useState(false);
@@ -52,11 +53,11 @@ export function OrderCompletionActions({
   useEffect(() => {
     requestSequence.current += 1;
     submitLock.current = false;
-    setChecklistOpen(false);
+    setChecklistOpen(showChecksOnOpen);
     setConfirmOpen(false);
     setSubmitting(false);
     setError("");
-  }, [orderNo]);
+  }, [orderNo, showChecksOnOpen]);
 
   const pending = checks.filter(check => !check.complete);
   const ready = checks.length > 0 && pending.length === 0;

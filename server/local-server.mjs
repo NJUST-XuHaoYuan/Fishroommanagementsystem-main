@@ -44,7 +44,8 @@ import { normalizeLegacyDouyinOrderRequest } from "./order-source-compat.mjs";
 import { assertOrderBusinessMutationOwner, isOrderBusinessMutationOwner } from "./order-mutation-ownership.mjs";
 import { createPurchaseBatchHandler, assertPurchaseBatchCostingPatch } from "./purchase-batch-api.mjs";
 import { BATCH_RECEIVED_IDS_SQL, batchEditLocksForResponse } from "./purchase-batch-access-projection.mjs";
-import { configureStateConnection, lockOrderEdit, lockPersonnelEdit, readInboxCounts, readOrderPanel, readShippingPanel, saveFulfillmentEdit, saveOrderEdit, stateProjection } from "./state-projection.mjs";
+import { configureStateConnection, lockOrderEdit, lockPersonnelEdit, readInboxCounts, readOrderPanel, readPersonalOrderTasks, readShippingPanel, saveFulfillmentEdit, saveOrderEdit, stateProjection } from "./state-projection.mjs";
+import { personalOrderTasks } from "./personal-order-tasks.mjs";
 import { initializeOnce, migrateCoreUploads, readStartupSection, updateStartupSection } from "./startup-state.mjs";
 import { planLockedPatch } from "./locked-state-patch.mjs";
 import { createSliceManifests } from "./state-slice-blocks.mjs";
@@ -6773,7 +6774,6 @@ function applyAutomaticOrderTransitions(state = {}) {
   const today = todayInChina();
   const outboundThreshold = addDaysToDateString(today, -3);
   const shippedThreshold = addDaysToDateString(today, -5);
-  const deliveredThreshold = addDaysToDateString(today, -3);
   const now = nowDatetimeInChina();
   const shipments = Array.isArray(state.shipments) ? state.shipments : [];
   const orders = Array.isArray(state.orders) ? state.orders : [];
@@ -6831,32 +6831,10 @@ function applyAutomaticOrderTransitions(state = {}) {
     return shipment;
   });
 
-  let autoCompletedCount = 0;
-  const nextOrders = orders.map((order) => {
-    if (!order || ["completed", "cancelled", "damaged"].includes(String(order.status ?? ""))) return order;
-    const orderShipments = nextShipments.filter((shipment) =>
-      String(shipment?.orderId ?? "") === String(order.id ?? "") && countsAsCompletionShipment(shipment)
-    );
-    if (orderShipments.some(shipment => shipment.fulfillmentCorrection && fulfillmentCorrectionBlocksProgress(shipment))) return order;
-    if (orderShipments.length === 0) return order;
-    const deliveredShipments = orderShipments.filter(shipmentIsResolvedForCompletion);
-    if (deliveredShipments.length !== orderShipments.length) return order;
-    const latestDeliveredDate = deliveredShipments
-      .map((shipment) => datePart(shipment.fulfillmentCorrection?.actualDeliveredAt || shipment.deliveredAt || shipment.shippedAt || shipment.shipDate || shipment.outboundDate || shipment.createdAt))
-      .filter(Boolean)
-      .sort()
-      .at(-1);
-    if (!latestDeliveredDate || !isDateOnOrBefore(latestDeliveredDate, deliveredThreshold)) return order;
-    try {
-      validateOrderCanComplete(order, nextShipments);
-    } catch {
-      return order;
-    }
-    autoCompletedCount += 1;
-    return { ...order, status: "completed", loyaltyCompletedAt: new Date().toISOString() };
-  });
-
-  const changed = autoShippedCount > 0 || autoDeliveredCount > 0 || autoCompletedCount > 0 || notificationCount > 0;
+  // Only an explicit completion by the owner or an administrator can close
+  // the order and start loyalty processing. Keep the counter for existing logs.
+  const autoCompletedCount = 0;
+  const changed = autoShippedCount > 0 || autoDeliveredCount > 0 || notificationCount > 0;
   if (!changed) {
     return {
       changed: false,
@@ -6868,7 +6846,6 @@ function applyAutomaticOrderTransitions(state = {}) {
   const details = [
     autoShippedCount > 0 ? `出库满 3 天自动确认发货 ${autoShippedCount} 单` : "",
     autoDeliveredCount > 0 ? `发货满 5 天自动签收 ${autoDeliveredCount} 单` : "",
-    autoCompletedCount > 0 ? `签收满 3 天自动完成订单 ${autoCompletedCount} 单` : "",
     notificationCount > 0 ? `未核销订单发送赊销确认站内信 ${notificationCount} 条` : "",
   ].filter(Boolean).join("；");
   const operationLog = {
@@ -6885,7 +6862,6 @@ function applyAutomaticOrderTransitions(state = {}) {
     state: closeEndedOrderOwnerAssignments(state, {
       ...state,
       shipments: nextShipments,
-      orders: nextOrders,
       notifications: nextNotifications,
       operationLogs: pushOperationLog(state.operationLogs, operationLog),
     }),
@@ -9804,7 +9780,7 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  if (url.pathname === "/api/dashboard-summary" || url.pathname === "/api/dashboard-focus" || url.pathname === "/api/stock/loss-price" ||
+  if (url.pathname === "/api/orders/my-tasks" || url.pathname === "/api/dashboard-summary" || url.pathname === "/api/dashboard-focus" || url.pathname === "/api/stock/loss-price" ||
       url.pathname === "/api/shipments/fulfillment-correction" ||
       url.pathname === "/api/batches/detail" || url.pathname === "/api/batches/fish-history" || url.pathname === "/api/batches/order-detail" ||
       url.pathname === "/api/orders/new-customer/linked-detail" || url.pathname === "/api/public-catalog/stock-options" ||
@@ -11056,6 +11032,22 @@ async function handleApi(req, res, url) {
       sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "站内信状态更新失败" });
     } finally {
       client?.release();
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/orders/my-tasks" && req.method === "GET") {
+    try {
+      const state = normalizePickupShipmentsForState(await readPersonalOrderTasks(pool, stateId, req.auth.account.id));
+      const account = refreshLockedOrderMutationAuth(req, state);
+      const tasks = personalOrderTasks(state, account, {
+        visibleSiteIds: visibleSiteIdsForAccount(account, state),
+        defaultSiteId: DEFAULT_SITE_ID,
+        settlementFees: orderSettlementFees,
+      });
+      sendJson(req, res, 200, { ok: true, ...tasks });
+    } catch (error) {
+      sendJson(req, res, error?.statusCode || 500, { ok: false, error: "我的订单加载失败，请刷新重试" });
     }
     return;
   }

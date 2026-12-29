@@ -120,7 +120,7 @@ test("known actual times are validated independently and receipt with no verifie
   assert.equal(complete.response.status, 409, "raw deliveredAt must not fill a missing actual receipt date");
 });
 
-test("actual automatic-transition function pauses only uncertain corrections and uses corrected dates when facts are known", async () => {
+test("automatic delivery respects corrected shipping dates and never completes any order", async () => {
   const { readFile } = await import("node:fs/promises");
   const { runInNewContext } = await import("node:vm");
   const { fulfillmentCorrectionBlocksProgress } = await import("./shipment-fulfillment-correction.mjs");
@@ -150,10 +150,9 @@ test("actual automatic-transition function pauses only uncertain corrections and
     { ...old, id: "known-shipping", orderId: "corrected-recent-shipping", status: "shipped", fulfillmentCorrection: { version: 1, shippingTimeStatus: "known", actualShippedAt: "2026-11-18T10:00:00", receiptStatus: "received", actualDeliveredAt: "2026-11-19T12:00:00" } },
   ];
   const result = apply(state);
-  assert.equal(result.state.orders.find(order => order.id === "correction-order-delivered").status, "shipped", "uncertainty blocks auto-completion despite old deliveredAt");
-  assert.equal(result.state.orders.find(order => order.id === "unaffected-old").status, "completed", "ordinary orders keep their existing automatic transition");
-  assert.equal(result.state.orders.find(order => order.id === "corrected-recent-delivery").status, "shipped", "completion timer uses actualDeliveredAt rather than original old deliveredAt");
+  assert.equal(result.changed, false);
+  assert.ok(result.state.orders.every(order => order.status === "shipped" && !order.loyaltyCompletedAt));
   assert.equal(result.state.shipments.find(shipment => shipment.id === "known-shipping").status, "shipped", "delivery timer uses actualShippedAt rather than original old shippedAt");
-  assert.equal(result.summary.autoCompletedCount, 1);
+  assert.equal(result.summary.autoCompletedCount, 0);
   assert.equal(result.summary.autoDeliveredCount, 0);
 });
