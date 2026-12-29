@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canChooseNext, monday, offsetDate, pendingRest, restChanges, restDays, restPreview, restSlots, toggleRest, scheduleBoards, shiftOn, siteMembers, staffColumns, timelineStart, timelineWeeks, weekRange } from "./staffSchedule.ts";
+import { canChooseNext, firstVisibleDate, monday, offsetDate, pendingRest, restChanges, restDays, restPreview, restSlots, toggleRest, scheduleBoards, shiftOn, siteMembers, staffColumns, timelineStart, timelineWeeks, visibleWeek, weekRange } from "./staffSchedule.ts";
 
 test("PC roster keeps my own column first without changing the site's staff order", () => {
   const rows = [{id:"a",siteId:"nanjing"},{id:"b",siteId:"jiangyin"},{id:"c",siteId:"nanjing"},{id:"d",siteId:""}];
@@ -31,10 +31,27 @@ test("the rest day overrides daily shift exceptions, which override the weekly d
   assert.equal(shiftOn(member,"2027-01-03"),"early");
 });
 
-test("the scrolling date range covers a Sunday and its following Monday and stays within supported weeks", () => {
+test("the date jump puts yesterday first and follows the second row across a week, month and year", () => {
+  for (const [day, first, week] of [
+    ["2026-12-30", "2026-12-29", "2026-12-28"],
+    ["2027-01-01", "2026-12-31", "2026-12-28"],
+    ["2027-01-03", "2027-01-02", "2026-12-28"],
+    ["2027-01-04", "2027-01-03", "2027-01-04"],
+    ["2028-03-01", "2028-02-29", "2028-02-28"],
+  ]) {
+    assert.equal(firstVisibleDate(day), first);
+    assert.equal(visibleWeek(first), week);
+    assert.equal(firstVisibleDate(day, "week"), week);
+    assert.equal(visibleWeek(week), week);
+  }
+  assert.equal(firstVisibleDate("2000-01-03"), "2000-01-03");
+});
+
+test("the scrolling range keeps a week behind and three ahead without exceeding the date limits", () => {
   const start = timelineStart("2027-01-03");
-  assert.equal(monday(start), start);
-  assert.equal(offsetDate(start, 7 * timelineWeeks - 1), "2027-01-10");
+  assert.equal(start, "2026-12-21");
+  assert.equal(offsetDate(start, 7 * timelineWeeks - 1), "2027-01-24");
+  assert.equal(timelineStart("2027-01-04"), "2026-12-28");
   assert.equal(timelineStart("2000-01-05"), "2000-01-03");
   assert.equal(offsetDate(timelineStart("2099-12-31"), 7 * (timelineWeeks - 1)), "2099-12-28");
 });

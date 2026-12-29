@@ -38,8 +38,7 @@ export function StaffScheduleView() {
   const inTeam=me && me.siteId===site && (thisWeek||nextWeek);
   const canTrial=inTeam && !pendingRest(board,board.week);
   const openChoice=nextWeek && canSelect;
-  // The following day is placed at the bottom. A week jump ends on Sunday.
-  const jumpWeek=(week:string)=>jump(offsetDate(week,5));
+  const jumpWeek=(week:string)=>jump(week,"week");
   const pick=(slice:Schedule,row:Member,date:string)=>{
     const self=row.id===slice.me;
     const open=slice.week===slice.nextWeek && canChooseNext(slice,row);

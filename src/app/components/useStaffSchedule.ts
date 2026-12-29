@@ -61,10 +61,11 @@ export function useStaffSchedule(initialSite: string) {
       // A quick shift edit or note must not scroll away from the edited row.
       const planDay = typeof command.date === "string" ? command.date : "";
       const selectedRest = Array.isArray(command.restDates) ? command.restDates[0] : undefined;
-      const jumpTo = command.action === "choose" && !draft
-        ? selectedRest ?? offsetDate(board.nextWeek, 5)
-        : panel?.type === "plan" && planDay !== panel.date ? planDay : undefined;
-      afterSave(jumpTo);
+      if (command.action === "choose" && !draft) {
+        afterSave(selectedRest ?? board.nextWeek, selectedRest ? "day" : "week");
+      } else {
+        afterSave(panel?.type === "plan" && planDay !== panel.date ? planDay : undefined);
+      }
     } catch {
       if (live.current) setFailure("网络中断，尚未确认保存结果。可用原内容重试，系统会防止重复登记。");
     } finally {

@@ -1,41 +1,30 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  timelineBefore, monday, offsetDate, scheduleBoards, staffColumns, timelineStart, timelineWeeks,
-  type Schedule, type SchedulePage, type SiteId,
+  firstVisibleDate, timelineBefore, monday, offsetDate, scheduleBoards, staffColumns, timelineStart, timelineWeeks, visibleWeek,
+  type Schedule, type SchedulePage, type SiteId, type TimelineTarget,
 } from "../utils/staffSchedule";
 import { authJsonHeaders } from "../utils/authSession";
 
-type Position = { date: string; offset: number; start?: { date: string; scroll: number } };
-type Request = { start?: string; target?: string; background?: boolean; extend?: number; previousToday?: string };
+type Position = { date: string; offset: number };
+type Request = { start?: string; target?: string; align?: TimelineTarget; background?: boolean; extend?: number; previousToday?: string };
 
-const viewportBottom = (node: HTMLElement) => node.getBoundingClientRect().top + node.clientTop + node.clientHeight;
+// The column headings stick over the rows. Measure the first date from the
+// bottom of those headings, including when a staff name wraps onto two lines.
+const viewportTop = (node: HTMLElement) => node.getBoundingClientRect().top + node.clientTop
+  + (node.querySelector("thead")?.getBoundingClientRect().height ?? 0);
 
 function scrollPosition(node: HTMLElement): Position | undefined {
   const rows = node.querySelectorAll<HTMLTableRowElement>("tr[data-date]");
-  const bottom = viewportBottom(node);
-  // When loading earlier weeks, keep the leading day in place even if
-  // the coordinator strip appears/disappears and resizes the viewport.
-  const start = node.scrollTop < 230 && rows.length
-    ? { date: rows[0].dataset.date!, scroll: node.scrollTop } : undefined;
-  // Save the actual distance, including partially visible days and taller plan rows.
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const box = rows[i].getBoundingClientRect();
-    if (box.top < bottom - 1) return { date: rows[i].dataset.date!, offset: box.bottom - bottom, start };
+  const top = viewportTop(node);
+  for (const row of rows) {
+    const box = row.getBoundingClientRect();
+    if (box.bottom > top + 1) return { date: row.dataset.date!, offset: box.top - top };
   }
 }
 
 function restorePosition(node: HTMLElement, position: Position) {
-  if (position.start) {
-    const leading = node.querySelector<HTMLTableRowElement>('tr[data-date="' + position.start.date + '"]');
-    const header = node.querySelector("thead");
-    if (leading && header) {
-      const top = node.getBoundingClientRect().top + node.clientTop + header.getBoundingClientRect().height;
-      node.scrollTop += leading.getBoundingClientRect().top - top + position.start.scroll;
-      return;
-    }
-  }
   const row = node.querySelector<HTMLTableRowElement>('tr[data-date="' + position.date + '"]');
-  if (row) node.scrollTop += row.getBoundingClientRect().bottom - viewportBottom(node) - position.offset;
+  if (row) node.scrollTop += row.getBoundingClientRect().top - viewportTop(node) - position.offset;
 }
 
 export function useScheduleTimeline(initialSite: string, editing: boolean, trialWeek = "") {
@@ -97,10 +86,10 @@ export function useScheduleTimeline(initialSite: string, editing: boolean, trial
         if (mine?.siteId) selectSite(mine.siteId);
       }
       const followToday = previousToday && previousToday !== data.today &&
-        existing?.date === offsetDate(previousToday, 1) && Math.abs(existing.offset) <= 1;
+        existing?.date === firstVisibleDate(previousToday) && Math.abs(existing.offset) <= 1;
       if (target || !existing || followToday) {
         const day = target || data.today;
-        position.current = { date: offsetDate(day, 1), offset: 0 };
+        position.current = { date: firstVisibleDate(day, options.align), offset: 0 };
         setFocusWeek(monday(day));
       }
       setWeeks(range);
@@ -172,7 +161,7 @@ export function useScheduleTimeline(initialSite: string, editing: boolean, trial
       const pos = scrollPosition(node);
       if (!pos) return;
       position.current = pos;
-      setFocusWeek(monday(offsetDate(pos.date, -1)));
+      setFocusWeek(visibleWeek(pos.date));
       extend();
     };
     restore();
@@ -189,13 +178,13 @@ export function useScheduleTimeline(initialSite: string, editing: boolean, trial
     };
   }, [first, site, editing, trialWeek, load, problem]);
 
-  const jump = (date: string) => {
+  const jump = (date: string, align: TimelineTarget = "day") => {
     const node = grid.current;
     const start = timelineStart(date);
     if (node && first?.week === start) {
       stopRead();
       setLoading(false);
-      position.current = { date:offsetDate(date, 1), offset:0 };
+      position.current = { date:firstVisibleDate(date, align), offset:0 };
       restorePosition(node, position.current);
       // The scroll event can run after the target week's controls resize.
       // Do not let it replace an explicit jump with an intermediate date.
@@ -203,11 +192,11 @@ export function useScheduleTimeline(initialSite: string, editing: boolean, trial
       setFocusWeek(monday(date));
       if (problem) refresh();
     } else {
-      void load({ start, target:date });
+      void load({ start, target:date, align });
     }
   };
-  const afterSave = (date?: string) => {
-    if (date) void load({ start:timelineStart(date), target:date });
+  const afterSave = (date?: string, align: TimelineTarget = "day") => {
+    if (date) void load({ start:timelineStart(date), target:date, align });
     else refresh();
   };
   const changeSite = (next:SiteId) => {

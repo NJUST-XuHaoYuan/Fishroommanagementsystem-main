@@ -144,12 +144,23 @@ export function scheduleRequestId() {
   return Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
 }
 
-// Place the focus date in week four so even a tall display has enough rows
-// above it, with at least one more week below for continuous scrolling.
-export const timelineBefore = 3;
+// Yesterday needs to be available even on a Monday. Keep the other three
+// weeks ahead of the focus week for taller displays and forward scrolling.
+export const timelineBefore = 1;
 export const timelineWeeks = 5;
 export const firstScheduleMonday = "2000-01-03";
 export const lastScheduleMonday = "2099-12-28";
+
+export type TimelineTarget = "day" | "week";
+
+export function firstVisibleDate(date: string, target: TimelineTarget = "day") {
+  const first = target === "week" ? monday(date) : offsetDate(date, -1);
+  return first < firstScheduleMonday ? firstScheduleMonday : first;
+}
+
+export function visibleWeek(first: string) {
+  return monday(offsetDate(first, 1));
+}
 
 export function timelineStart(date: string) {
   const first = offsetDate(monday(date), -timelineBefore * 7);
