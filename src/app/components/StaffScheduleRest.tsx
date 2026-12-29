@@ -4,6 +4,7 @@ import {
   canChooseNext, displayDay, pendingRest, siteNames, weekRange,
   type RestApplication, type RestBalance,
 } from "../utils/staffSchedule";
+import { ChangeImpact } from "./ScheduleChangeImpact";
 import { Actions, Save, type EditorProps } from "./StaffScheduleForm";
 import { Button } from "./ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -16,8 +17,8 @@ function Balances({ ctx }: { ctx: EditorProps }) {
   const rows = board.balances.filter(item => item.month === month &&
     (names.get(item.personId) ?? "").toLowerCase().includes(search.trim().toLowerCase()));
   return <>
-    <DialogHeader><DialogTitle>{board.admin ? "休息额度" : "我的休息额度"} · {month}</DialogTitle>
-      <DialogDescription>每月 1 日发放 4 天加当月法定节日天数。未用完自动结转，已排的休息日计入已用。</DialogDescription>
+    <DialogHeader><DialogTitle>{board.admin ? "假期管理" : "我的假期"} · {month}</DialogTitle>
+      <DialogDescription>每月 1 日发放 4 天加当月法定节日天数，余量结转。已休统计到昨天，今天休息计入已排未休。可再排已扣除本月及后续月份占用。</DialogDescription>
     </DialogHeader>
     {board.admin && <div className="rs-default-header">
       <input type="search" aria-label="搜索姓名" placeholder="搜索姓名" value={search} onChange={e => setSearch(e.target.value)} />
@@ -26,14 +27,15 @@ function Balances({ ctx }: { ctx: EditorProps }) {
     <div className="rs-form-scroll">
       <table className="rs-balances">
         <thead><tr>{board.admin && <th>姓名</th>}<th>基础</th><th>法定节日</th><th>结转</th>
-          <th>调整</th><th>已用</th><th>剩余</th>{board.admin && <th>操作</th>}</tr></thead>
+          <th>调整</th><th>已休</th><th>还有</th><th>已排未休</th><th>后续占用</th><th>可再排</th>{board.admin && <th>操作</th>}</tr></thead>
         <tbody>{rows.map(item => {
           const name = names.get(item.personId) ?? "—";
           return <tr key={item.personId} data-mine={item.personId === board.me}>
             {board.admin && <th scope="row">{name}</th>}
             <td>{item.base}</td><td>{item.holidays}</td><td>{item.carry}</td>
-            <td>{item.adjustment > 0 && "+"}{item.adjustment}</td><td>{item.used}</td>
-            <td><b>{item.remaining}</b></td>
+            <td>{item.adjustment > 0 && "+"}{item.adjustment}</td><td>{item.taken}</td>
+            <td><b>{item.unspent}</b></td><td>{item.booked}</td>
+            <td>{Math.max(0,item.remaining-item.available)}</td><td><b>{item.available}</b></td>
             {board.admin && <td><button aria-label={"调整" + name + "的休息额度"}
               onClick={() => edit({type:"adjust", personId:item.personId})}>增减天数</button></td>}
           </tr>;
@@ -52,11 +54,11 @@ function Adjust({ ctx, balance }: { ctx: EditorProps; balance: RestBalance }) {
   const name = board.profiles?.find(person => person.id === balance.personId)?.name;
   const delta = sign * Number(days);
   const valid = Number.isSafeInteger(delta) && delta !== 0 && Math.abs(delta) <= 10000;
-  const after = balance.remaining + delta;
+  const after = balance.available + delta;
   return <>
     <DialogHeader>
       <DialogTitle>调整休息额度 · {name}</DialogTitle>
-      <DialogDescription>{balance.month} 当前剩余 {balance.remaining} 天。增减额度不会自动修改已安排的班次。</DialogDescription>
+      <DialogDescription>{balance.month} 还有 {balance.unspent} 天，可再排 {balance.available} 天。增减额度不会自动修改已安排的班次。</DialogDescription>
     </DialogHeader>
     <div className="rs-form-scroll rs-fields">
       <button className="rs-back" disabled={saving} onClick={() => edit({type:"balances"})}><ArrowLeft />返回员工列表</button>
@@ -71,7 +73,7 @@ function Adjust({ ctx, balance }: { ctx: EditorProps; balance: RestBalance }) {
       <label>调整原因（必填）<textarea rows={3} maxLength={300} value={reason}
         onChange={e => setReason(e.target.value)} placeholder="填写本次调整的原因" /></label>
       <div className="rs-preview" role="status"><span data-low={!valid || after < 0}>
-        {!valid ? "请输入 1 到 10000 之间的整数" : after < 0 ? "减少天数不能超过当前余额" : <>调整后剩余 <b>{after} 天</b></>}
+        {!valid ? "请输入 1 到 10000 之间的整数" : after < 0 ? "减少天数不能超过可再排天数" : <>调整后可再排 <b>{after} 天</b></>}
       </span></div>
     </div>
     <Actions ctx={ctx}><Save busy={saving} disabled={!valid || after < 0 || !reason.trim()}
@@ -142,6 +144,7 @@ export function RestManagement({ctx}: {ctx: EditorProps}) {
       <div className="rs-form-scroll rs-fields">
         <button className="rs-back" disabled={saving} onClick={() => edit({type:"applications"})}><ArrowLeft />返回申请列表</button>
         <Summary item={application} />
+        <ChangeImpact board={board} item={application} />
       </div>
       <Actions ctx={ctx}><Save busy={saving} onClick={() => submit({
         action:"reviewRest", week:application.week, applicationId:application.id, approve,

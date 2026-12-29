@@ -1,5 +1,6 @@
 import { Check, Loader2, RefreshCw, X } from "lucide-react";
 import { displayDay, monday, scheduleRequestId, siteNames, type RestApplication } from "../utils/staffSchedule";
+import { InboxChangeImpact } from "./ScheduleChangeImpact";
 import { confirmWrite } from "../utils/writeConfirm";
 import { useApprovalNotice, type ApprovalDialogProps, type Notice } from "./useApprovalNotice";
 import { Button } from "./ui/button";
@@ -69,6 +70,7 @@ export function ScheduleApprovalNotice(props: ApprovalDialogProps) {
               </dd>
             </div>)}
           </dl>
+          {detail?.canReview && <InboxChangeImpact key={item.id} id={item.id} week={item.week} />}
           <div><h3 className="mb-1 text-xs text-muted-foreground">申请原因</h3>
             <p className="whitespace-pre-wrap">{item.reason || "未填写"}</p></div>
           {detail?.canReview ? <div className="flex flex-wrap justify-end gap-2">

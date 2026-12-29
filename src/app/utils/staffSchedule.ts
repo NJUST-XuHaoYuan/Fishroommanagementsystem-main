@@ -8,16 +8,21 @@ export type PlanKind = keyof typeof planNames;
 export type Profile = { id: string; name: string; siteId: SiteId | ""; shift: Shift };
 export type Member = Profile & {
   source: "default" | "admin" | "self" | "open";
+  wishDates?: string[]; flexDates?: string[];
   restDates?: string[]; restDate?: string; restChosen?: boolean;
   restSource: "self" | "admin" | "auto" | "approved" | "";
   days: Record<string, Shift>;
   version: string;
 };
-export type Plan = { id: string; note: string; siteId: SiteId; date: string; kind: PlanKind; version: string };
+export type Need = { early: number | null; late: number | null; version:string };
+export type DayNeed = Need & { date:string; siteId:SiteId; custom:boolean };
+export type WeekWork = { needs:DayNeed[]; plans:Plan[] };
+export type Plan = { shift?: Shift | ""; assignees?: Pick<Profile,"id" | "name">[]; id: string; note: string; siteId: SiteId; date: string; kind: PlanKind; version: string };
 export type Forecast = { siteId: SiteId; date: string; orders: number; fish: number };
 type Capacity = Record<SiteId, { limit: number; joiningLimit: number; leavingLimit: number }>;
 export type RestBalance = {
   personId: string; month: string; base: number; holidays: number; carry: number;
+  taken:number; booked:number; unspent:number; available:number;
   adjustment: number; used: number; remaining: number; projected: boolean; version: string;
 };
 export type RestApplication = {
@@ -31,10 +36,12 @@ export type Schedule = {
   currentRows: Member[]; currentCapacity: Capacity; nextClosed: boolean;
   balances: RestBalance[]; applications: RestApplication[];
   rows: Member[]; nextRows?: Member[]; capacity: Capacity; nextCapacity: Capacity;
+  standards: Record<SiteId,Need>; coverage:Record<string,WeekWork>;
   plans: Plan[]; forecast: Forecast[]; profiles?: Profile[]; defaultsVersion?: string;
 };
 export type Panel =
   | { type: "choose" }
+  | { type: "needs"; date?: string }
   | { type: "request"; week: string; date?: string }
   | { type: "applications" }
   | { type: "balances" }
@@ -44,7 +51,7 @@ export type Panel =
   | { type: "defaults" }
   | { type: "day"; date: string }
   | { type: "plan"; date: string; plan?: Plan };
-export type Command = { action: "choose" | "assign" | "defaults" | "requestRest" | "reviewRest" | "adjustRest" | "savePlan" | "removePlan"; week: string; [key: string]: unknown };
+export type Command = { action: "choose" | "signal" | "standards" | "needs" | "assign" | "defaults" | "requestRest" | "reviewRest" | "adjustRest" | "savePlan" | "removePlan"; week: string; [key: string]: unknown };
 export type SubmitSchedule = (command: Command, message: string, siteId?: SiteId) => void;
 
 export function offsetDate(value: string, days: number): string {
@@ -99,13 +106,22 @@ export function restPreview(balances: RestBalance[], member: Member, week: strin
   const changes = restChanges(restDays(member), selected);
   const first = week.slice(0, 7);
   const last = offsetDate(week, 6).slice(0, 7);
-  return balances.filter(entry => entry.personId === member.id && entry.month >= first && entry.month <= last)
+  const entries = balances.filter(entry => entry.personId === member.id && entry.month >= first && entry.month <= last)
     .sort((a, b) => a.month.localeCompare(b.month))
     .map(entry => {
       const count = (dates: string[]) => dates.filter(day => day.slice(0, 7) <= entry.month).length;
       const after = entry.remaining + count(changes.removeDates) - count(changes.addDates);
-      return { ...entry, after };
+      return { ...entry, after, bookableAfter:after };
     });
+  // A later month may already have used part of this month's carry. Evaluate
+  // released/added dates on both sides of a month boundary before taking the minimum.
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const item = entries[index];
+    const downstream = entries[index + 1]?.bookableAfter ??
+      ((item.available ?? item.remaining) + item.after - item.remaining);
+    item.bookableAfter = Math.min(item.after, downstream);
+  }
+  return entries;
 }
 
 export function restSlots(rows: Member[], member: Member, siteId: SiteId, capacity: Capacity, week: string) {
@@ -148,7 +164,9 @@ export function scheduleBoards(page: SchedulePage): Schedule[] {
   // The server omits nextRows when the FIRST requested week itself is next week.
   const { weeks, ...shared } = page;
   const nextRows = shared.nextRows ?? shared.rows;
-  return weeks.map(slice => ({ ...shared, ...slice, nextRows }));
+  const coverage = {...shared.coverage};
+  for (const slice of weeks) coverage[slice.week] = {needs:coverage[slice.week]?.needs ?? [], plans:slice.plans};
+  return weeks.map(slice => ({ ...shared, ...slice, coverage, nextRows }));
 }
 
 export function staffColumns(weeks: Schedule[], site: SiteId) {

@@ -5,27 +5,40 @@ import {
 } from "../utils/staffSchedule";
 import { authJsonHeaders } from "../utils/authSession";
 
-type Position = { date: string; offset: number };
+type Position = { date: string; offset: number; start?: { date: string; scroll: number } };
 type Request = { start?: string; target?: string; background?: boolean; extend?: number; previousToday?: string };
 
 const viewportBottom = (node: HTMLElement) => node.getBoundingClientRect().top + node.clientTop + node.clientHeight;
 
-function positionAtEnd(node: HTMLElement): Position | undefined {
+function scrollPosition(node: HTMLElement): Position | undefined {
   const rows = node.querySelectorAll<HTMLTableRowElement>("tr[data-date]");
   const bottom = viewportBottom(node);
+  // When loading earlier weeks, keep the leading day in place even if
+  // the coordinator strip appears/disappears and resizes the viewport.
+  const start = node.scrollTop < 230 && rows.length
+    ? { date: rows[0].dataset.date!, scroll: node.scrollTop } : undefined;
   // Save the actual distance, including partially visible days and taller plan rows.
   for (let i = rows.length - 1; i >= 0; i--) {
     const box = rows[i].getBoundingClientRect();
-    if (box.top < bottom - 1) return { date: rows[i].dataset.date!, offset: box.bottom - bottom };
+    if (box.top < bottom - 1) return { date: rows[i].dataset.date!, offset: box.bottom - bottom, start };
   }
 }
 
 function restorePosition(node: HTMLElement, position: Position) {
+  if (position.start) {
+    const leading = node.querySelector<HTMLTableRowElement>('tr[data-date="' + position.start.date + '"]');
+    const header = node.querySelector("thead");
+    if (leading && header) {
+      const top = node.getBoundingClientRect().top + node.clientTop + header.getBoundingClientRect().height;
+      node.scrollTop += leading.getBoundingClientRect().top - top + position.start.scroll;
+      return;
+    }
+  }
   const row = node.querySelector<HTMLTableRowElement>('tr[data-date="' + position.date + '"]');
   if (row) node.scrollTop += row.getBoundingClientRect().bottom - viewportBottom(node) - position.offset;
 }
 
-export function useScheduleTimeline(initialSite: string, editing: boolean) {
+export function useScheduleTimeline(initialSite: string, editing: boolean, trialWeek = "") {
   const [weeks, setWeeks] = useState<Schedule[]>([]);
   const [site, selectSite] = useState<SiteId>(initialSite === "jiangyin" ? "jiangyin" : "nanjing");
   const [focusWeek, setFocusWeek] = useState("");
@@ -34,6 +47,7 @@ export function useScheduleTimeline(initialSite: string, editing: boolean) {
   const [retry, setRetry] = useState<Request>({});
   const grid = useRef<HTMLDivElement>(null);
   const position = useRef<Position>();
+  const lastTop = useRef(0);
   const read = useRef<AbortController | null>(null);
   const checkEdge = useRef<() => void>();
   const first = weeks[0];
@@ -133,13 +147,14 @@ export function useScheduleTimeline(initialSite: string, editing: boolean) {
 
   useLayoutEffect(() => {
     const node = grid.current;
-    if (!node || !first) return;
+    // Trial mode renders just the week being changed. Keep the continuous
+    // board's previous anchor intact, including a partially scrolled date.
+    if (!node || !first || trialWeek) return;
     // A horizontal scrollbar and the two table densities change the viewport
     // height. Only a vertical scroll should change the saved date and offset.
-    let lastTop = node.scrollTop;
     const restore = () => {
       if (position.current) restorePosition(node, position.current);
-      lastTop = node.scrollTop;
+      lastTop.current = node.scrollTop;
     };
     const extend = () => {
       if (editing || read.current || problem) return;
@@ -152,9 +167,9 @@ export function useScheduleTimeline(initialSite: string, editing: boolean) {
       }
     };
     const onScroll = () => {
-      if (lastTop === node.scrollTop) return;
-      lastTop = node.scrollTop;
-      const pos = positionAtEnd(node);
+      if (lastTop.current === node.scrollTop) return;
+      lastTop.current = node.scrollTop;
+      const pos = scrollPosition(node);
       if (!pos) return;
       position.current = pos;
       setFocusWeek(monday(offsetDate(pos.date, -1)));
@@ -172,7 +187,7 @@ export function useScheduleTimeline(initialSite: string, editing: boolean) {
       observer.disconnect();
       node.removeEventListener("scroll", onScroll);
     };
-  }, [first, site, editing, load, problem]);
+  }, [first, site, editing, trialWeek, load, problem]);
 
   const jump = (date: string) => {
     const node = grid.current;
@@ -182,6 +197,9 @@ export function useScheduleTimeline(initialSite: string, editing: boolean) {
       setLoading(false);
       position.current = { date:offsetDate(date, 1), offset:0 };
       restorePosition(node, position.current);
+      // The scroll event can run after the target week's controls resize.
+      // Do not let it replace an explicit jump with an intermediate date.
+      lastTop.current = node.scrollTop;
       setFocusWeek(monday(date));
       if (problem) refresh();
     } else {

@@ -64,7 +64,16 @@ export async function issueGrants(profiles, records, today, put) {
   return ledger;
 }
 
-export function allowanceBook(records, ledger) {
+export function allowanceBook(records, ledger, today = ledger.month + "-01") {
+  // Only elapsed civil days count as taken. Today still allows a shift change.
+  const taken = new Map();
+  for (const [week, data] of records) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(week) || week>=today) continue;
+    for (const row of [...data.rows,...(data.retiredRows ?? [])]) {
+      const days=restDatesOf(row).filter(d=>monthOf(d)===ledger.month && d<today).length;
+      if (days) taken.set(row.id,(taken.get(row.id)??0)+days);
+    }
+  }
   const totals = usage(records, ledger.month);
   const grants = new Map(ledger.grants.map(entry => [entry.personId,entry]));
   const sums = new Map([[ledger.month, ledger.base + ledger.holidays]]);
@@ -138,5 +147,11 @@ export function allowanceBook(records, ledger) {
       return Math.ceil(free / weeksLeft(week,month));
     };
   }
-  return { balance, checkChange, adjust, quotaFor };
+  function summary(id,month) {
+    const entry = balance(id,month);
+    const elapsed = entry.projected ? 0 : taken.get(id) ?? 0;
+    const booked = entry.used - elapsed;
+    return { ...entry, taken:elapsed, booked, unspent:entry.remaining+booked, available:available(id,month) };
+  }
+  return { balance, summary, checkChange, adjust, quotaFor };
 }

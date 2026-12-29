@@ -1,3 +1,4 @@
+import { canAutoRest, onDuty } from "./schedule-coverage.mjs";
 import { createHash } from "node:crypto";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
 import { addDays, dayMs, isRestCutoff, restLimit, scheduleError, scheduleSites, workShifts } from "./schedule-calendar.mjs";
@@ -70,7 +71,10 @@ export function withRestDates(row, dates, restSource = row.restSource ?? "") {
   }
   const restChosen = restSource === "admin" || restSource === "approved" ||
     (restSource !== "auto" && restDates.length > 0);
-  return { ...row, restDates, restDate: restDates[0] ?? "", restSource, restChosen };
+  const result = { ...row, restDates, restDate: restDates[0] ?? "", restSource, restChosen };
+  if (row.wishDates) result.wishDates = row.wishDates.filter(day => !restDates.includes(day));
+  if (row.flexDates) result.flexDates = row.flexDates.filter(day => restDates.includes(day));
+  return result;
 }
 
 // Future weeks inherit defaults until the employee or an administrator explicitly
@@ -85,7 +89,10 @@ export function scheduleRows(profiles, saved = [], { applyDefaults = false } = {
         (!profile.siteId && restDatesOf(row).length))) {
       return withRestDates({ ...row, name: profile.name }, restDatesOf(row));
     }
-    return withRestDates({ ...profile, source: "default", days: {} },
+    const signals = row && profile.siteId && row.siteId===profile.siteId ? {
+      ...(row.wishDates && {wishDates:row.wishDates}), ...(row.flexDates && {flexDates:row.flexDates})
+    } : {};
+    return withRestDates({ ...profile, source: "default", days: {}, ...signals },
       profile.siteId ? restDatesOf(row) : [], profile.siteId ? row?.restSource : "");
   });
 }
@@ -117,7 +124,8 @@ export function checkRestCapacity(rows, before = []) {
 
 // Reserve every selected day before rotating. Split-month weeks use each
 // month's available quota independently. Give everyone one turn per round.
-export function allocateRest(rows, week, previous = [], from = week, quotaFor) {
+export function allocateRest(rows, week, previous = [], from = week, quotaFor, work = undefined, settled = []) {
+  const fixed = new Set(settled.filter(r=>r.siteId).map(r=>r.id));
   const result = rows.map(row => withRestDates(row, restDatesOf(row)));
   const prior = new Map(previous.map(row => [row.id, restDatesOf(row).at(-1)]));
   const offset = Math.floor(Date.parse(week) / dayMs / 7) % 7;
@@ -130,7 +138,7 @@ export function allocateRest(rows, week, previous = [], from = week, quotaFor) {
       return { date, index, used: counts.get(date) ?? 0 };
     }).filter(slot => slot.date >= from && slot.used < limit);
     const waiting = group.flatMap((row, index) => {
-      if (row.restDates.length || row.restChosen) return [];
+      if (fixed.has(row.id) || row.restDates.length || row.restChosen || row.wishDates?.length) return [];
       const previousDay = prior.get(row.id);
       const target = previousDay ? new Date(previousDay).getUTCDay() : (index + offset) % 7;
       return [{ row, target }];
@@ -141,10 +149,20 @@ export function allocateRest(rows, week, previous = [], from = week, quotaFor) {
       const demand = waiting.map(({ row }) => quotaFor ? quotaFor(row, month) : 1);
       for (let round = 0; round < available.length; round++) {
         let assigned = false;
-        waiting.forEach(({ row, target }, i) => {
-          if (!(demand[i] > round)) return;
+        // A named assignment may leave one person just a single possible day.
+        // Give narrower windows priority within each round, rechecking the
+        // shared headcount after every placement. Never reshuffle a chosen day.
+        const openDays = row => available.filter(slot => slot.used < limit && !row.restDates.includes(slot.date) &&
+          canAutoRest(group,row,slot.date,work));
+        const candidates = waiting.filter((_, i) => demand[i] > round);
+        const constrained = work?.needs?.length || work?.plans?.some(plan=>plan.assignees?.length);
+        if (constrained) {
+          const options = new Map(candidates.map(({row}) => [row,openDays(row).length]));
+          candidates.sort((a,b) => options.get(a.row) - options.get(b.row));
+        }
+        candidates.forEach(({ row, target }) => {
           const distance = slot => (slot.index - target + 7) % 7;
-          const open = available.filter(slot => slot.used < limit && !row.restDates.includes(slot.date));
+          const open = openDays(row);
           const next = open.sort((a, b) => a.used - b.used || distance(a) - distance(b))[0];
           if (!next) return;
           next.used++;
@@ -172,6 +190,32 @@ function requestedRest(body, dates, member) {
   return [...selected].sort();
 }
 
+function withSignals(row, body, calendar) {
+  const result = {...row};
+  for (const key of ["wishDates","flexDates"]) {
+    if (!Object.hasOwn(body,key)) continue;
+    const days=body[key];
+    if (!Array.isArray(days) || days.length>7 || new Set(days).size!==days.length ||
+        days.some(day=>!calendar.dates.includes(day) || day<calendar.today ||
+          (key==="flexDates")!==restDatesOf(row).includes(day))) invalid("仅上班日可标记想休，已休息日可标记可调整，请核对日期");
+    result[key] = [...(row[key]??[]).filter(d=>d<calendar.today), ...days].sort();
+  }
+  return result;
+}
+
+// An employee may signal availability even on a locked roster. Never change
+// their actual shift, set another person's intent, or expose private reasons.
+export function signalSchedule(rows,calendar,me,body) {
+  exact(body,["action","requestId","week","expected","wishDates","flexDates"]);
+  if (![calendar.currentWeek,calendar.nextWeek].includes(calendar.week)) denied("只能协商本周或下周");
+  const member=rows.find(r=>r.id===me);
+  if (!member?.siteId) invalid("请先确定工作场地");
+  if (body.expected!==rowVersion(calendar.week, member)) conflict("排班已变化，请刷新后重试");
+  if (!Array.isArray(body.flexDates) || !Array.isArray(body.wishDates)) invalid("请核对协商日期");
+  const updated=withSignals(member,body,calendar);
+  return rows.map(r=>r===member?updated:r);
+}
+
 export function changeSchedule(rows, calendar, actor, body, time = Date.now()) {
   const { week, dates, nextWeek, currentWeek, today } = calendar;
   const self = body.action === "choose";
@@ -180,7 +224,7 @@ export function changeSchedule(rows, calendar, actor, body, time = Date.now()) {
   if (self && isRestCutoff(week, time)) denied("周六 12 点已截止，请申请调整休息日");
   if (week < currentWeek) denied("历史排班仅供查看");
   const fields = ["action", "requestId", "expected", "week", "siteId", "shift", "restDate", "restDates"];
-  exact(body, self ? fields : [...fields, "personId", "days", "allowChanges"]);
+  exact(body, self ? [...fields,"wishDates","flexDates"] : [...fields, "personId", "days", "allowChanges"]);
   const target = self ? String(actor.id) : body.personId;
   const member = rows.find(row => row.id === target);
   if (!member) conflict("未找到在职员工，请刷新名单");
@@ -202,17 +246,21 @@ export function changeSchedule(rows, calendar, actor, body, time = Date.now()) {
   }
   const source = self ? "self" : body.allowChanges ? "open" : "admin";
   const restSource = !self ? "admin" : restDates.length ? "self" : "";
-  const changed = withRestDates({ id: target, name: member.name, siteId: body.siteId, shift: body.shift, source,
+  const signals = member.siteId===body.siteId ? {
+    ...(member.flexDates && {flexDates:member.flexDates}), ...(member.wishDates && {wishDates:member.wishDates})
+  } : {};
+  let changed = withRestDates({ ...signals, id: target, name: member.name, siteId: body.siteId, shift: body.shift, source,
     days: self ? member.days : days }, restDates, restSource);
+  if (self) changed=withSignals(changed,body,calendar);
   const result = rows.map(row => row.id === target ? changed : row);
   checkRestCapacity(result, rows);
   return result;
 }
 
-export function changePlans(plans, calendar, body) {
+export function changePlans(plans, calendar, body, rows = []) {
   const removing = body.action === "removePlan";
   const base = ["action", "week", "requestId", "date", "siteId", "planId", "expected"];
-  exact(body, removing ? base : [...base, "kind", "note"]);
+  exact(body, removing ? base : [...base, "kind", "note", "assigneeIds", "shift"]);
   if (!scheduleSites.includes(body.siteId) || !calendar.dates.includes(body.date)) invalid("计划场地或日期无效");
   if (body.date < calendar.today) invalid("不能修改过去的计划");
   const old = plans.find(plan => plan.id === body.planId);
@@ -228,5 +276,20 @@ export function changePlans(plans, calendar, body) {
     invalid("请填写 1 至 300 字的计划内容");
   }
   const updated = { id: old?.id || body.requestId, siteId: body.siteId, date: body.date, kind: body.kind, note };
+  if (body.shift !== undefined || body.assigneeIds !== undefined) {
+    if (body.shift!=="" && !workShifts.includes(body.shift)) invalid("请选择当日、早班或晚班");
+    if (!Array.isArray(body.assigneeIds) || body.assigneeIds.length>rows.length ||
+        new Set(body.assigneeIds).size!==body.assigneeIds.length) invalid("分工人员无效或重复");
+    updated.shift=body.shift;
+    updated.assignees=body.assigneeIds.map(id=>{
+      const person=rows.find(r=>r.id===id);
+      if (!onDuty(person,updated)) conflict("所选员工不在该场地或班次，请核对当天排班");
+      return {id:person.id,name:person.name};
+    });
+  } else if (old?.assignees) {
+    // An old client editing the text must not silently delete the duty list.
+    updated.shift=old.shift;
+    updated.assignees=old.assignees;
+  }
   return old ? plans.map(plan => plan === old ? updated : plan) : [...plans, updated];
 }

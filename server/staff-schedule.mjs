@@ -1,11 +1,12 @@
 import { addDays, isRestCutoff, restCutoffTime, restLimit, startOfWeek, scheduleCalendar, scheduleCalendars, scheduleError, scheduleRange, scheduleSites } from "./schedule-calendar.mjs";
 import {
   allocateRest, changePlans, changeSchedule, checkRestCapacity, digest,
-  restDatesOf, rowVersion, scheduleProfiles, scheduleRows, updateProfiles, withRestDates,
+  restDatesOf, rowVersion, scheduleProfiles, scheduleRows, signalSchedule, updateProfiles, withRestDates,
 } from "./schedule-rules.mjs";
 import { readScheduleForecast } from "./schedule-forecast.mjs";
 
 import { allowanceBook, grantKey, issueGrants, nextMonth } from "./schedule-allowance.mjs";
+import { changeNeeds, changeStandards, checkCoverage, standardsFor, standardsKey, workForWeek } from "./schedule-staffing.mjs";
 import { changeRest, readApplications } from "./schedule-requests.mjs";
 
 // Weeks, monthly grants and requests stay out of public state. Only inbox
@@ -32,13 +33,16 @@ async function savePeriod(client, stateId, period, data) {
     WHERE app_schedule_data.data IS DISTINCT FROM excluded.data`, [stateId, period, JSON.stringify(data)]);
 }
 
-export function projectWeek(profiles, doc, calendar, previous, quotaFor, closeNext = false) {
+export function projectWeek(profiles, doc, calendar, previous, quotaFor, closeNext = false, work = undefined) {
   const { week, currentWeek } = calendar;
   if (week < currentWeek && doc.settled) return doc.rows;
   const saved = doc.retiredRows ? [...doc.rows,...doc.retiredRows] : doc.rows;
   const rows = scheduleRows(profiles, saved, { applyDefaults: !doc.settled });
   if (week > currentWeek && !closeNext) return rows;
-  return allocateRest(rows, week, previous, week === currentWeek ? calendar.today : week, quotaFor);
+  // A settled, assigned employee who could not be placed at the cutoff stays
+  // available for coordination. A read or withdrawal of a wish is never a shift edit.
+  return allocateRest(rows, week, previous, week === currentWeek ? calendar.today : week, quotaFor, work,
+    doc.settled ? saved : []);
 }
 
 function rowsForClient(week, members) {
@@ -85,14 +89,14 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
     const actor = rollover ? null : refreshAuth(req, state || {});
     const admin = actor?.accessRole === "admin";
     const me = String(actor?.id ?? "");
-    if (body && !["choose", "requestRest"].includes(body.action) && !admin) throw scheduleError(403, "只有管理员可以更改排班与计划");
+    if (body && !["choose", "signal", "requestRest"].includes(body.action) && !admin) throw scheduleError(403, "只有管理员可以更改排班与计划");
     await client.query("SELECT pg_advisory_xact_lock(hashtext('fishroom_staff_schedule'),hashtext($1))", [stateId]);
     const time = now();
     const calendars = scheduleCalendars(requestedWeek, range, time);
     const calendar = calendars[0];
     const { currentWeek, nextWeek, week } = calendar;
     if (body) {
-      if (!["choose", "assign", "defaults", "savePlan", "removePlan", "adjustRest", "requestRest", "reviewRest"].includes(body.action) ||
+      if (!["choose", "assign", "signal", "standards", "needs", "defaults", "savePlan", "removePlan", "adjustRest", "requestRest", "reviewRest"].includes(body.action) ||
           typeof body.requestId !== "string" || !/^[A-Za-z0-9_-]{16,80}$/.test(body.requestId) || body.week !== week) {
         throw scheduleError(400, "排班操作或提交编号无效");
       }
@@ -114,13 +118,15 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
     const saved = await client.query(`SELECT period,data FROM app_schedule_data WHERE state_id=$1 AND (
       period = ANY($2::text[]) OR (period >= $3 AND period < '3' AND (jsonb_array_length(data->'rows') > 0 OR data ? 'retiredRows'))
       OR (period < $4 AND data->>'settled'='false')) ORDER BY period`,
-      [stateId, ["defaults", ...calendars.map(day => day.week), currentWeek, nextWeek, addDays(currentWeek,-7),
+      [stateId, ["defaults", standardsKey, ...calendars.map(day => day.week), currentWeek, nextWeek, addDays(currentWeek,-7),
         last?.period ?? grantKey(month)], from, currentWeek]);
     const records = new Map(saved.rows.map(row => [row.period, row.data]));
     const prefs = records.get("defaults")?.profiles ?? [];
     const profiles = scheduleProfiles(state.personnel, prefs);
     if (!rollover && !profiles.some(profile => profile.id === me)) throw scheduleError(403, "账号未启用");
     const doc = key => records.get(key) ?? emptyWeek();
+    const history = records.get(standardsKey) ?? {};
+    const work = key => workForWeek(history,doc(key),key);
     const put = async (key, value) => {
       await savePeriod(client, stateId, key, value);
       records.set(key, value);
@@ -133,12 +139,12 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
       }
     }
     const ledger = await issueGrants(profiles,records,calendar.today,put);
-    const book = () => allowanceBook(records,ledger);
+    const book = () => allowanceBook(records,ledger,calendar.today);
     const projected = key => scheduleRows(profiles,doc(key).rows,{applyDefaults:!doc(key).settled});
     for (const key of nextClosed ? [currentWeek,nextWeek] : [currentWeek]) {
       const value = doc(key);
       const rows = projectWeek(profiles,value,scheduleCalendar(key,time),doc(addDays(key,-7)).rows,
-        book().quotaFor(key),key===nextWeek);
+        book().quotaFor(key),key===nextWeek,work(key));
       if (!value.settled || digest(rows) !== digest(value.rows)) {
         // Keep past debits even if a login is disabled midweek. Future
         // reservations are released, and the person's column stays hidden.
@@ -169,26 +175,51 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
           const before = projected(key);
           let rows = scheduleRows(people, value.rows, { applyDefaults: true });
           if (key === currentWeek || (key === nextWeek && nextClosed)) {
-            rows = allocateRest(rows,key,doc(addDays(key,-7)).rows,calendar.today,book().quotaFor(key));
+            rows = allocateRest(rows,key,doc(addDays(key,-7)).rows,calendar.today,book().quotaFor(key),work(key),before);
           }
           checkRestCapacity(rows, before);
           await put(key, { ...value, rows });
         }
         await put("defaults", { profiles: updated });
         change = body.changes;
-      } else if (body.action === "choose" || body.action === "assign") {
+      } else if (body.action === "standards") {
+        const updated=changeStandards(history,calendar,body);
+        await put(standardsKey,updated);
+        change={siteId:body.siteId,early:body.early,late:body.late,date:calendar.today};
+      } else if (body.action === "needs") {
+        const needs=changeNeeds(history,doc(week),calendar,body);
+        await put(week,{...doc(week),needs});
+        change={siteId:body.siteId,date:body.date,custom:body.custom,early:body.early,late:body.late};
+      } else if (["choose","signal","assign"].includes(body.action)) {
         const before = projected(week);
-        const rows = changeSchedule(before, calendar, actor, body, time);
-        change = rows.find(row => row.id === (body.action === "choose" ? me : body.personId));
+        if (body.action !== "assign") {
+          const pending = await client.query(`SELECT 1 FROM app_schedule_data WHERE state_id=$1
+            AND period LIKE 'rest-request:%' AND data->>'personId'=$2 AND data->>'week'=$3
+            AND data->>'status'='pending' LIMIT 1`, [stateId,me,week]);
+          if (pending.rowCount) conflict("本周已有调休待审批，请先处理申请");
+        }
+        const rows = body.action === "signal" ? signalSchedule(before,calendar,me,body) :
+          changeSchedule(before, calendar, actor, body, time);
+        if (body.action === "choose") checkCoverage(before,rows,work(week),calendar);
+        change = rows.find(row => row.id === (body.action === "assign" ? body.personId : me));
         book().checkChange(before.find(row=>row.id===change.id),change);
         await put(week, { ...doc(week), rows });
       } else if (inboxWrite || body.action === "adjustRest") {
         change = await changeRest({client,stateId,personnel:state.personnel,calendar,body,time,me,
-          rows:projected(week),doc,put,book:book()});
+          rows:projected(week),doc,put,book:book(),work:work(week)});
       } else {
-        const plans = changePlans(doc(week).plans, calendar, body);
-        await put(week, { ...doc(week), plans });
-        change = { date: body.date, siteId: body.siteId, planId: body.planId || body.requestId };
+        const { demand,...plan }=body;
+        const plans = changePlans(doc(week).plans, calendar, plan, projected(week));
+        const updated={...doc(week),plans};
+        if (demand!==undefined) {
+          if (body.action!=="savePlan" || !demand || typeof demand!=="object" || Array.isArray(demand) ||
+              Object.keys(demand).some(k=>!["early","late","expected"].includes(k))) {
+            throw scheduleError(400,"请核对同时设置的当天人手");
+          }
+          updated.needs=changeNeeds(history,doc(week),calendar,{...demand,siteId:body.siteId,date:body.date,custom:true});
+        }
+        await put(week,updated);
+        change = { date: body.date, siteId: body.siteId, planId: body.planId || body.requestId, demand };
       }
       await client.query(`INSERT INTO app_schedule_events
         (state_id,request_id,actor_id,action,week_start,fingerprint,change) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`,
@@ -209,9 +240,17 @@ async function runTransaction({ pool, stateId, refreshAuth, req, requestedWeek, 
     const months = new Set([month, nextWeek.slice(0,7), addDays(nextWeek,6).slice(0,7)]);
     for (const {dates} of weeks) for (const date of dates) if (date.slice(0,7)>=month) months.add(date.slice(0,7));
     const accounts = book();
-    const balances = profiles.filter(p=>admin || p.id===me).flatMap(p=>[...months].sort().map(m=>accounts.balance(p.id,m)));
+    const balances = profiles.filter(p=>admin || p.id===me).flatMap(p=>[...months].sort().map(m=>accounts.summary(p.id,m)));
     const applications = await readApplications(client,stateId,me,admin);
+    const coverage = {};
+    for (const key of new Set([...weeks.map(w=>w.week),currentWeek,nextWeek])) {
+      const {needs,plans} = work(key);
+      // Loaded weeks already contain the plans. Keep current and next week
+      // available for a request even while browsing a distant month.
+      coverage[key] = weeks.some(w=>w.week===key) ? {needs} : {needs,plans};
+    }
     const result = {
+      coverage, standards:standardsFor(history,calendar.today),
       currentRows:currentPeople, currentCapacity:capacity(currentPeople), balances, applications, nextClosed,
       ...calendar, me, admin, ...weeks[0], ...(range ? { weeks } : {}),
       nextRows: week === nextWeek ? undefined : nextPeople, nextCapacity: next?.capacity ?? capacity(nextPeople),

@@ -1,5 +1,6 @@
 import { isRestCutoff, scheduleError } from "./schedule-calendar.mjs";
 import { checkRestCapacity, restDatesOf, rowVersion, withRestDates } from "./schedule-rules.mjs";
+import { checkCoverage } from "./schedule-staffing.mjs";
 import { grantKey } from "./schedule-allowance.mjs";
 import { recordScheduleApproval } from "./schedule-notifications.mjs";
 
@@ -28,7 +29,7 @@ export async function readApplications(client, stateId, me, admin) {
     .sort((a,b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export async function changeRest({ client, stateId, personnel, calendar, body, time, me, rows, doc, put, book }) {
+export async function changeRest({ client, stateId, personnel, calendar, body, time, me, rows, doc, put, book, work }) {
   const { week, currentWeek, nextWeek, today, dates } = calendar;
   if (body.action === "adjustRest") {
     exact(body,["expected","month","delta","personId","reason"]);
@@ -77,6 +78,7 @@ export async function changeRest({ client, stateId, personnel, calendar, body, t
     const changed = withRestDates(member, [...restDatesOf(member).filter(d=>!item.removeDates.includes(d)),...item.addDates], "approved");
     const updated = rows.map(row=>row===member ? changed : row);
     checkRestCapacity(updated, rows);
+    checkCoverage(rows,updated,work,calendar);
     book.checkChange(member, changed);
     if (!submit) await put(week,{...doc(week),rows:updated});
   }
