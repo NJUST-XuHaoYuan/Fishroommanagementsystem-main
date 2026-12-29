@@ -1,4 +1,5 @@
 {
+  "navigationStyle": "custom",
   "navigationBarTitleText": "积分商城",
   "navigationBarBackgroundColor": "#fcfdfc",
   "navigationBarTextStyle": "black",

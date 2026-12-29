@@ -79,3 +79,30 @@ test("all non-root pages provide a visible back control even while loading or fa
   assert.match(await read("pages/products/index.wxml"), /class="back-row" style="top: \{\{navigationHeight\}\}px;"/);
   assert.match(await read("pages/products/index.wxss"), /\.products-page \.custom-nav\s*\{[^}]*position: sticky/);
 });
+
+test("points store, detail and review have a single compact bar centered on the capsule", async () => {
+  assert.equal(JSON.parse(await read("pages/points-shop/index.json")).navigationStyle, "custom");
+  const source = await read("pages/points-shop/index.js");
+  const template = await read("pages/points-shop/index.wxml");
+  assert.equal((template.match(/padding-top: {{shopHeader.statusBarHeight/g) || []).length, 3);
+  for (const [width, status, gap] of [[320, 20, 6], [375, 44, 6], [390, 47, 8], [430, 59, 6]]) {
+    const wx = {
+      getWindowInfo: () => ({ statusBarHeight: status, windowWidth: width }),
+      getMenuButtonBoundingClientRect: () => ({ top: status + gap, height: 32, left: width - 88 })
+    };
+    const nav = navigation([], wx);
+    let page;
+    vm.runInNewContext(source, { Page: p => { page = p; },
+      require: p => p.endsWith("/navigation") ? nav : {}, wx });
+    page.setData = patch => Object.assign(page.data, patch);
+    page.onLoad();
+    const header = page.data.shopHeader;
+    assert.equal(header.navigationHeight, status + gap * 2 + 32);
+    assert.equal(header.navBarHeight / 2 + status, wx.getMenuButtonBoundingClientRect().top + 16);
+    assert.equal(nav.getNavigationMetrics().navBarHeight, 64);
+    wx.getWindowInfo = () => ({ statusBarHeight: 24, windowWidth: 375 });
+    wx.getMenuButtonBoundingClientRect = () => ({ top: 31, height: 32, left: 284 });
+    page.onResize();
+    assert.equal(page.data.shopHeader.navigationHeight, 70);
+  }
+});

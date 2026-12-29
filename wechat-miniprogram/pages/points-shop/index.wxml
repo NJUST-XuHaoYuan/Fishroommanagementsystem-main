@@ -1,7 +1,7 @@
 <view class="safe-page shop {{tab === 'cart' && cart.rows.length ? 'with-bill' : ''}}">
-  <view class="page-back-row">
+  <view class="page-back-row" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
-    <text wx:if="{{tab !== 'items' && points !== null}}" class="head-points">可用 {{points}} 积分</text>
+    <text class="nav-label" role="heading">积分商城</text>
   </view>
   <view wx:if="{{notice}}" class="shop-notice" role="status">{{notice}}</view>
   <view wx:if="{{loading}}" class="shop-state" role="status">正在查询积分与商品…</view>
@@ -74,7 +74,10 @@
     </view>
   </block>
   <block wx:elif="{{tab === 'cart'}}">
-    <view class="section-title" role="heading">购物车<text wx:if="{{cart.count}}">共 {{cart.count}} 件</text></view>
+    <view class="section-title">
+      <view role="heading">购物车<text wx:if="{{cart.count}}" class="item-count">共 {{cart.count}} 件</text></view>
+      <text class="head-points">可用 {{points}} 积分</text>
+    </view>
     <view wx:if="{{cartError || !cart.rows.length}}" class="shop-state">
       <image src="/assets/mall-cart.svg" class="state-icon" aria-hidden="true" />
       <view class="empty-title">{{cartError || '购物车还是空的'}}</view>
@@ -114,7 +117,7 @@
     </view>
   </block>
   <block wx:else>
-    <view class="section-title" role="heading">我的兑换</view>
+    <view class="section-title"><view role="heading">我的兑换</view><text class="head-points">可用 {{points}} 积分</text></view>
     <view wx:if="{{records.length || status}}" class="status-list">
       <button wx:for="{{steps}}" wx:key="value" size="mini" class="status-tab {{status === item.value ? 'active' : ''}}" data-status="{{item.value}}" bindtap="onStatus" aria-pressed="{{status === item.value}}">{{item.label}}</button>
     </view>
@@ -163,8 +166,8 @@
   </view>
   <page-container show="{{!!selected || !!review}}" position="right" duration="{{220}}" overlay="{{false}}" bind:leave="onCloseItem">
     <view wx:if="{{review}}" class="shop-sheet order-sheet">
-      <view class="sheet-head">
-        <button class="panel-back" size="mini" bindtap="onCloseReview" aria-label="返回修改" disabled="{{submitting}}"><text class="page-back-arrow">‹</text></button>
+      <view class="sheet-head" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
+        <button class="panel-back" style="height: {{shopHeader.navBarHeight || 48}}px;" size="mini" bindtap="onCloseReview" aria-label="返回修改" disabled="{{submitting}}"><text class="page-back-arrow">‹</text></button>
         <text role="heading">确认兑换</text>
       </view>
       <scroll-view scroll-y="{{true}}" class="sheet-scroll">
@@ -196,8 +199,8 @@
       </view>
     </view>
     <view wx:elif="{{selected}}" class="shop-sheet detail-sheet">
-      <view class="sheet-head">
-        <button class="panel-back" size="mini" bindtap="onCloseItem" aria-label="返回商城"><text class="page-back-arrow">‹</text></button>
+      <view class="sheet-head" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
+        <button class="panel-back" style="height: {{shopHeader.navBarHeight || 48}}px;" size="mini" bindtap="onCloseItem" aria-label="返回商城"><text class="page-back-arrow">‹</text></button>
         <text role="heading">商品详情</text>
       </view>
       <scroll-view scroll-y="{{true}}" class="sheet-scroll">

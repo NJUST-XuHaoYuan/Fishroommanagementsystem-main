@@ -8,7 +8,11 @@
   background: var(--canvas);
 }
 .shop.with-bill { padding-bottom: calc(var(--nav-height) + 145px + var(--inset)); }
-.head-points { flex: 1; text-align: right; color: var(--brand-dark); font-size: 13px; font-weight: 600; }
+.shop .page-back-row { justify-content: center; }
+.shop .page-back-button { position: absolute; left: var(--gutter); }
+.nav-label { color: var(--ink); font-size: 17px; font-weight: 600; }
+.section-title .head-points { color: var(--brand-dark); font-weight: 550; text-align: right; }
+.item-count { margin-left: 8px; }
 .shop-balance {
   display: flex;
   height: min(29vw, 174px);
@@ -280,6 +284,7 @@
   gap: 6px;
 }
 .section-title {
+  flex-wrap: wrap;
   padding: 15px var(--gutter) 13px;
   font-size: 22px;
   font-weight: 650;
@@ -441,7 +446,7 @@
 .shop .panel-back {
   position: absolute;
   left: 0;
-  top: 0;
+  bottom: 0;
   display: flex;
   margin: 0;
   width: 48px;

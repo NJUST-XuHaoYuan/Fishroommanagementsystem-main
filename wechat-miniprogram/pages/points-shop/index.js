@@ -1,7 +1,7 @@
 const auth = require("../../utils/customer-auth");
 const { buildUrl, getApiBaseUrl } = require("../../utils/api");
 const { readTickets, newTicket, clearTicket, saveTicket, validId, integer } = require("../../utils/exchange-tickets");
-const { returnToParent } = require("../../utils/navigation");
+const { returnToParent, getNavigationMetrics } = require("../../utils/navigation");
 
 const basket = require("../../utils/points-cart");
 const { numberText } = basket;
@@ -106,6 +106,12 @@ function canRetry(item, ticket) {
 
 Page({
   data: { ...empty, steps: [{ value: "", label: "全部" }, ...statusOptions], tab: "items", loading: true, submitting: false },
+  onLoad() { this.updateNavigation(); },
+  onResize() { this.updateNavigation(); },
+  updateNavigation() {
+    const { statusBarHeight, navigationHeight, navBarHeight } = getNavigationMetrics(44);
+    this.setData({ shopHeader: { statusBarHeight, navigationHeight, navBarHeight } });
+  },
   onShow() {
     this.hidden = false;
     if (!this.sending) return this.reload();
