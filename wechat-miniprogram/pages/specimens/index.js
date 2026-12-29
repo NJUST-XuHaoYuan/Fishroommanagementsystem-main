@@ -1,5 +1,5 @@
 const { fetchCatalog, catalogScope } = require("../../utils/api");
-const { returnToParent } = require("../../utils/navigation");
+const { returnToParent, hasNativeBack } = require("../../utils/navigation");
 const { getSiteSelection } = require("../../utils/site-filter");
 const {
   buildViewModel,
@@ -52,6 +52,7 @@ Page({
   onLoad(options = {}) {
     const site = getSiteSelection(decodeOption(options.siteId));
     this.setData({
+      nativeBack: hasNativeBack(options.from === "catalog" ? "pages/catalog/index" : "pages/products/index"),
       fromCatalog: options.from === "catalog",
       productId: decodeOption(options.productId),
       speciesId: decodeOption(options.speciesId),
@@ -138,7 +139,10 @@ Page({
       this.viewModel = viewModel;
 
       wx.setNavigationBarTitle({ title: context.name });
-      this.setData({ context, parentCategory: (product || species).category,
+      const parentCategory = (product || species).category;
+      this.setData({ context, parentCategory,
+        nativeBack: this.data.fromCatalog ? hasNativeBack("pages/catalog/index")
+          : hasNativeBack("pages/products/index", parent => !!parentCategory && parent.categoryKey === parentCategory),
         unit: viewModel.categories.find((item) => item.key === (product || species).category)?.unit || "条" });
       this.showAllStock();
       this.setData({ loading: false, refreshing: false });

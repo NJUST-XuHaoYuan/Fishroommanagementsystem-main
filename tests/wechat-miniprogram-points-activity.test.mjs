@@ -78,6 +78,9 @@ test("account uses one record link, no inline rows, and gates navigation and rew
   assert.match(card, /class="checkin-status"[^>]+bindtap="onOpenCheckIn"/);
   assert.match(sheet, /show="{{checkInOpen}}"[\s\S]+bind:leave="onCloseCheckIn"/);
   assert.match(sheet, /wx:if="{{checkInOpen}}"[\s\S]+membership\.checkIn\.steps/);
+  assert.doesNotMatch(sheet, /reward-title/);
+  assert.match(sheet, /role="heading" class="reward-streak">已连签/);
+  assert.match(sheet, /wx:else role="heading" class="reward-streak">首次签到/);
   assert.match(sheet, /!membership\.checkIn\.claimed && !membership\.checkIn\.limited[\s\S]+bindtap="onCheckInTap"/);
   assert.ok(JSON.parse(await read("app.json")).pages.includes("pages/points-history/index"));
   assert.equal(JSON.parse(await read("pages/points-history/index.json")).enablePullDownRefresh, true);

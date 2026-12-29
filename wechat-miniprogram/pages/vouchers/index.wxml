@@ -11,11 +11,11 @@
   <view class="wallet-overview">
     <view>
       <view class="balance-label">可用抵扣券<text wx:if="{{count}}"> · {{count}} 张</text></view>
-      <view class="balance-value"><text wx:if="{{total}}" class="yen">¥</text>{{total || '—'}}</view>
+      <view class="balance-value" style="--digits: {{total.length || 1}};"><text wx:if="{{total}}" class="yen">¥</text>{{total || '—'}}</view>
     </view>
     <view>
       <view class="balance-label">可用积分</view>
-      <view class="balance-value">{{points || '—'}}</view>
+      <view class="balance-value" style="--digits: {{points.length || 1}};">{{points || '—'}}</view>
     </view>
   </view>
   <view class="wallet-tabs {{nativeBack ? 'native-tabs' : ''}}">
@@ -71,7 +71,7 @@
       </button>
     </block>
   </view>
-  <page-container show="{{!!selected}}" position="bottom" round="{{true}}" bind:leave="onCloseNote">
+  <page-container show="{{!!selected}}" position="bottom" round="{{false}}" bind:leave="onCloseNote">
     <view wx:if="{{selected}}" class="wallet-sheet">
       <view class="sheet-top">
         <view role="heading">{{selected.value}} 元抵扣券</view>

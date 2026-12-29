@@ -1,22 +1,27 @@
 <view class="safe-page history">
-  <view class="page-back-row">
+  <view wx:if="{{!nativeBack}}" class="page-back-row">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
   </view>
   <view class="history-balance">
-    <view>
-      <view class="balance-label">当前积分</view>
-      <view class="balance-number">{{points || '—'}}<text wx:if="{{points}}" class="unit">分</text></view>
+    <view class="ledger-plate" aria-hidden="true">
+      <image class="ledger-print" src="/assets/marine-engraving.jpg" mode="scaleToFill" />
     </view>
-    <button size="mini" class="rules-button" bindtap="onToggleRules" aria-expanded="{{showRules}}">
-      积分规则<text class="row-arrow {{showRules ? 'open' : ''}}" aria-hidden="true">›</text>
-    </button>
+    <view class="ledger-copy">
+      <view class="ledger-caption">
+        <view class="balance-label">当前积分</view>
+        <button size="mini" class="rules-button" bindtap="onToggleRules" aria-expanded="{{showRules}}">
+          积分规则<text class="row-arrow {{showRules ? 'open' : ''}}" aria-hidden="true">›</text>
+        </button>
+      </view>
+      <view class="balance-number" style="--digits: {{points.length || 1}};">{{points || '—'}}<text wx:if="{{points}}" class="unit">分</text></view>
+    </view>
   </view>
   <view wx:if="{{showRules}}" class="point-rules">
     <view><text>每日签到</text>按北京时间每天可签一次。首日 1 分，连续签到每天翻倍，第 6 天起每天 32 分。漏签后从 1 分重新开始。</view>
     <view><text>订单积分</text>订单完成并结清后，扣除运费的实付金额每满 1 元得 1 分。退款核验通过或报损的订单不计积分。已使用的部分会从后续获得的积分中扣回。</view>
     <view><text>积分兑换</text>可在积分商城兑换商品，也可在我的券包兑换抵扣券。取消兑换后退回积分。</view>
   </view>
-  <view class="history-tabs">
+  <view class="history-tabs {{nativeBack ? 'native-tabs' : ''}}">
     <button wx:for="{{filters}}" wx:key="key" size="mini" class="history-tab {{direction === item.key ? 'selected' : ''}}"
       data-direction="{{item.key}}" bindtap="onFilterTap" aria-pressed="{{direction === item.key}}">{{item.title}}</button>
   </view>
@@ -31,7 +36,7 @@
             <text wx:if="{{item.reason}}" class="entry-note" user-select="{{true}}">{{item.reason}}</text>
           </view>
         </view>
-        <text class="delta {{item.points < 0 ? 'spent' : ''}}">{{item.points > 0 ? '+' : '−'}}{{item.amount}} 分</text>
+        <text class="delta {{item.points < 0 ? 'spent' : ''}}">{{item.points > 0 ? '+' : '−'}}{{item.amount}}<text class="unit">分</text></text>
       </view>
     </block>
   </block>

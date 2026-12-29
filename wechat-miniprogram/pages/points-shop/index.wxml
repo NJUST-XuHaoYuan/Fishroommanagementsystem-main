@@ -65,7 +65,7 @@
           </view>
         </button>
         <view class="card-footer">
-          <view role="button" class="price-area" data-id="{{item.id}}" bindtap="onItemTap">
+          <view role="button" class="price-area" aria-label="查看{{item.name}}，{{item.cost}}积分{{item.fromPrice ? '起' : ''}}" data-id="{{item.id}}" bindtap="onItemTap">
             <view class="price {{item.cost.length > 5 ? 'long-price' : ''}}">{{item.cost}}<text class="unit">积分{{item.fromPrice ? '起' : ''}}</text></view>
           </view>
           <button wx:if="{{cart && !cart.retry && !item.retry && item.stock && hasFilters}}" class="add-button" size="mini" data-id="{{item.id}}"
@@ -93,7 +93,7 @@
           disabled="{{!!item.reason || cart.retry}}" aria-pressed="{{item.checked}}" aria-label="{{'选择 ' + item.name}}">
           <view class="circle-check" aria-hidden="true"></view>
         </button>
-        <view class="thumb">
+        <view class="thumb {{item.voucherAmount ? 'note-thumb' : ''}}">
           <image wx:if="{{item.image}}" src="{{item.image}}" mode="{{item.voucherAmount ? 'aspectFit' : 'aspectFill'}}" data-id="{{item.itemId}}" data-src="{{item.image}}" binderror="onImageError" />
           <image wx:else class="thumb-empty" src="/assets/mall-photo.svg" aria-hidden="true" />
         </view>
@@ -132,7 +132,7 @@
     <view wx:for="{{records}}" wx:key="id" class="shop-record">
       <view class="record-head"><text>{{item.time}}</text><text class="record-state {{item.status}}">{{item.label}}</text></view>
       <view class="summary-line">
-        <view wx:if="{{item.image}}" class="thumb">
+        <view wx:if="{{item.image}}" class="thumb {{item.voucherAmount ? 'note-thumb' : ''}}">
           <image src="{{item.image}}" mode="{{item.voucherAmount ? 'aspectFit' : 'aspectFill'}}" data-id="{{item.itemId}}" data-src="{{item.image}}" binderror="onImageError" lazy-load="{{true}}" />
         </view>
         <view class="line-copy">
@@ -140,7 +140,7 @@
           <view class="record-cost">{{item.status === 'cancelled' ? '已退回 ' : '已使用 '}}<text>{{item.cost}} 积分</text></view>
         </view>
       </view>
-      <button wx:if="{{item.voucherAmount}}" class="record-wallet" size="mini" bindtap="onViewWallet">查看我的券包 ›</button>
+      <button wx:if="{{item.voucherAmount}}" class="record-wallet" size="mini" bindtap="onViewWallet">查看我的券包<text class="row-arrow" aria-hidden="true">›</text></button>
       <view wx:if="{{item.note}}" class="record-note">{{item.note}}</view>
       <view wx:if="{{item.status === 'pending'}}" class="record-note">客服将与你确认领取方式。</view>
       <view wx:elif="{{item.completed && !item.voucherAmount}}" class="record-note">{{item.status === 'cancelled' ? '取消' : '发放'}}时间 {{item.completed}}</view>
@@ -180,7 +180,7 @@
         <view class="summary">
           <view class="summary-title">商品清单<text>共 {{review.quantity}} 件</text></view>
           <view wx:for="{{review.rows}}" wx:key="key" class="summary-line">
-            <view class="thumb">
+            <view class="thumb {{item.voucherAmount ? 'note-thumb' : ''}}">
               <image wx:if="{{item.image}}" src="{{item.image}}" mode="{{item.voucherAmount ? 'aspectFit' : 'aspectFill'}}" data-id="{{item.itemId}}" data-src="{{item.image}}" binderror="onImageError" />
               <image wx:else class="thumb-empty" src="/assets/mall-photo.svg" aria-hidden="true" />
             </view>
@@ -216,20 +216,25 @@
       <scroll-view scroll-y="{{true}}" class="sheet-scroll">
         <view wx:if="{{selected.photos.length}}" class="detail-photo {{selected.banknote ? 'detail-paper' : ''}}">
           <swiper wx:if="{{selected.photos.length > 1}}" class="detail-slides" current="{{selected.photoIndex}}" data-id="{{selected.id}}"
-            duration="{{220}}" bindchange="onPhotoChange" indicator-dots="{{true}}" indicator-color="rgba(21,48,94,.2)" indicator-active-color="#193864">
+            duration="{{220}}" bindchange="onPhotoChange" indicator-dots="{{!!selected.retry}}" indicator-color="rgba(21,48,94,.2)" indicator-active-color="#193864">
             <swiper-item wx:for="{{selected.photos}}" wx:key="*this">
               <image class="detail-image" mode="aspectFit" src="{{item}}" data-id="{{selected.id}}" data-src="{{item}}" binderror="onImageError"
                 aria-label="商品图片 {{index + 1}}，共 {{selected.photos.length}} 张" />
             </swiper-item>
           </swiper>
           <image wx:else class="detail-image" mode="aspectFit" src="{{selected.photos[0]}}" data-id="{{selected.id}}" data-src="{{selected.photos[0]}}" binderror="onImageError" />
+          <view class="folio" wx:if="{{selected.photos.length > 1 && !selected.retry}}" aria-hidden="true">
+            <text>{{selected.photoIndex + 1}}</text>
+            <view class="folio-track"><view class="folio-current" style="width: {{100 * (selected.photoIndex + 1) / selected.photos.length}}%;"></view></view>
+            <text>{{selected.photos.length}}</text>
+          </view>
         </view>
-        <view class="detail-intro">
+        <view class="detail-intro {{selected.voucherAmounts ? 'voucher-intro' : ''}}">
           <view class="price-row">
-            <text class="price">{{selected.unitCost}}<text class="unit">积分{{selected.voucherAmounts && !selected.voucherAmount ? '起' : ''}}</text></text>
+            <view class="detail-title" role="heading">{{selected.name}}</view>
             <text class="line-label">{{selected.optionStock ? '库存 ' + selected.optionStock + (selected.voucherAmounts ? ' 张' : ' 件') : '暂无库存'}}</text>
           </view>
-          <view class="detail-title">{{selected.name}}</view>
+          <text class="price">{{selected.unitCost}}<text class="unit">积分{{selected.voucherAmounts && !selected.voucherAmount ? '起' : ''}}</text></text>
           <view wx:if="{{!selected.voucherAmounts && selected.description && selected.description !== selected.name}}" class="detail-copy">{{selected.description}}</view>
         </view>
         <view class="detail-choice" wx:if="{{selected.stock || selected.choose || selected.voucherAmounts}}">

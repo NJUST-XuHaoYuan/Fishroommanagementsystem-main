@@ -1,8 +1,8 @@
 {
   "navigationBarTitleText": "商品详情",
-  "navigationBarBackgroundColor": "#fcfdfc",
+  "navigationBarBackgroundColor": "#ffffff",
   "navigationBarTextStyle": "black",
   "enablePullDownRefresh": true,
-  "backgroundColor": "#f3f5f3",
+  "backgroundColor": "#ffffff",
   "backgroundTextStyle": "dark"
 }

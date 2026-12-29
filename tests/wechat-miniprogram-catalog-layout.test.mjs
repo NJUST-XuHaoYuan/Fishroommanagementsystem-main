@@ -36,6 +36,16 @@ test("catalog uses unframed two-column rows with stable touch targets", () => {
   }
 });
 
+test("the manual's marine fish keeps its full snout at the narrow breakpoint", () => {
+  // In the original plate, the tip lies 142 px from the right at a 442 px scale.
+  const frames = [...styles.matchAll(/\.major-plate\s*\{[^}]*?\bwidth:\s*([\d.]+)px/g)];
+  const marineWidth = Number(styles.match(/\.engraving\s*\{[^}]*?\bwidth:\s*([\d.]+)px/)[1]);
+  assert.ok(frames.length > 0 && marineWidth > 0);
+  for (const [, width] of frames) {
+    assert.ok(Number(width) - marineWidth * 142 / 442 >= 3, "reserve white space in front of the mouth");
+  }
+});
+
 test("catalog and products retain the brand, shopping purpose and original slogan", async () => {
   const products = await readFile(new URL("../products/index.wxml", base), "utf8");
   const globalStyles = await readFile(new URL("../../app.wxss", base), "utf8");

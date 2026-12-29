@@ -1,5 +1,5 @@
 const auth = require("../../utils/customer-auth");
-const { returnToParent } = require("../../utils/navigation");
+const { returnToParent, hasNativeBack } = require("../../utils/navigation");
 
 const filters = [
   { key: "all", title: "全部" },
@@ -43,6 +43,7 @@ function historyPage(result, previousMonth = "") {
 
 Page({
   data: { ...empty(), filters, direction: "all", showRules: false },
+  onLoad() { this.setData({ nativeBack: hasNativeBack("pages/account/index") }); },
   onShow() { this.hidden = false; return this.load(); },
   onHide() {
     this.hidden = true;

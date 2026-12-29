@@ -25,6 +25,8 @@ test("the species line remains a smaller muted secondary label", async () => {
   const styles = await readFile(new URL("products/index.wxss", pages), "utf8");
   const rule = styles.match(/\.product-species\s*\{([^}]+)\}/)[1];
   assert.match(rule, /color:\s*var\(--muted\)/);
-  assert.match(rule, /font-size:\s*11px/);
+  assert.match(rule, /font-size:\s*12px/);
+  assert.match(rule, /overflow-wrap:\s*anywhere/);
+  assert.doesNotMatch(rule, /white-space:\s*nowrap/);
   assert.match(rule, /font-weight:\s*400/);
 });

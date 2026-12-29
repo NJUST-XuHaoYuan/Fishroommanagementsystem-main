@@ -106,3 +106,45 @@ test("points store, detail and review have a single compact bar centered on the 
     assert.equal(page.data.shopHeader.navigationHeight, 70);
   }
 });
+
+test("native back replaces the duplicate row only for an immediate, matching parent", async () => {
+  const parent = { route: "pages/products/index", data: { categoryKey: "刺尾鱼科" } };
+  const route = parent.route;
+  const page = { route: "pages/specimens/index" };
+  for (const stack of [[], [page], [parent, { route: "pages/catalog/index" }, page]]) {
+    assert.equal(navigation(stack, {}).hasNativeBack(route), false);
+  }
+  const nav = navigation([parent, page], {});
+  assert.equal(nav.hasNativeBack(route), true);
+  assert.equal(nav.hasNativeBack(route, data => data.categoryKey === "刺尾鱼科"), true);
+  assert.equal(nav.hasNativeBack(route, data => data.categoryKey === "雀鲷科"), false);
+  for (const screen of ["account", "points-history", "specimens", "detail"]) {
+    const template = await read("pages/" + screen + "/index.wxml");
+    assert.match(template, /wx:if="{{!nativeBack[^}]*}}" class="page-back-row"/);
+    assert.notEqual(JSON.parse(await read("pages/" + screen + "/index.json")).navigationStyle, "custom");
+  }
+  assert.match(await read("pages/account/index.wxml"), /!nativeBack \|\| profileDraft/);
+});
+
+test("membership and the points ledger distinguish a normal push from a direct or unrelated entry", async () => {
+  for (const [screen, parent] of [["account", "catalog"], ["points-history", "account"]]) {
+    const source = await read("pages/" + screen + "/index.js");
+    const current = { route: "pages/" + screen + "/index" };
+    const predecessor = { route: "pages/" + parent + "/index" };
+    for (const [stack, native] of [
+      [[predecessor, current], true],
+      [[current], false],
+      [[predecessor, { route: "pages/privacy/index" }, current], false]
+    ]) {
+      let page;
+      const nav = navigation(stack, {});
+      vm.runInNewContext(source, {
+        Page: definition => { page = definition; },
+        require: path => path.endsWith("/navigation") ? nav : {}
+      });
+      page.setData = patch => Object.assign(page.data, patch);
+      page.onLoad({});
+      assert.equal(page.data.nativeBack, native, screen + " should return to " + parent);
+    }
+  }
+});

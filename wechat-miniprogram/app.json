@@ -12,9 +12,9 @@
   ],
   "window": {
     "navigationBarTitleText": "海洋森林 · 生物选购",
-    "navigationBarBackgroundColor": "#fcfdfc",
+    "navigationBarBackgroundColor": "#ffffff",
     "navigationBarTextStyle": "black",
-    "backgroundColor": "#f3f5f3",
+    "backgroundColor": "#ffffff",
     "backgroundTextStyle": "dark"
   },
   "style": "v2",

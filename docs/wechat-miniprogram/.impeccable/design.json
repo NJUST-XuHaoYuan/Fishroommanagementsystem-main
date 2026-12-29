@@ -1,0 +1,343 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-29T18:39:54.350758+00:00",
+  "title": "Design System: 海洋森林微信小程序",
+  "extensions": {
+    "colorMeta": {
+      "engraving": {
+        "displayName": "版画蓝",
+        "role": "primary",
+        "canonical": "#132f61",
+        "tonalRamp": [
+          "oklch(15% 0.032 260)",
+          "oklch(26% 0.063 260)",
+          "oklch(37% 0.090 260)",
+          "oklch(49% 0.090 260)",
+          "oklch(61% 0.090 260)",
+          "oklch(73% 0.072 260)",
+          "oklch(85% 0.041 260)",
+          "oklch(95% 0.013 260)"
+        ]
+      },
+      "brand-dark": {
+        "displayName": "深海蓝",
+        "role": "primary",
+        "canonical": "#173665",
+        "tonalRamp": [
+          "oklch(15% 0.032 260)",
+          "oklch(26% 0.063 260)",
+          "oklch(37% 0.090 260)",
+          "oklch(49% 0.090 260)",
+          "oklch(61% 0.090 260)",
+          "oklch(73% 0.072 260)",
+          "oklch(85% 0.041 260)",
+          "oklch(95% 0.013 260)"
+        ]
+      },
+      "brand": {
+        "displayName": "墨水蓝",
+        "role": "primary",
+        "canonical": "#234e88",
+        "tonalRamp": [
+          "oklch(15% 0.032 260)",
+          "oklch(26% 0.063 260)",
+          "oklch(37% 0.090 260)",
+          "oklch(49% 0.090 260)",
+          "oklch(61% 0.090 260)",
+          "oklch(73% 0.072 260)",
+          "oklch(85% 0.041 260)",
+          "oklch(95% 0.013 260)"
+        ]
+      },
+      "ink": {
+        "displayName": "石墨色",
+        "role": "neutral",
+        "canonical": "#19293c",
+        "tonalRamp": [
+          "oklch(15% 0.017 255)",
+          "oklch(26% 0.035 255)",
+          "oklch(37% 0.050 255)",
+          "oklch(49% 0.050 255)",
+          "oklch(61% 0.050 255)",
+          "oklch(73% 0.040 255)",
+          "oklch(85% 0.023 255)",
+          "oklch(95% 0.007 255)"
+        ]
+      },
+      "muted": {
+        "displayName": "蓝灰",
+        "role": "neutral",
+        "canonical": "#606d7c",
+        "tonalRamp": [
+          "oklch(15% 0.017 255)",
+          "oklch(26% 0.035 255)",
+          "oklch(37% 0.050 255)",
+          "oklch(49% 0.050 255)",
+          "oklch(61% 0.050 255)",
+          "oklch(73% 0.040 255)",
+          "oklch(85% 0.023 255)",
+          "oklch(95% 0.007 255)"
+        ]
+      },
+      "line": {
+        "displayName": "浅灰蓝线",
+        "role": "neutral",
+        "canonical": "#c5cfdb",
+        "tonalRamp": [
+          "oklch(15% 0.017 255)",
+          "oklch(26% 0.035 255)",
+          "oklch(37% 0.050 255)",
+          "oklch(49% 0.050 255)",
+          "oklch(61% 0.050 255)",
+          "oklch(73% 0.040 255)",
+          "oklch(85% 0.023 255)",
+          "oklch(95% 0.007 255)"
+        ]
+      },
+      "surface": {
+        "displayName": "纸白",
+        "role": "neutral",
+        "canonical": "#fff",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(37% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(73% 0.000 0)",
+          "oklch(85% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      },
+      "surface-soft": {
+        "displayName": "淡灰底",
+        "role": "neutral",
+        "canonical": "#f4f6f9",
+        "tonalRamp": [
+          "oklch(15% 0.017 255)",
+          "oklch(26% 0.035 255)",
+          "oklch(37% 0.050 255)",
+          "oklch(49% 0.050 255)",
+          "oklch(61% 0.050 255)",
+          "oklch(73% 0.040 255)",
+          "oklch(85% 0.023 255)",
+          "oklch(95% 0.007 255)"
+        ]
+      },
+      "healthy": {
+        "displayName": "海松绿",
+        "role": "secondary",
+        "canonical": "#195546",
+        "tonalRamp": [
+          "oklch(15% 0.025 165)",
+          "oklch(26% 0.049 165)",
+          "oklch(37% 0.070 165)",
+          "oklch(49% 0.070 165)",
+          "oklch(61% 0.070 165)",
+          "oklch(73% 0.056 165)",
+          "oklch(85% 0.032 165)",
+          "oklch(95% 0.011 165)"
+        ]
+      },
+      "healthy-soft": {
+        "displayName": "浅绿底",
+        "role": "secondary",
+        "canonical": "#eaf4ef",
+        "tonalRamp": [
+          "oklch(15% 0.025 165)",
+          "oklch(26% 0.049 165)",
+          "oklch(37% 0.070 165)",
+          "oklch(49% 0.070 165)",
+          "oklch(61% 0.070 165)",
+          "oklch(73% 0.056 165)",
+          "oklch(85% 0.032 165)",
+          "oklch(95% 0.011 165)"
+        ]
+      },
+      "gold": {
+        "displayName": "琥珀色",
+        "role": "secondary",
+        "canonical": "#795414",
+        "tonalRamp": [
+          "oklch(15% 0.032 80)",
+          "oklch(26% 0.063 80)",
+          "oklch(37% 0.090 80)",
+          "oklch(49% 0.090 80)",
+          "oklch(61% 0.090 80)",
+          "oklch(73% 0.072 80)",
+          "oklch(85% 0.041 80)",
+          "oklch(95% 0.013 80)"
+        ]
+      },
+      "coral": {
+        "displayName": "珊瑚红",
+        "role": "secondary",
+        "canonical": "#933830",
+        "tonalRamp": [
+          "oklch(15% 0.042 30)",
+          "oklch(26% 0.084 30)",
+          "oklch(37% 0.120 30)",
+          "oklch(49% 0.120 30)",
+          "oklch(61% 0.120 30)",
+          "oklch(73% 0.096 30)",
+          "oklch(85% 0.054 30)",
+          "oklch(95% 0.018 30)"
+        ]
+      },
+      "price": {
+        "displayName": "砖红",
+        "role": "secondary",
+        "canonical": "#a23927",
+        "tonalRamp": [
+          "oklch(15% 0.042 30)",
+          "oklch(26% 0.084 30)",
+          "oklch(37% 0.120 30)",
+          "oklch(49% 0.120 30)",
+          "oklch(61% 0.120 30)",
+          "oklch(73% 0.096 30)",
+          "oklch(85% 0.054 30)",
+          "oklch(95% 0.018 30)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "大类标题",
+        "purpose": "首页章节"
+      },
+      "title": {
+        "displayName": "名称",
+        "purpose": "商品与个体名称"
+      },
+      "figures": {
+        "displayName": "价格",
+        "purpose": "列表价格"
+      },
+      "body": {
+        "displayName": "正文",
+        "purpose": "界面正文"
+      },
+      "label": {
+        "displayName": "标签",
+        "purpose": "个体状态"
+      }
+    },
+    "shadows": [
+      {
+        "name": "today",
+        "value": "0 0 0 3px #fff, 0 0 0 5px #234e88",
+        "purpose": "今日签到标记"
+      }
+    ],
+    "motion": [
+      {
+        "name": "motion",
+        "value": "200ms cubic-bezier(.2, .75, .22, 1)",
+        "purpose": "共享过渡"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "max-compact",
+        "value": "359px"
+      },
+      {
+        "name": "max-catalog-compact",
+        "value": "374px"
+      },
+      {
+        "name": "max-lockup-compact",
+        "value": "375px"
+      },
+      {
+        "name": "min-wide",
+        "value": "410px"
+      },
+      {
+        "name": "min-three-columns",
+        "value": "600px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "确认兑换",
+      "kind": "button",
+      "description": "确认操作",
+      "refersTo": "primary",
+      "html": "<button class=\"ds-primary\">确认兑换</button>",
+      "css": ".ds-primary{box-sizing:border-box;margin:0;border:0;background:#fff;font:14px/1.5 -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;color:#19293c;min-height:48px;letter-spacing:1px;border-radius:2px;font:550 15px/22px -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;padding:10px 16px;background:#173665;color:#fff}.ds-primary:hover{cursor:pointer}.ds-primary:focus-visible{outline:2px solid #234e88;outline-offset:-2px}.ds-primary:active{background:#234e88}"
+    },
+    {
+      "name": "加入购物车",
+      "kind": "button",
+      "description": "商城详情辅助操作",
+      "refersTo": "secondary",
+      "html": "<button class=\"ds-secondary\">加入购物车</button>",
+      "css": ".ds-secondary{box-sizing:border-box;margin:0;border:0;background:#fff;font:14px/1.5 -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;color:#19293c;min-height:48px;letter-spacing:1px;border-radius:2px;font:550 15px/22px -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;padding:0 5px;color:#173665;border:1px solid #173665}.ds-secondary:hover{cursor:pointer}.ds-secondary:focus-visible{outline:2px solid #234e88;outline-offset:-2px}.ds-secondary:active{opacity:.74}"
+    },
+    {
+      "name": "目录搜索",
+      "kind": "input",
+      "description": "按名称检索",
+      "refersTo": "search",
+      "html": "<label class=\"ds-search\"><svg width=\"19\" height=\"19\" viewBox=\"0 0 19 19\"><path d=\"M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M13 13l5 5\" stroke=\"#173665\" fill=\"none\" stroke-width=\"1.4\"/></svg><input placeholder=\"搜索名称、俗名或学名\" aria-label=\"搜索\"></label>",
+      "css": ".ds-search{box-sizing:border-box;margin:0;border:0;background:#fff;font:14px/1.5 -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;color:#19293c;display:flex;align-items:center;border:1px solid #c5cfdb;padding:0 14px;gap:14px;min-height:46px;border-radius:2px}.ds-search input{font:15px/22px -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;border:0;min-width:0;flex:1;color:inherit}.ds-search input::placeholder{color:#606d7c}.ds-search input:focus-visible{outline:none}.ds-search :focus-visible{caret-color:#234e88}.ds-search:focus-within{border-color:#234e88}.ds-search:hover{cursor:text}.ds-search:focus-visible{outline:2px solid #234e88;outline-offset:-2px}.ds-search:active{border-color:#234e88}"
+    },
+    {
+      "name": "券包页签",
+      "kind": "nav",
+      "description": "底线标记当前页",
+      "refersTo": "wallet-tab",
+      "html": "<nav class=\"ds-wallet-tab\"><button aria-pressed=\"true\">可用券</button><button>积分兑券</button><button>历史记录</button></nav>",
+      "css": ".ds-wallet-tab{box-sizing:border-box;margin:0;border:0;background:#fff;font:14px/1.5 -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;color:#19293c;display:flex;border-bottom:1px solid #c5cfdb}.ds-wallet-tab button{position:relative;flex:1;border:none;background:white;color:#606d7c;min-height:48px;font:500 15px/22px -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;letter-spacing:.5px}.ds-wallet-tab button:hover{cursor:pointer}.ds-wallet-tab button:focus-visible{outline:2px solid #234e88}.ds-wallet-tab button:active{opacity:.74}.ds-wallet-tab [aria-pressed]{color:#132f61;font-weight:600}.ds-wallet-tab [aria-pressed]::before{content:\"\";position:absolute;bottom:0;left:calc(50% - 16px);width:32px;height:2px;background:#132f61}.ds-wallet-tab:hover{cursor:pointer}.ds-wallet-tab:focus-visible{outline:2px solid #234e88;outline-offset:-2px}.ds-wallet-tab:active{color:#132f61}"
+    },
+    {
+      "name": "个体标签",
+      "kind": "chip",
+      "description": "常规状态",
+      "refersTo": "specimen-tag",
+      "html": "<span class=\"ds-specimen-tag\">正常</span>",
+      "css": ".ds-specimen-tag{box-sizing:border-box;margin:0;border:0;background:#fff;font:14px/1.5 -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;color:#19293c;background:#eaf4ef;color:#195546;padding:2px 6px;border-radius:2px;font:500 12px/17px -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif}"
+    },
+    {
+      "name": "小类入口",
+      "kind": "button",
+      "description": "整行可点",
+      "refersTo": "minor-link",
+      "html": "<button class=\"ds-minor-link\">蝶鱼<svg width=\"8\" height=\"12\" viewBox=\"0 0 8 12\"><path d=\"M1 1l5 5-5 5\" fill=\"none\" stroke=\"#617287\" stroke-width=\"1.25\"/></svg></button>",
+      "css": ".ds-minor-link{box-sizing:border-box;margin:0;border:0;background:#fff;font:14px/1.5 -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;color:#19293c;display:flex;align-items:center;justify-content:space-between;width:100%;min-height:56px;padding:15px 0 14px;border-bottom:1px solid #dce3eb;font:650 18px/25px Songti SC, STSong, Noto Serif CJK SC, Source Han Serif SC, SimSun, serif;letter-spacing:.8px}.ds-minor-link:active svg{transform:translateX(2px)}.ds-minor-link:hover{cursor:pointer}.ds-minor-link:focus-visible{outline:2px solid #234e88;outline-offset:-2px}.ds-minor-link:active{background:#f4f6f9}"
+    },
+    {
+      "name": "商品图注",
+      "kind": "card",
+      "description": "示例名称与价格",
+      "refersTo": "product-copy",
+      "html": "<button class=\"ds-product-copy\">火焰仙<span>¥ 380</span></button>",
+      "css": ".ds-product-copy{box-sizing:border-box;margin:0;border:0;background:#fff;font:14px/1.5 -apple-system, BlinkMacSystemFont, Helvetica Neue, PingFang SC, Microsoft YaHei, sans-serif;color:#19293c;text-align:left;padding:12px 0 0;font:700 19px/26px Songti SC, STSong, Noto Serif CJK SC, Source Han Serif SC, SimSun, serif;letter-spacing:.6px}.ds-product-copy span{display:block;color:#132f61;font:500 22px/26px Baskerville, Times New Roman, Noto Serif, Songti SC, STSong, Noto Serif CJK SC, Source Han Serif SC, SimSun, serif;font-variant-numeric:lining-nums tabular-nums}.ds-product-copy:hover{cursor:pointer}.ds-product-copy:focus-visible{outline:2px solid #234e88;outline-offset:-2px}.ds-product-copy:active{opacity:.78}"
+    }
+  ],
+  "narrative": {
+    "northStar": "海洋收藏图录",
+    "overview": "首页用蓝墨铜版画为大类开篇。翻到具体生物，照片和视频占据主位，图下依次读到名称、规格与价格。详情页把观察记录按时间排开，方便辨认同一个体的变化。\n\n会员中心、积分明细、积分商城和券包沿用图录的白底、宋体标题和细分隔线。签到弹层直接用“首次签到”或“已连签 N 天”作标题。隐私说明沿用同一套标题和正文层级。",
+    "keyCharacteristics": [
+      "版画靠右裁切，左侧留给分类名与数量。",
+      "实拍图与图注左边对齐，价格使用等宽数字。",
+      "选中的页签下方有一道短蓝线。"
+    ],
+    "rules": [],
+    "dos": [
+      "Do 在首页窄屏保留 146px 版画框，优先收紧列距。",
+      "Do 让 19px 商品名与实拍图共用左边线。"
+    ],
+    "donts": [
+      "Don't 给商品照片另加外框或投影。",
+      "Don't 把特价砖红用于常规价格。"
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "fd4f89b872f65dec0896320d762de18ace0d8291f1ec795367c9af29884b20ed"
+  }
+}

@@ -1,7 +1,7 @@
 const auth = require("../../utils/customer-auth");
 const { showCustomerTools, serviceWechatId } = require("../../utils/config");
 const { refreshServiceContact, clearServiceContact, copyServiceWechat } = require("../../utils/service-contact");
-const { returnToParent } = require("../../utils/navigation");
+const { returnToParent, hasNativeBack } = require("../../utils/navigation");
 
 const profileFields = [
   { key: "name", label: "用户名", limit: 60, hint: "填写用户名" },
@@ -84,6 +84,7 @@ Page({
     checking: true, checkingIn: false, checkInOpen: false, checkInError: "", busy: false, applying: false, accepted: false, error: "",
     membershipError: "", ...emptyApplication(), copyingMembershipCode: false
   },
+  onLoad() { this.setData({ nativeBack: hasNativeBack("pages/catalog/index") }); },
   onShow() { this._contactHidden = false; this.refreshAccount(); },
   async onPullDownRefresh() {
     try {

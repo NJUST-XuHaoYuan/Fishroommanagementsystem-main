@@ -23,6 +23,8 @@ function decodeOption(value) {
 
 Page({
   data: {
+    // Only use a family portrait where the original cover includes that family.
+    familyPlates: { "刺尾鱼科": "tang", "蝴蝶鱼科": "butterfly", "刺盖鱼科": "angel", "雀鲷科": "damsel", "雀鲷": "damsel" },
     loading: true,
     refreshing: false,
     error: "",

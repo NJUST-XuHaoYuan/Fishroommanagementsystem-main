@@ -19,6 +19,7 @@ function decodeKeyword(value) {
 
 Page({
   data: {
+    chapterTitles: { marine: "Marine Fish", coral: "Corals", invertebrate: "Invertebrates", consumable: "Supplies" },
     showCustomerTools,
     serviceWechatId: "",
     serviceName: "",

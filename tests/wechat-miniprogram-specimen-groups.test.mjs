@@ -100,7 +100,7 @@ test("group inquiries keep group identity and direct links locate the exact fish
   let page;
   load(detailSource, { "../../utils/api": api, "../../utils/catalog": catalog, "../../utils/public-catalog-refresh": refresh,
     "../../utils/config": config,
-    "../../utils/navigation": { returnToParent() {} }, "../../utils/contact-card": contact }, {
+    "../../utils/navigation": { returnToParent() {}, hasNativeBack: () => false }, "../../utils/contact-card": contact }, {
     getApp: () => app, Page: (value) => { page = value; },
     wx: { stopPullDownRefresh() {} },
   });

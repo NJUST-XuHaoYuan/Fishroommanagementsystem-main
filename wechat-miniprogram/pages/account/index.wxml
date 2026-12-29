@@ -1,5 +1,5 @@
 <view class="safe-page account-page {{customer || checking ? '' : 'guest-page'}}">
-  <view class="page-back-row">
+  <view wx:if="{{!nativeBack || profileDraft}}" class="page-back-row">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>分类目录</text></button>
   </view>
   <block wx:if="{{customer || checking}}">
@@ -13,7 +13,7 @@
     </view>
     <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
   </block>
-  <view wx:else class="cover-frame">
+  <view wx:else class="cover-frame {{nativeBack ? 'native-cover' : ''}}">
     <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
     <view class="account-cover">
       <image class="cover-art" src="/assets/marine-engraving.jpg" mode="aspectFit" aria-hidden="true" />
@@ -46,6 +46,7 @@
     <block wx:elif="{{membership && membership.status === 'active'}}">
       <view class="member-balance">
         <view class="member-card">
+          <image class="member-lines" src="/assets/membership-lines.svg" mode="scaleToFill" aria-hidden="true" />
           <view wx:if="{{membership.memberNo}}" class="member-number">
             <view class="number-line">
               <text class="member-number-label">会员编号</text>
@@ -212,17 +213,16 @@
     <button wx:if="{{customer || checking}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
   </view>
   <page-container wx:if="{{customer && !checking && membership && membership.status === 'active' && membership.checkIn}}"
-    show="{{checkInOpen}}" position="bottom" round="{{true}}" bind:leave="onCloseCheckIn">
+    show="{{checkInOpen}}" position="bottom" round="{{false}}" bind:leave="onCloseCheckIn">
     <scroll-view wx:if="{{checkInOpen}}" scroll-y="{{true}}" class="checkin-scroll">
       <view class="checkin-sheet">
         <view class="reward-head">
           <image class="reward-fish" src="/assets/shop-017.jpg" mode="widthFix" aria-hidden="true" />
-          <view role="heading" class="reward-title">每日签到</view>
           <button class="reward-close" size="mini" bindtap="onCloseCheckIn" aria-label="关闭签到详情">
             <view class="reward-cross" aria-hidden="true"></view>
           </button>
-          <view wx:if="{{membership.checkIn.days}}" class="reward-streak">已连签 <text class="reward-days">{{membership.checkIn.days}}</text> 天</view>
-          <view wx:else class="reward-streak">首次签到</view>
+          <view wx:if="{{membership.checkIn.days}}" role="heading" class="reward-streak">已连签 <text class="reward-days">{{membership.checkIn.days}}</text> 天</view>
+          <view wx:else role="heading" class="reward-streak">首次签到</view>
           <view class="reward-preview">
             <text class="reward-phrase">今天 +{{membership.checkIn.reward}} 分</text>
             <text class="reward-phrase">明天 +{{membership.checkIn.tomorrow}} 分</text>

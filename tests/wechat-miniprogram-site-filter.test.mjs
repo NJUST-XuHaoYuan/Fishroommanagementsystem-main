@@ -79,7 +79,7 @@ function pageHarness(initialCatalog = fixture()) {
       return plain(state.catalog);
     } },
     "../../utils/catalog": catalog,
-    "../../utils/navigation": { returnToParent(...args) { state.returns.push(args); } },
+    "../../utils/navigation": { ...load(navigationSource), returnToParent(...args) { state.returns.push(args); } },
     "../../utils/site-filter": site,
     "../../utils/public-catalog-refresh": refresh,
     "../../utils/card-video-preview": load(videoSource, {}, { wx }),
@@ -419,6 +419,7 @@ test("detail back navigates to the existing species or product parent and preser
     const expectedFishIds = fishIds(parent.page);
     parent.page.onHide();
     const { detail, calls, pages } = await detailBackHarness(parent);
+    assert.equal(detail.data.nativeBack, true);
     detail.onBackTap();
     assert.deepEqual(calls, [{ type: "back", delta: 1 }], "returning to the parent must not redirect and reset its filter");
     assert.equal(pages[pages.length - 1], parent.page);
@@ -438,6 +439,7 @@ test("detail back from an unrelated species or product parent falls back to the 
     await parent.resumeAtSite("jiangyin");
     parent.page.onHide();
     const { detail, calls } = await detailBackHarness(parent);
+    assert.equal(detail.data.nativeBack, false);
     detail.onBackTap();
     assert.deepEqual(calls, [{ type: "redirect", url: "/pages/specimens/index?productId=product-a" }]);
     assert.equal(parent.page.data.selectedSiteId, "jiangyin");

@@ -1,6 +1,6 @@
 {
   "navigationBarTitleText": "积分记录",
-  "navigationBarBackgroundColor": "#fcfdfc",
+  "navigationBarBackgroundColor": "#ffffff",
   "navigationBarTextStyle": "black",
   "enablePullDownRefresh": true,
   "onReachBottomDistance": 120

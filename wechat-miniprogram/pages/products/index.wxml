@@ -29,7 +29,10 @@
         <text class="back-symbol" aria-hidden="true">‹</text>
         <text>返回分类目录</text>
       </button>
-      <text wx:if="{{majorLabel}}" class="major-label">{{majorLabel}}</text>
+      <view class="major-label">
+        <text wx:if="{{majorLabel}}">{{majorLabel}}</text>
+        <text class="location">所在地 · {{selectedSiteName}}</text>
+      </view>
     </view>
 
     <view wx:if="{{loading}}" class="products-loading">
@@ -50,13 +53,15 @@
     <view wx:else>
       <view class="product-tools">
         <view class="category-band">
+          <view class="category-plate {{familyPlates[categoryInfo.label] || ''}}" aria-hidden="true">
+            <image class="category-engraving" src="/assets/marine-engraving.jpg" mode="scaleToFill" aria-hidden="true" />
+          </view>
           <view class="category-copy">
             <view class="category-title">{{categoryInfo.label}}</view>
-            <view class="category-products">{{categoryInfo.productCount}} 款商品 · 所在地 · {{selectedSiteName}}</view>
-          </view>
-          <view class="category-total">
-            <text class="category-number">{{categoryInfo.specimenCount}}</text>
-            <text class="category-unit">{{categoryInfo.unit}}可选</text>
+            <view class="category-products">
+              <text>{{categoryInfo.productCount}} 款商品</text>
+              <text>{{categoryInfo.specimenCount}} {{categoryInfo.unit}}可选</text>
+            </view>
           </view>
         </view>
 
@@ -67,15 +72,16 @@
             value="{{keyword}}"
             placeholder="搜索商品、学名、规格或产地"
             placeholder-class="search-placeholder"
+            aria-label="在当前分类搜索商品、学名、规格或产地"
             confirm-type="search"
             bindinput="onSearchInput"
           />
-          <button wx:if="{{keyword}}" class="search-clear" bindtap="onClearSearch">清除</button>
+          <button wx:if="{{keyword}}" class="search-clear" size="mini" bindtap="onClearSearch">清除</button>
         </view>
       </view>
 
-      <view class="product-head">
-        <view class="product-heading">{{selectedSiteId === 'all' ? '全部商品' : selectedSiteName + '商品'}}</view>
+      <view wx:if="{{keyword}}" class="product-head">
+        <view class="product-heading">搜索结果</view>
         <view class="product-summary">{{products.length}} 款 · {{filteredSpecimenCount}} {{categoryInfo.unit}}</view>
       </view>
 
@@ -101,7 +107,7 @@
               data-src="{{item.image}}"
               binderror="onCardImageError"
             />
-            <view wx:else class="product-image product-placeholder"></view>
+            <view wx:else class="product-image product-placeholder">暂无图片</view>
             <view class="product-count">{{item.specimenCount}} {{categoryInfo.unit}}</view>
           </view>
           <view class="product-copy">

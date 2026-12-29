@@ -1,6 +1,6 @@
 const { fetchCatalog, fetchBioRecords, catalogScope } = require("../../utils/api");
 const { showCustomerTools } = require("../../utils/config");
-const { returnToParent } = require("../../utils/navigation");
+const { returnToParent, hasNativeBack } = require("../../utils/navigation");
 const { specimenContactCard } = require("../../utils/contact-card");
 const {
   buildViewModel,
@@ -41,7 +41,7 @@ Page({
     let stockItemId = "";
     try { stockItemId = decodeURIComponent(options.stockItemId || ""); }
     catch (_) { /* An incomplete shared link uses the normal missing-ID state. */ }
-    this.setData({ stockItemId, groupMode: options.group === "1" });
+    this.setData({ stockItemId, nativeBack: hasNativeBack("pages/specimens/index"), groupMode: options.group === "1" });
     this.loadDetail(stockItemId);
   },
 
@@ -147,6 +147,8 @@ Page({
         loading: false,
         refreshing: false,
         specimen,
+        nativeBack: hasNativeBack("pages/specimens/index", parent => parent.productId
+          ? parent.productId === specimen.productId : !!parent.speciesId && parent.speciesId === specimen.speciesId),
         stockItemId,
         members,
         timeline,

@@ -106,7 +106,7 @@ async function harness({ previewMode = "normal" } = {}) {
     "../../utils/config": config,
     "../../utils/public-catalog-refresh": refresh,
     "../../utils/contact-card": contact,
-    "../../utils/navigation": { returnToParent() {} }
+    "../../utils/navigation": { returnToParent() {}, hasNativeBack: () => false }
   }, { Date, wx, getApp: () => app, Page(value) { page = value; } });
   page.data = plain(page.data);
   page.setData = (update) => {

@@ -53,4 +53,12 @@ function returnToParent(route, params = {}) {
   fallback();
 }
 
-module.exports = { getNavigationMetrics, returnToParent };
+// Avoid stacking a second back bar under the native WeChat one. A shared
+// link opened without the expected parent still needs its explicit return path.
+function hasNativeBack(route, matches) {
+  const stack = typeof getCurrentPages === "function" ? getCurrentPages() : [];
+  const parent = stack[stack.length - 2];
+  return parent?.route === route && (!matches || matches(parent.data || {}));
+}
+
+module.exports = { getNavigationMetrics, returnToParent, hasNativeBack };

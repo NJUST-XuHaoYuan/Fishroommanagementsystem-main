@@ -1,5 +1,5 @@
 <view class="safe-page specimens-page">
-  <view class="page-back-row">
+  <view wx:if="{{!nativeBack}}" class="page-back-row">
     <button class="page-back-button" size="mini" bindtap="onBackTap" aria-label="{{fromCatalog ? '返回搜索结果' : '返回商品列表'}}">
       <text class="page-back-arrow" aria-hidden="true">‹</text><text>{{fromCatalog ? '返回搜索结果' : '返回商品列表'}}</text>
     </button>
@@ -19,7 +19,7 @@
   <view wx:else>
     <view class="species-intro">
       <view class="species-name">{{context.name}}</view>
-      <view class="species-scientific">{{context.subtitle}}</view>
+      <view class="species-scientific {{productId ? 'product-subtitle' : ''}}">{{context.subtitle}}</view>
       <view class="species-site">所在地 · {{selectedSiteName}}</view>
       <view wx:if="{{!siteDataReady}}" class="site-unavailable">所在地信息暂不可用，请重新加载</view>
       <view class="species-overview">
@@ -27,9 +27,8 @@
           <text class="overview-value">{{context.specimenCount}}</text>
           <text class="overview-label">{{unit}}在售</text>
         </view>
-        <view class="overview-divider"></view>
         <view class="overview-item price-overview">
-          <text class="overview-value">{{context.priceRange}}{{context.priceNote}}</text>
+          <text class="overview-value">{{context.priceRange}}<text class="price-note" wx:if="{{context.priceNote}}">{{context.priceNote}}</text></text>
           <text class="overview-label">/ {{unit}}</text>
         </view>
       </view>
@@ -79,7 +78,7 @@
               data-src="{{item.image}}"
               binderror="onCardImageError"
             />
-            <view wx:else class="specimen-image placeholder"></view>
+            <view wx:else class="specimen-image placeholder">暂无图片</view>
             <button
               wx:if="{{item.hasVideoPreview}}"
               class="media-preview-toggle {{activePreviewId === item.id ? 'playing' : ''}}"
@@ -110,7 +109,7 @@
             <view class="specimen-number">编号 {{item.code || (item.grouped ? '未单独编号' : '未设置')}}</view>
             <view wx:if="{{item.notes}}" class="specimen-note">备注：{{item.notes}}</view>
             <view class="specimen-footer">
-              <view class="specimen-price">{{item.priceText}}<text class="price-unit"> / {{item.unit}}</text></view>
+              <view class="specimen-price {{item.isSpecialPrice ? 'special-price' : ''}}">{{item.priceText}}<text class="price-unit"> / {{item.unit}}</text></view>
               <view wx:if="{{item.isSpecialPrice}}" class="specimen-original-price">{{item.defaultPriceText}}</view>
             </view>
           </view>

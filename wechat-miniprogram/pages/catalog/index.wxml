@@ -131,7 +131,10 @@
         <view class="major-plate" aria-hidden="true">
           <image class="engraving" src="/assets/marine-engraving.jpg" mode="scaleToFill" aria-hidden="true" />
         </view>
-        <view class="major-title">{{major.label}}</view>
+        <view class="major-title">
+          <text>{{major.label}}</text>
+          <text class="major-english" aria-hidden="true">{{chapterTitles[major.tone] || ''}}</text>
+        </view>
         <view class="major-summary">
           <view><text class="summary-value">{{major.categoryCount}}</text> 小类</view>
           <view class="summary-divider" aria-hidden="true"></view>
