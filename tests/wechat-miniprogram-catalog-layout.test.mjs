@@ -46,6 +46,27 @@ test("the manual's marine fish keeps its full snout at the narrow breakpoint", (
   }
 });
 
+test("the invertebrate heading exposes the coral outline without either neighbouring fish", () => {
+  const px = (name, prop) => {
+    const rule = styles.match(new RegExp(`\\.major-section\\.invertebrate \\.${name}\\s*\\{([^}]+)`))?.[1];
+    const value = rule?.match(new RegExp(`(?:^|[;\\s])${prop}:\\s*(-?[\\d.]+)px`));
+    assert.ok(value, `missing invertebrate ${name} ${prop}`);
+    return Number(value[1]);
+  };
+  const frame = px("major-plate", "width");
+  const width = px("engraving", "width");
+  const height = px("engraving", "height");
+  // The 656 × 928 cover has a fish ending at x=308, coral starting at x=339,
+  // a thin fin above y=746 and another along the upper right of this crop.
+  const right = 656 * (1 + px("engraving", "right") / width);
+  const left = right - frame * 656 / width;
+  const top = 928 * (1 - px("major-plate", "max-height") / height);
+  assert.ok(left >= 312 && left <= 333, "leave white paper ahead of the bottom branch");
+  assert.ok(right >= 585 && right <= 600 && top >= 748, "show the crown without the fins above it");
+  assert.ok(Math.abs(width / height - 656 / 928) < 0.002, "preserve the engraving proportions");
+  assert.ok(px("major-header", "padding-right") >= frame + 2, "keep labels clear of the plate");
+});
+
 test("catalog and products retain the brand, shopping purpose and original slogan", async () => {
   const products = await readFile(new URL("../products/index.wxml", base), "utf8");
   const globalStyles = await readFile(new URL("../../app.wxss", base), "utf8");

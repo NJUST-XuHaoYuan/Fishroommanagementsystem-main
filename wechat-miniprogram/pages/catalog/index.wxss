@@ -106,7 +106,7 @@
 .major-list { display: flex; flex-direction: column; gap: 26px; padding: 0 var(--gutter) 12px; }
 .major-section { --catalog-rule: var(--line-soft); }
 
-/* Select one unbroken plate from the 820 × 1160 manual at each chapter. */
+/* Each chapter crops one illustration from the manual cover. */
 .major-header {
   position: relative;
   display: flex;
@@ -130,8 +130,13 @@
 
 .engraving { position: absolute; top: -7px; right: 0; width: 442px; height: 625px; }
 .major-section.coral .engraving { top: -356px; transform: scaleX(-1); width: 460px; height: 651px; }
-.major-section.invertebrate .engraving { top: auto; bottom: 0; width: 394px; height: 557px; }
 .major-section.consumable .engraving { top: -295px; }
+
+/* Keep the whole sloping edge of the coral. A taller caption must not reveal the fish above it. */
+.major-section.invertebrate .major-header { padding-right: 156px; }
+.major-section.invertebrate .major-plate { top: auto; width: 154px; height: 100%; max-height: 101px; }
+.major-section.invertebrate .engraving { top: auto; right: -34px; bottom: 0; width: 376px; height: 532px; }
+
 .major-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font: 700 27px/36px var(--display); letter-spacing: 2px; }
 .major-english { color: var(--brand); font: italic 15px/20px var(--figures); letter-spacing: 0; }
 

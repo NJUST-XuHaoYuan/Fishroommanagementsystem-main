@@ -327,7 +327,7 @@
     ],
     "rules": [],
     "dos": [
-      "Do 在首页窄屏保留 146px 版画框，优先收紧列距。",
+      "Do 在首页窄屏优先收紧列距，保留完整的鱼吻和珊瑚枝头。",
       "Do 让 19px 商品名与实拍图共用左边线。"
     ],
     "donts": [
@@ -338,6 +338,6 @@
   "designMdFingerprint": {
     "algorithm": "sha256",
     "normalization": "lf-v1",
-    "digest": "fd4f89b872f65dec0896320d762de18ace0d8291f1ec795367c9af29884b20ed"
+    "digest": "a4d380d3e458d6b80a8a94e43c668f7b8b3cff5be04a09cae6238ed4e8bacc0d"
   }
 }
