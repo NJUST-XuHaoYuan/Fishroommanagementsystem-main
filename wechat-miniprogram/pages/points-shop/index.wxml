@@ -4,20 +4,15 @@
     <text class="nav-label" role="heading">积分商城</text>
   </view>
   <view wx:if="{{notice}}" class="shop-notice" role="status">{{notice}}</view>
-  <view wx:if="{{loading}}" class="shop-state" role="status">正在查询积分与商品…</view>
-  <view wx:elif="{{error}}" class="shop-state" role="alert">
-    <view class="empty-title">{{error}}</view>
-    <button class="action" bindtap="onRefresh" size="mini">重新加载</button>
-  </view>
-  <block wx:elif="{{tab === 'items'}}">
-    <view class="shop-balance">
+  <block wx:if="{{tab === 'items'}}">
+    <view wx:if="{{!loading && !error}}" class="shop-balance">
       <image class="shop-fish" src="/assets/shop-017.jpg" mode="aspectFit" aria-hidden="true" />
       <view class="balance-copy">
         <view class="balance-title">可用积分</view>
         <view class="balance-total" style="--characters: {{points.length || 1}};">{{points}}</view>
       </view>
     </view>
-    <view wx:if="{{hasFilters}}" class="shop-filters">
+    <view hidden="{{loading || !!error || !hasFilters}}" class="shop-filters">
       <view class="search-box">
         <picker wx:if="{{categories.length > 2}}" class="category-picker" mode="selector" range="{{categories}}" value="{{categoryIndex}}" bindchange="onChangeCategory">
           <view class="category-title"><text>{{categories[categoryIndex]}}</text><view class="category-arrow"></view></view>
@@ -40,6 +35,13 @@
         </button>
       </view>
     </view>
+  </block>
+  <view wx:if="{{loading}}" class="shop-state" role="status">正在查询积分与商品…</view>
+  <view wx:elif="{{error}}" class="shop-state" role="alert">
+    <view class="empty-title">{{error}}</view>
+    <button class="action" bindtap="onRefresh" size="mini">重新加载</button>
+  </view>
+  <block wx:elif="{{tab === 'items'}}">
     <view wx:if="{{!items.length}}" class="shop-state">
       <image src="/assets/mall-store.svg" class="state-icon" aria-hidden="true" />
       <view class="empty-title">{{hasFilters ? '没有符合条件的商品' : '暂无可兑换的商品'}}</view>
@@ -167,7 +169,8 @@
       </button>
     </view>
   </view>
-  <page-container show="{{!!selected || !!review}}" position="right" duration="{{220}}" overlay="{{false}}" bind:leave="onCloseItem">
+  <page-container show="{{!leavingForWallet && (!!selected || !!review)}}" position="right" duration="{{220}}"
+    overlay="{{false}}" bind:leave="onCloseItem" bind:afterleave="onAfterItemLeave">
     <view wx:if="{{review}}" class="shop-sheet order-sheet">
       <view class="sheet-head" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
         <button class="panel-back" style="height: {{shopHeader.navBarHeight || 48}}px;" size="mini" bindtap="onCloseReview" aria-label="返回修改" disabled="{{submitting}}"><text class="page-back-arrow">‹</text></button>

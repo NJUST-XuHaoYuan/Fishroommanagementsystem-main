@@ -5,7 +5,7 @@
   </view>
 </template>
 <view class="safe-page wallet">
-  <view class="page-back-row">
+  <view wx:if="{{!nativeBack}}" class="page-back-row">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>{{fromShop ? '积分商城' : '会员中心'}}</text></button>
   </view>
   <view class="wallet-overview">
@@ -18,7 +18,7 @@
       <view class="balance-value">{{points || '—'}}</view>
     </view>
   </view>
-  <view class="wallet-tabs">
+  <view class="wallet-tabs {{nativeBack ? 'native-tabs' : ''}}">
     <button size="mini" class="wallet-tab {{tab === 'available' ? 'active' : ''}}" data-tab="available" bindtap="onTabTap" aria-pressed="{{tab === 'available'}}">可用券</button>
     <button size="mini" class="wallet-tab {{tab === 'offers' ? 'active' : ''}}" data-tab="offers" bindtap="onTabTap" aria-pressed="{{tab === 'offers'}}">积分兑券</button>
     <button size="mini" class="wallet-tab {{tab === 'history' ? 'active' : ''}}" data-tab="history" bindtap="onTabTap" aria-pressed="{{tab === 'history'}}">历史记录</button>

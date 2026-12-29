@@ -836,6 +836,13 @@ test("shop routes a selected denomination to fresh wallet confirmation, never to
   assert.equal(page.data.cart.count, 0);
   assert.equal(page.data.review, null);
   page.onOpenWallet(); page.onOpenWallet();
+  assert.match(await read("pages/points-shop/index.wxml"), /<page-container show="{{!leavingForWallet[^>]*bind:afterleave="onAfterItemLeave"/);
+  assert.equal(page.data.leavingForWallet, true);
+  page.onCloseItem();
+  page.onFaceTap(face(50));
+  page.onPhotoChange({ ...eventFor(voucher.id), detail: { source: "touch", current: 5 } });
+  assert.equal(h.navigated.length, 0);
+  page.onAfterItemLeave(); page.onAfterItemLeave();
   assert.deepEqual(h.navigated, ["/pages/vouchers/index?from=shop&itemId=" + voucher.id + "&revision=7&amount=88"]);
   assert.equal(h.requests.length, 1);
   const options = Object.fromEntries(new URLSearchParams(h.navigated[0].split("?")[1]));
@@ -855,6 +862,83 @@ test("shop routes a selected denomination to fresh wallet confirmation, never to
     }
     assert.deepEqual(next.requests.map(r => r.method), ["GET"]);
   }
+});
+
+test("returning from the wallet keeps search mounted but clears the previous member and refreshes merchandise", async () => {
+  const wxml = await read("pages/points-shop/index.wxml");
+  const filters = wxml.indexOf('hidden="{{loading || !!error || !hasFilters}}" class="shop-filters"');
+  const inputAt = wxml.indexOf('class="search-input"', filters);
+  assert.ok(filters > 0 && inputAt > filters && inputAt < wxml.indexOf('wx:if="{{loading}}"'));
+  const { page, open, reply, requests } = harness();
+  await open({ ...vouchers, items: [voucher, picture], cartLimit: 20 });
+  page.onSearch({ detail: { value: voucher.name } });
+  page.onItemTap(eventFor(voucher.id));
+  page.onFaceTap(face(88));
+  page.onOpenWallet();
+  page.onAfterItemLeave();
+  page.onHide();
+  for (const key of ["selected", "cart", "points"]) assert.equal(page.data[key], null);
+  assert.equal(page.data.query, "");
+  assert.equal(page.data.loading, true);
+  assert.equal(page.data.items.length, 0);
+  assert.equal(page.data.records.length, 0);
+  const refresh = page.onShow();
+  assert.equal(page.data.loading, true);
+  reply({ ...vouchers, points: 10, items: [{ ...voucher, stock: 0 }], bindingKey: "b".repeat(64) });
+  await refresh;
+  assert.equal(page.data.loading, false);
+  assert.equal(page.data.points, "10");
+  assert.equal(page.data.hasFilters, false);
+  assert.equal(page.data.items[0].stock, 0);
+  assert.equal(page.data.leavingForWallet, false);
+  assert.deepEqual(requests.map(request => request.method), ["GET", "GET"]);
+});
+
+test("wallet uses one native back arrow on normal stacks and keeps route-specific fallback on direct entry", async () => {
+  assert.notEqual(JSON.parse(await read("pages/vouchers/index.json")).navigationStyle, "custom");
+  assert.match(await read("pages/vouchers/index.wxml"), /wx:if="{{!nativeBack}}" class="page-back-row"/);
+  for (const [from, parent, expected] of [
+    ["shop", "pages/points-shop/index", true], ["shop", "pages/account/index", false],
+    [undefined, "pages/account/index", true], ["shop", "", false], [undefined, "", false]
+  ]) {
+    const h = harness(walletSource);
+    h.account.getCurrentPages = () => [...(parent ? [{ route: parent }] : []), { route: "pages/vouchers/index" }];
+    h.page.onLoad({ from });
+    await h.open(vouchers);
+    assert.equal(h.page.data.nativeBack, expected);
+    assert.equal(h.page.data.fromShop, from === "shop");
+    assert.equal(h.page.data.selected, null);
+  }
+});
+
+test("wallet navigation restores the chosen face on failure and cancels on background or ordinary close", async () => {
+  const { page, open, wx, alerts, requests } = harness();
+  const routes = [];
+  wx.navigateTo = options => routes.push(options);
+  await open(vouchers);
+  page.onItemTap(eventFor(voucher.id));
+  page.onFaceTap(face(88));
+  page.onOpenWallet();
+  page.onCloseItem();
+  page.onAfterItemLeave();
+  assert.equal(routes.length, 1);
+  routes[0].fail();
+  routes[0].complete();
+  assert.equal(page.data.leavingForWallet, false);
+  assert.equal(page.data.selected.voucherAmount, 88);
+  assert.match(alerts[0], /打开失败/);
+  page.onCloseItem();
+  page.onAfterItemLeave();
+  assert.equal(page.data.selected, null);
+  assert.equal(routes.length, 1);
+  page.onItemTap(eventFor(voucher.id));
+  page.onFaceTap(face(50));
+  page.onOpenWallet();
+  page.onHide();
+  page.onAfterItemLeave();
+  assert.equal(page.data.leavingForWallet, false);
+  assert.equal(routes.length, 1);
+  assert.deepEqual(requests.map(request => request.method), ["GET"]);
 });
 
 test("unrecognized or duplicate voucher merchandise fails closed, a single price can be selected directly", async () => {

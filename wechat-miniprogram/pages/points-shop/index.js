@@ -18,7 +18,7 @@ function productMedia(item, faces) {
   return { photos: paths.map(path => buildUrl(path)), banknote: !!paper.length && paper.includes(paths[0]) };
 }
 const filters = { sort: 0, query: "", categoryIndex: 0, stockOnly: false, enoughOnly: false };
-const empty = { ...filters, points: null, items: [], categories: [], hasFilters: false, records: [], status: "", selected: null, review: null, cart: null, cartError: "", notice: "", error: "" };
+const empty = { ...filters, points: null, items: [], categories: [], hasFilters: false, records: [], status: "", selected: null, review: null, leavingForWallet: false, cart: null, cartError: "", notice: "", error: "" };
 const statusNames = { pending: "待发放", fulfilled: "已发放", cancelled: "已取消" };
 const statusOptions = Object.entries(statusNames).map(([value, label]) => ({ value, label }));
 const notify = title => wx.showToast({ title, icon: "none" });
@@ -266,7 +266,7 @@ Page({
   onPhotoChange(event) {
     const selected = this.data.selected;
     const current = event.detail.current;
-    if (selected && selected.id === event.currentTarget.dataset.id && integer(current)
+    if (selected && !this.data.leavingForWallet && selected.id === event.currentTarget.dataset.id && integer(current)
       && current < selected.photos.length && selected.photoIndex !== current && event.detail.source === "touch") {
       // A deliberate swipe to another printed denomination must not leave an
       // old amount on the confirmation button. Custom artwork is display only.
@@ -280,22 +280,33 @@ Page({
   onFaceTap(event) {
     const item = this.data.selected;
     const voucherAmount = Number(event.currentTarget.dataset.amount);
-    if (!this.context || !item?.voucherAmounts?.includes(voucherAmount) || this.sending || this.hidden) return;
+    if (!this.context || !item?.voucherAmounts?.includes(voucherAmount) || this.sending || this.hidden || this.data.leavingForWallet) return;
     const selected = pricedItem(item, this.context.available, { voucherAmount });
     const slide = item.photos.indexOf(buildUrl(notePath(voucherAmount)));
     if (slide >= 0) selected.photoIndex = slide;
     this.setData({ selected });
   },
   onOpenWallet() {
-    const item = this.data.selected;
-    if (!this.context || this.openingWallet || this.sending || this.hidden || item?.blocked ||
+    const { selected: item, leavingForWallet } = this.data;
+    if (!this.context || leavingForWallet || this.openingWallet || this.sending || this.hidden || item?.blocked ||
         !item?.voucherAmounts?.includes(item.voucherAmount)) return;
-    // Only product metadata is passed. The wallet refreshes binding, balance,
+    // Finish closing the page-container before the wallet opens its own sheet.
+    // Keep the selection intact so a failed navigation can reopen this detail.
+    this.setData({ leavingForWallet: true });
+  },
+  onAfterItemLeave() {
+    const { selected: item, leavingForWallet } = this.data;
+    if (!leavingForWallet || !item || !this.context || this.hidden || this.openingWallet) return;
+    // Pass only product metadata. The wallet refreshes binding, balance,
     // revision and stock, then requires a separate explicit confirmation.
     this.openingWallet = true;
     wx.navigateTo({
       url: "/pages/vouchers/index?from=shop&itemId=" + item.id + "&revision=" + item.revision + "&amount=" + item.voucherAmount,
-      fail: () => notify("券包打开失败，请重试"),
+      fail: () => {
+        if (this.hidden || !this.data.leavingForWallet) return;
+        this.setData({ leavingForWallet: false });
+        notify("券包打开失败，请重试");
+      },
       complete: () => { this.openingWallet = false; }
     });
   },
@@ -323,7 +334,9 @@ Page({
     this.updateQuantity(/^\d{1,2}$/.test(value) ? Number(value) : 0);
   },
   onCloseItem() {
-    if (!this.sending && (this.data.review || this.data.selected)) this.setData({ review: null, selected: null });
+    if (!this.sending && !this.data.leavingForWallet && (this.data.review || this.data.selected)) {
+      this.setData({ review: null, selected: null });
+    }
   },
   onCloseReview() {
     if (!this.sending) this.setData({ review: null });

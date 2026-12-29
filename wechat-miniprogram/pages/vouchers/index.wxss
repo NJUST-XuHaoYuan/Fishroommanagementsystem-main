@@ -9,6 +9,7 @@
 .balance-value { margin-top: 4px; font-size: min(7.7vw, 32px); line-height: 1.25; font-weight: 680; overflow-wrap: anywhere; }
 .yen { font-size: 0.68em; margin-right: 3px; }
 .wallet-tabs { position: sticky; top: 48px; z-index: 5; display: flex; background: var(--surface); border-bottom: 1px solid var(--line); }
+.wallet-tabs.native-tabs { top: 0; }
 .wallet .wallet-tab {
   flex: 1; display: flex; align-items: center; justify-content: center;
   position: relative; margin: 0; padding: 0; min-height: 46px; border-radius: 0;

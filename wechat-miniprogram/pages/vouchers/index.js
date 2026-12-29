@@ -58,8 +58,13 @@ function walletData(result) {
 Page({
   data: { ...empty, tab: "available" },
   onLoad(options = {}) {
-    if (options.from !== "shop") return;
-    this.setData({ fromShop: true });
+    // The native title bar already has a back arrow on a normal page stack.
+    // Keep a named fallback only for direct launches or unexpected parents.
+    const fromShop = options.from === "shop";
+    const stack = typeof getCurrentPages === "function" ? getCurrentPages() : [];
+    const parent = fromShop ? "pages/points-shop/index" : "pages/account/index";
+    this.setData({ fromShop, nativeBack: stack[stack.length - 2]?.route === parent });
+    if (!fromShop) return;
     this.chosenTab = "offers";
     const amount = Number(options.amount), revision = Number(options.revision);
     if (validId(options.itemId) && faces.includes(amount) && integer(revision) && revision > 0) {
