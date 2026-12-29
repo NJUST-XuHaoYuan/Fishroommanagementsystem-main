@@ -63,16 +63,30 @@ test("each illustrated fish group loads a distinct, identified local engraving f
     const bytes = await readFile(new URL("assets/families/" + file, root));
     assert.equal(bytes.readUInt16BE(0), 0xffd8);
     assert.ok(bytes.includes("Marine Forest atlas " + code + " "), file);
-    assert.ok(bytes.includes(" | " + latin), category + " / " + file);
+    assert.ok(bytes.includes(" | " + latin + " | head"), category + " / " + file);
+    assert.equal(plate.mirror, undefined, "The head portrait already faces the caption");
     files.push(file);
   }
   assert.equal(new Set(files).size, subjects.length);
   const assets = await readdir(new URL("assets/families/", root));
   assert.deepEqual(assets.filter(name => !name.startsWith(".")).sort(), files.sort());
   const template = await read("pages/products/index.wxml");
-  assert.match(template, /wx:if="{{categoryInfo\.plate}}" class="category-plate"/);
-  assert.match(template, /src="\/assets\/families\/{{categoryInfo\.plate\.code}}\.jpg"\s+mode="aspectFit"/);
+  assert.match(template, /<image\s+wx:if="{{categoryInfo\.plate}}"\s+class="category-engraving"/);
+  assert.match(template, /src="\/assets\/families\/{{categoryInfo\.plate\.code}}\.jpg"\s+mode="aspectFill"/);
   assert.doesNotMatch(template, /marine-engraving\.jpg/);
+});
+
+test("family portraits meet the right edge without an inset box or a blue compositing layer", async () => {
+  const css = await read("pages/products/index.wxss");
+  const template = await read("pages/products/index.wxml");
+  assert.doesNotMatch(template, /category-plate|face-left|plate\.mirror/);
+  assert.doesNotMatch(css, /\.category-plate\b|mix-blend-mode/);
+  const styles = css.match(/\.category-engraving\s*\{([^}]+)\}/)?.[1] || "";
+  assert.match(styles, /top:\s*0;/);
+  assert.match(styles, /right:\s*0;/);
+  assert.match(styles, /height:\s*100%;/);
+  assert.doesNotMatch(styles, /background|border|box-shadow|transform/);
+  assert.match(template, /aria-label="{{categoryInfo\.label}}代表图，{{categoryInfo\.plate\.name}}"/);
 });
 
 test("similar names, aliases, category changes and non-fish entries never inherit a previous plate", () => {

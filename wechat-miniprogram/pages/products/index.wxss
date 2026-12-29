@@ -69,29 +69,18 @@
   overflow-wrap: anywhere;
 }
 .category-products { margin-top: 6px; color: var(--ink-soft); }
-.category-band.illustrated { padding-right: 142px; }
-.category-plate {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  width: 132px;
-  height: 82px;
-  transform: translateY(-50%);
-  pointer-events: none;
-  isolation: isolate;
-}
-.category-engraving {
-  display: block;
-  width: 100%;
-  height: 100%;
-  background: var(--surface);
-}
-.category-engraving.face-left { transform: scaleX(-1); }
+.category-band.illustrated { padding-right: 134px; }
 
-/* Blue ink over the monochrome plate, with a plain black print as a fallback. */
-@supports (mix-blend-mode: screen) {
-  .category-plate { background: var(--engraving); }
-  .category-engraving { mix-blend-mode: screen; }
+/* The white margin is part of the portrait. No coloured layer underneath the image. */
+.category-engraving {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: block;
+  width: 124px;
+  height: 100%;
+  max-height: 94px;
+  pointer-events: none;
 }
 
 .search-box { margin: 16px 0 20px; }
@@ -143,8 +132,6 @@
 @media (max-width: 359px) {
   .major-label, .category-products { gap: 3px 8px; font-size: 12px; }
   .major-label text + text::before, .category-products text + text::before { margin-right: 8px; }
-  .category-plate { width: 122px; height: 78px; }
-  .category-band.illustrated { padding-right: 130px; }
   .category-title { font-size: 24px; }
 }
 @media (min-width: 600px) {

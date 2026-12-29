@@ -53,14 +53,13 @@
     <view wx:else>
       <view class="product-tools">
         <view class="category-band {{categoryInfo.plate ? 'illustrated' : ''}}">
-          <view wx:if="{{categoryInfo.plate}}" class="category-plate">
-            <image
-              class="category-engraving {{categoryInfo.plate.mirror ? 'face-left' : ''}}"
-              src="/assets/families/{{categoryInfo.plate.code}}.jpg"
-              mode="aspectFit"
-              aria-label="{{categoryInfo.label}}代表图，{{categoryInfo.plate.name}}"
-            />
-          </view>
+          <image
+            wx:if="{{categoryInfo.plate}}"
+            class="category-engraving"
+            src="/assets/families/{{categoryInfo.plate.code}}.jpg"
+            mode="aspectFill"
+            aria-label="{{categoryInfo.label}}代表图，{{categoryInfo.plate.name}}"
+          />
           <view class="category-copy">
             <view class="category-title">{{categoryInfo.label}}</view>
             <view class="category-products">

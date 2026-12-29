@@ -13,33 +13,34 @@ const {
 } = require("../../utils/public-catalog-refresh");
 const { handleCardImageError } = require("../../utils/card-video-preview");
 
-// Original atlas numbers, independent of sort order, stock and location.
+// Each local portrait is already facing the title, cropped and coloured at export.
+// Match by atlas number, independent of sort order, stock and location.
 // A similar family name is not a match (e.g. 雀鲷科 and 拟雀鲷科).
 const familyArt = Object.assign(Object.create(null), {
-  "刺尾鱼科": { code: "024", name: "金毛吊", mirror: true },
+  "刺尾鱼科": { code: "024", name: "金毛吊" },
   "雀鲷科": { code: "049", name: "三间雀" },
   "蝴蝶鱼科": { code: "016", name: "三间火箭" },
   "隆头鱼科": { code: "147", name: "克里奥尔龙" },
   "鰕虎鱼科": { code: "174", name: "林哥虾虎" },
-  "拟雀鲷科": { code: "164", name: "紫草莓", mirror: true },
-  "刺盖鱼科": { code: "008", name: "皇后神仙", mirror: true },
+  "拟雀鲷科": { code: "164", name: "紫草莓" },
+  "刺盖鱼科": { code: "008", name: "皇后神仙" },
   "蓝子鱼科": { code: "076", name: "七彩狐狸" },
   "鳚科": { code: "219", name: "澳洲西瓜刨" },
   "鼠目鱼科": { code: "031", name: "麒麟鱼" },
   "鲀科": { code: "097", name: "狗头鲀" },
-  "花鮨科": { code: "175", name: "发霉鱼", mirror: true },
-  "鮨科": { code: "182", name: "加州鳄", mirror: true },
+  "花鮨科": { code: "175", name: "发霉鱼" },
+  "鮨科": { code: "182", name: "加州鳄" },
   "鳞鲀科": { code: "094", name: "鸳鸯炮弹" },
-  "后颌䲢科": { code: "048", name: "黄头后颌鰧", mirror: true },
+  "后颌䲢科": { code: "048", name: "黄头后颌鰧" },
   "蓝纹鲈科": { code: "055", name: "皇家草莓" },
   "䱵科": { code: "056", name: "长嘴鹰鱼" },
-  "天竺鲷科": { code: "032", name: "泗水玫瑰", mirror: true },
-  "镰鱼科": { code: "040", name: "神像", mirror: true },
+  "天竺鲷科": { code: "032", name: "泗水玫瑰" },
+  "镰鱼科": { code: "040", name: "神像" },
   "箱鲀科": { code: "034", name: "牛角箱鲀" },
-  "鱼冬科": { code: "106", name: "七夕斗鱼", mirror: true },
-  "蓑鲉属": { code: "036", name: "狮子鱼", mirror: true },
+  "鱼冬科": { code: "106", name: "七夕斗鱼" },
+  "蓑鲉属": { code: "036", name: "狮子鱼" },
   "拟花鮨属": { code: "220", name: "粉红海金鱼" },
-  "刺尾鱼属": { code: "073", name: "一字吊", mirror: true }
+  "刺尾鱼属": { code: "073", name: "一字吊" }
 });
 
 const familyAliases = Object.assign(Object.create(null), {
