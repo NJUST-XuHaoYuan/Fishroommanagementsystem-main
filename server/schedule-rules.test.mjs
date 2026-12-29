@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addDays, restLimit, scheduleCalendar } from "./schedule-calendar.mjs";
+import { addDays, restCutoffTime, restLimit, scheduleCalendar } from "./schedule-calendar.mjs";
 import {
-  allocateRest, changeSchedule, checkRestCapacity, digest, rowVersion, scheduleProfiles, scheduleRows, updateProfiles,
+  allocateRest, changeSchedule, checkRestCapacity, digest, restDatesOf, rowVersion, scheduleProfiles, scheduleRows, updateProfiles, withRestDates,
 } from "./schedule-rules.mjs";
 import { projectWeek } from "./staff-schedule.mjs";
 
 const week = "2027-01-04";
-const next = scheduleCalendar(week, Date.parse("2026-12-31T08:30:00+08:00"));
+const beforeCutoff = Date.parse("2026-12-31T08:30:00+08:00");
+const next = scheduleCalendar(week, beforeCutoff);
 const current = scheduleCalendar(week, Date.parse(week + "T00:00:00+08:00"));
 const group = (count, siteId = "nanjing") => Array.from({ length: count }, (_, i) =>
   ({ id: siteId + i, name: "同名员工", siteId, shift: i % 2 === 0 ? "early" : "late" }));
 const choose = (rows, i, day, siteId = "nanjing") => changeSchedule(rows, next, { id:rows[i].id, accessRole:"staff" }, {
   action:"choose", week, shift:"early", siteId, restDate:day, expected:rowVersion(week,rows[i]),
-});
+}, beforeCutoff);
 
 test("defaults use one unambiguous work site, not login permissions, and exclude disabled accounts", () => {
   const staff = [[], ["jiangyin"], ["nanjing","jiangyin"], ["nanjing"], ["nanjing"]].map((siteIds,i) =>
@@ -95,4 +96,112 @@ test("a late joiner gets no retroactive day and never displaces a full last day"
   const sunday = allocateRest(rows,week,[],last);
   assert.deepEqual(sunday.map(p=>p.restDate).filter(Boolean),[last,last]);
   checkRestCapacity(sunday);
+});
+
+test("weekly multi-selection validates every date, retains shift exceptions and closes exactly at Saturday noon", () => {
+  const initial = scheduleRows(group(7));
+  initial[0].days[next.dates[1]] = "late";
+  const select = (rows, dates, fields = {}, now = beforeCutoff) =>
+    changeSchedule(rows, next, { id: rows[0].id, accessRole: "staff" }, {
+      action: "choose", week, shift: "late", siteId: "jiangyin",
+      expected: rowVersion(week, rows[0]), restDates: dates, ...fields,
+    }, now);
+  const chosen = select(initial, [next.dates[6], next.dates[1], week]);
+  assert.deepEqual(chosen[0].restDates, [week, next.dates[1], next.dates[6]]);
+  assert.equal(chosen[0].restDate, week);
+  assert.equal(chosen[0].restChosen, true);
+  assert.deepEqual(chosen[0].days, initial[0].days);
+  assert.deepEqual(initial[0].restDates, []);
+  assert.throws(() => select(initial, [week, week]), /重复/);
+  assert.throws(() => select(initial, [week, addDays(week, 7)]), /本周/);
+  assert.throws(() => select(initial, null), /本周/);
+  assert.throws(() => select(initial, [week], { restDate: week }), /同时/);
+  assert.throws(() => select(initial, [week], { restChosen: true }), /参数/);
+  assert.throws(() => choose(chosen, 0, week), /刷新/);
+  const reselection = select(chosen, [next.dates[2]], {}, restCutoffTime(week) - 1);
+  assert.equal(reselection[0].restDate, next.dates[2]);
+  const release = select(reselection, []);
+  assert.equal(release[0].restChosen, false);
+  assert.equal(release[0].restDate, "");
+  assert.throws(() => select(chosen, [], {}, restCutoffTime(week)), /截止/);
+  assert.throws(() => select(initial, [week], {}, restCutoffTime(week) + 1), /截止/);
+});
+
+test("second and later days consume site slots, including on a site transfer", () => {
+  const rows = scheduleRows([...group(6), ...group(6, "jiangyin")]);
+  const full = next.dates[3];
+  rows[0] = withRestDates(rows[0], [week, full], "self");
+  rows[1] = withRestDates(rows[1], [next.dates[2], full], "self");
+  rows[6] = withRestDates(rows[6], [full], "self");
+  checkRestCapacity(rows);
+  const move = (person, selected) => changeSchedule(rows, next, { id: rows[person].id }, {
+    action:"choose", week, siteId:"nanjing", shift:"early", restDates:selected, expected: rowVersion(week, rows[person]),
+  }, beforeCutoff);
+  assert.throws(() => move(2, [next.dates[1], full]), /南京.*上限 2/);
+  assert.throws(() => move(6, [full]), /南京.*上限 2/);
+  assert.doesNotThrow(() => move(6, [next.dates[1]]));
+  assert.doesNotThrow(() => move(0, [full]));
+});
+
+test("automatic rounds keep old single-day selections, explicit no-rest weeks and both months' budgets", () => {
+  const people = group(7);
+  const split = "2026-12-28";
+  const [a,b,c,d,e] = people;
+  const rows = scheduleRows(people, [
+    { ...a, source: "self", restDate: split, restSource: "self", days: {} },
+    { ...b, source: "open", restDate: "", restSource: "admin", days: {} },
+    withRestDates({ ...c, source: "open", days: {} }, [], "admin"),
+    withRestDates({ ...d, source: "self", days: {} }, [], "approved"),
+    withRestDates({ ...e, source: "self", days: {} }, [split, "2027-01-01"], "self"),
+  ]);
+  const budget = (row, month) => row.id === people[6].id ? 0 : month === "2026-12" ? 1 : 2;
+  const allocated = allocateRest(rows, split, [], split, budget);
+  assert.equal(allocated[0].restChosen, true);
+  assert.deepEqual(allocated[0].restDates, [split]);
+  assert.equal(allocated[1].restSource, "auto");
+  assert.equal(allocated[2].restChosen, true);
+  assert.equal(allocated[3].restChosen, true);
+  assert.deepEqual(allocated.map(row => row.restDates.length), [1,3,0,0,2,3,0]);
+  for (const i of [1,5]) {
+    const dates = allocated[i].restDates;
+    assert.equal(dates.filter(day => day.startsWith("2026-12")).length, 1);
+    assert.equal(dates.filter(day => day.startsWith("2027-01")).length, 2);
+    assert.equal(new Set(dates).size, 3);
+    assert.equal(allocated[i].restDate, dates[0]);
+  }
+  assert.deepEqual(allocateRest(allocated, split, [], split, budget), allocated);
+  assert.deepEqual(restDatesOf({ restDate: split }), [split]);
+  assert.deepEqual(restDatesOf({ restDate: split, restDates: [] }), []);
+  checkRestCapacity(allocated);
+});
+
+test("limited capacity gives one turn each before allocating anyone a second day", () => {
+  const rows = scheduleRows(group(7));
+  const allocated = allocateRest(rows, week, [], next.dates[3], () => 4);
+  assert.ok(allocated.every(row => row.restDates.length >= 1));
+  assert.equal(allocated.flatMap(row => row.restDates).length, 8);
+  assert.equal(allocated.filter(row => row.restDates.length === 2).length, 1);
+  checkRestCapacity(allocated);
+});
+
+test("administrator can schedule an explicit work week but cannot rewrite yesterday's day off", () => {
+  const rows = scheduleRows(group(2));
+  const assign = (calendar, restDates) => changeSchedule(rows, calendar, { accessRole:"admin" }, {
+    week, action: "assign", personId: rows[0].id, siteId: "nanjing", shift:"early", allowChanges:true,
+    expected:rowVersion(week,rows[0]), days:{}, restDates,
+  }, restCutoffTime(week) + 1);
+  const work = assign(current, []);
+  assert.equal(work[0].restChosen, true);
+  assert.equal(allocateRest(work, week)[0].restDate, "");
+  const tuesday = scheduleCalendar(week, Date.parse(next.dates[1] + "T00:00:00+08:00"));
+  assert.throws(() => assign(tuesday, [week]), /过去/);
+  assert.doesNotThrow(() => assign(tuesday, [next.dates[1], next.dates[2]]));
+});
+
+test("default changes do not silently undo approvals or wipe past rest days", () => {
+  const people = group(2);
+  const [a,b] = scheduleRows(people);
+  const saved = [withRestDates(a,[week],"approved"),withRestDates(b,[week],"auto")];
+  const changed = people.map((p,i)=>({...p,siteId:i ? "" : "jiangyin"}));
+  assert.deepEqual(scheduleRows(changed,saved,{applyDefaults:true}),saved);
 });

@@ -21,6 +21,16 @@ export function addDays(day, amount) {
   return new Date(Date.parse(day) + amount * dayMs).toISOString().slice(0, 10);
 }
 
+// The choice window closes at noon on the Saturday before the target week.
+// Keep the same instant for self-service, automatic allocation and timer retries.
+export function restCutoffTime(week) {
+  return Date.parse(addDays(week, -2) + "T12:00:00+08:00");
+}
+
+export function isRestCutoff(week, now = Date.now()) {
+  return Number(now) >= restCutoffTime(week);
+}
+
 export function startOfWeek(day) {
   return addDays(day, -((new Date(day).getUTCDay() + 6) % 7));
 }
@@ -36,7 +46,7 @@ export function scheduleCalendar(weekStart, now = Date.now()) {
 }
 
 // A missing range preserves the legacy single-week response. A relative
-// window is resolved after locking, so the server owns the Sunday cutoff.
+// window is resolved after locking, so the server owns the week boundary.
 export function scheduleRange(params) {
   const counts = params.getAll("weeks");
   const offsets = params.getAll("before");

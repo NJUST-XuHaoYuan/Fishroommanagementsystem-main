@@ -51,6 +51,7 @@ import {
 } from "./NewCustomerApprovalPanel";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import { CustomerApprovalNotice, customerApprovalLabel } from "./CustomerApprovalNotice";
+import { REST_NOTICE, ScheduleApprovalNotice } from "./ScheduleApprovalNotice";
 import { OrderOwnerAssignmentPanel } from "./OrderOwnerAssignment";
 import { mergeOwnerAssignmentForSession } from "../utils/orderOwnerAssignment";
 import { mergeNewCustomerApproval } from "./OrderAcquisitionTag";
@@ -276,7 +277,7 @@ function notificationResultLabel(notification: StationNotification): string {
     return ({ accepted: "已确认接手", rejected: "已拒绝接手", cancelled: "已撤回或失效" } as Record<string, string>)[notification.resolution || ""] || "已处理";
   }
   if (notification.status === "pending") {
-    return Boolean(customerApprovalLabel(notification.type)) || ["stock_approval", "credit_sale_confirmation", "personnel_profile_approval", "new_customer_approval"].includes(notification.type)
+    return notification.type === REST_NOTICE || Boolean(customerApprovalLabel(notification.type)) || ["stock_approval", "credit_sale_confirmation", "personnel_profile_approval", "new_customer_approval"].includes(notification.type)
       ? "待审批"
       : "待处理";
   }
@@ -303,6 +304,7 @@ function notificationTypeKey(notification: StationNotification): string {
 function notificationTypeLabel(notification: StationNotification): string {
   const customerLabel = customerApprovalLabel(notification.type);
   if (customerLabel) return customerLabel;
+  if (notification.type === REST_NOTICE) return "休息日调整审批";
   if (notification.type === "sold_fish_condition") return "订单鱼只状态";
   if (notification.type === "stock_approval") {
     return {
@@ -618,6 +620,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
   const [loadedStockDetailNotificationId, setLoadedStockDetailNotificationId] = useState("");
   const [selectedProfileApproval, setSelectedProfileApproval] = useState<StationNotification | null>(null);
   const [selectedNewCustomerApproval, setSelectedNewCustomerApproval] = useState<StationNotification | null>(null);
+  const [selectedScheduleApproval, setSelectedScheduleApproval] = useState<StationNotification | null>(null);
   const [selectedCustomerApproval, setSelectedCustomerApproval] = useState<StationNotification | null>(null);
   const [selectedOwnerAssignment, setSelectedOwnerAssignment] = useState<StationNotification | null>(null);
   const [profileDecision, setProfileDecision] = useState<"approve" | "reject" | null>(null);
@@ -677,7 +680,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
   const hasFacetFilters = Boolean(startDate || endDate || typeFilter !== "all" || senderFilter !== "all");
   const reading = useNotificationReadingPosition(readingState, !loading && !notificationLoadError,
     filteredNotifications,
-    Boolean(proofNotification || selectedApproval || selectedProfileApproval || selectedNewCustomerApproval || selectedCustomerApproval || selectedOwnerAssignment));
+    Boolean(proofNotification || selectedApproval || selectedProfileApproval || selectedNewCustomerApproval || selectedCustomerApproval || selectedScheduleApproval || selectedOwnerAssignment));
 
   const loadNotifications = useCallback(async (silent = false) => {
     const session = captureNewCustomerSession();
@@ -1380,6 +1383,13 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
                           {pending && notification.canApprove === true ? "审核新客首单" : "查看新客申请"}
                         </Button>
                       )}
+                      {notification.type === REST_NOTICE && notification.approvalRequestId && (
+                        <Button type="button" className="min-h-11" variant={pending && notification.canApprove ? "default" : "outline"}
+                          onClick={() => { setSelectedScheduleApproval(notification); void markRead(notification); }}>
+                          <FileUser className="size-4" />
+                          {pending && notification.canApprove ? "审批休息日调整" : "查看休息日申请"}
+                        </Button>
+                      )}
                       {customerApprovalLabel(notification.type) && notification.approvalRequestId && (
                         <Button type="button" className="min-h-11" variant={pending && notification.canApprove ? "default" : "outline"}
                           onClick={() => { setSelectedCustomerApproval(notification); void markRead(notification); }}>
@@ -1454,6 +1464,14 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
           </DialogFooter>}
         </DialogContent>
       </Dialog>
+
+      {selectedScheduleApproval && <ScheduleApprovalNotice
+        key={selectedScheduleApproval.id}
+        notice={selectedScheduleApproval}
+        onCloseAutoFocus={reading.onCloseAutoFocus}
+        onClose={() => setSelectedScheduleApproval(null)}
+        onRefresh={() => { notifyNotificationRefresh(); void loadNotifications(true); }}
+      />}
 
       {selectedCustomerApproval && <CustomerApprovalNotice
         key={selectedCustomerApproval.id}

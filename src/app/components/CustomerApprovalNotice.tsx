@@ -1,23 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Check, Loader2, RefreshCw, X } from "lucide-react";
-import { toast } from "sonner";
-import { useStore } from "../store";
-import { authJsonHeaders, getAuthSessionExpiresAt } from "../utils/authSession";
-import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
+import { useApprovalNotice, type ApprovalDialogProps, type Notice } from "./useApprovalNotice";
 import { confirmWrite } from "../utils/writeConfirm";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Textarea } from "./ui/textarea";
 
-type Notice = {
-  id: string;
-  type: string;
-  recipientUsername: string;
-  notificationRole?: string;
-  status: "pending" | "completed";
-  approvalRequestId?: string;
-  canApprove?: boolean;
-};
 type Detail = {
   customerId: string;
   customerName: string;
@@ -69,103 +57,34 @@ export function customerReviewTarget(selected: Notice, fresh: Notice & { custome
   return { item, reviewUrl: allowed ? `/api/customers/${path}/${encodeURIComponent(selected.approvalRequestId)}/review` : null };
 }
 
-export function CustomerApprovalNotice({ notice, onClose, onRefresh, onCloseAutoFocus }: {
-  notice: Notice; onClose: () => void; onRefresh: () => void; onCloseAutoFocus: (event: Event) => void;
-}) {
-  const { state: { user } } = useStore();
-  const [session] = useState(captureNewCustomerSession);
-  const [detail, setDetail] = useState<ReturnType<typeof customerReviewTarget>>(null);
-  const [error, setError] = useState("");
+export function CustomerApprovalNotice(props: ApprovalDialogProps) {
+  const { notice, onCloseAutoFocus } = props;
+  const { detail, error, busy, submit, refresh, close } = useApprovalNotice(props, customerReviewTarget);
   const [note, setNote] = useState("");
-  const [refresh, setRefresh] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const writer = useRef<AbortController | null>(null);
-  const invalidateList = useRef(onRefresh); invalidateList.current = onRefresh;
-  const current = () => isNewCustomerSessionCurrent(session, user);
   const item = detail?.item;
   const points = notice.type === "mini_point_approval";
   const name = item?.customerName || (item?.kind === "points" && item.memberName) || "未命名客户";
   const assignment = item && item.kind !== "points" ? (item.fromName || "未分配") + " → " + item.toName : "";
   const quantity = item?.kind === "points" ? item.points.toLocaleString("zh-CN") + " 积分" : "";
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const checkSession = () => { if (!current()) { controller.abort(); writer.current?.abort(); onClose(); } };
-    const expires = getAuthSessionExpiresAt() || Date.now();
-    const timeout = window.setTimeout(checkSession, Math.max(1, expires - Date.now() + 10));
-    window.addEventListener("storage", checkSession);
-    window.addEventListener("focus", checkSession);
-    const read = async () => {
-      if (!current()) return onClose();
-      setError(""); setDetail(null);
-      const timer = window.setTimeout(() => controller.abort(), 15000);
-      try {
-        const response = await fetch(`/api/notifications/detail?id=${encodeURIComponent(notice.id)}`, {
-          headers: authJsonHeaders(), cache: "no-store", signal: controller.signal,
-        });
-        const result = await response.json();
-        if (!current() || controller.signal.aborted) return;
-        if (!response.ok || !result.ok) throw new Error(result.error || "无法读取申请，请刷新后重试。");
-        const target = customerReviewTarget(notice, result.notification, user);
-        if (!target) throw new Error("审批明细与所选申请不符，请刷新后核对。");
-        setDetail(target);
-        if (notice.status === "pending" && target.item.status !== "pending") invalidateList.current();
-      } catch (cause) {
-        if (active && current()) setError(controller.signal.aborted ? "加载超时，请刷新重试。" :
-          cause instanceof Error ? cause.message : "无法读取申请，请刷新后重试。");
-      } finally { window.clearTimeout(timer); }
-    };
-    let active = true;
-    void read();
-    return () => {
-      active = false; controller.abort(); writer.current?.abort();
-      window.clearTimeout(timeout);
-      window.removeEventListener("storage", checkSession);
-      window.removeEventListener("focus", checkSession);
-    };
-  }, [refresh, notice, session]);
-
   async function review(action: "approve" | "reject") {
-    if (!item || !detail?.reviewUrl || writer.current || !current()) return;
+    if (!item || !detail?.reviewUrl || busy) return;
     const approve = action === "approve";
     const reason = note.trim();
     if (!approve && !reason) return;
     const effect = approve
       ? (item.kind === "points" ? "通过后立即增加 " + quantity + "。" : "专属客服将变更为「" + item.toName + "」。")
       : (points ? "不会增加积分。" : "原客服归属不变。");
-    if (!confirmWrite(approve ? "确认通过申请？" : "确认驳回申请？", `客户「${name}」\n${effect}`) || !current()) return;
-    const controller = new AbortController();
-    writer.current = controller;
-    setBusy(true); setError("");
-    let timedOut = false;
-    const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, 15000);
-    try {
-      const response = await fetch(detail.reviewUrl, { method: "POST", headers: authJsonHeaders(), cache: "no-store",
-        body: JSON.stringify({ action, note: reason }), signal: controller.signal });
-      const result = await response.json().catch(() => null);
-      if (!current() || controller.signal.aborted) return;
-      if (!response.ok && response.status >= 400 && response.status < 500) {
-        if (response.status !== 400) { setDetail(null); invalidateList.current(); }
-        setError(result?.error || "审批未完成，请刷新后核对。");
-        return;
-      }
-      const reviewed = result?.request;
-      if (!response.ok || !result?.ok || reviewed?.id !== notice.approvalRequestId || reviewed.customerId !== item.customerId ||
-          reviewed.status !== (approve ? "approved" : "rejected")) throw new Error();
-      toast.success(approve ? (points ? "审核通过，积分已入账" : "审核通过，已转移客服") : "已驳回申请");
-      onClose(); invalidateList.current();
-    } catch {
-      if (current() && (!controller.signal.aborted || timedOut)) {
-        setDetail(null); setError("未收到确切的审批结果，请刷新明细核对后再操作。");
-        invalidateList.current();
-      }
-    } finally {
-      window.clearTimeout(timer); writer.current = null;
-      if (current() && (!controller.signal.aborted || timedOut)) setBusy(false);
-    }
+    if (!confirmWrite(approve ? "确认通过申请？" : "确认驳回申请？", `客户「${name}」\n${effect}`)) return;
+    const success = approve ? (points ? "审核通过，积分已入账" : "审核通过，已转移客服") : "已驳回申请";
+    await submit(detail.reviewUrl, { action, note: reason }, success, result => {
+      const reviewed = result.request as { id: string; customerId: string; status: string } | undefined;
+      return !!reviewed && reviewed.id === notice.approvalRequestId && reviewed.customerId === item.customerId &&
+        reviewed.status === (approve ? "approved" : "rejected");
+    });
   }
 
-  return <Dialog open onOpenChange={open => { if (!open && !writer.current) onClose(); }}>
+  return <Dialog open onOpenChange={close}>
     <DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>{customerApprovalLabel(notice.type)}</DialogTitle>
@@ -173,7 +92,7 @@ export function CustomerApprovalNotice({ notice, onClose, onRefresh, onCloseAuto
       </DialogHeader>
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
       {!item ? error
-        ? <Button type="button" variant="outline" onClick={() => setRefresh(v => v + 1)}><RefreshCw />刷新明细</Button>
+        ? <Button type="button" variant="outline" onClick={refresh}><RefreshCw />刷新明细</Button>
         : <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 animate-spin" />读取申请中</p>
         : <div className="min-w-0 space-y-4 text-sm [overflow-wrap:anywhere]">
           <div className="space-y-1.5 rounded-lg bg-muted/60 p-3">

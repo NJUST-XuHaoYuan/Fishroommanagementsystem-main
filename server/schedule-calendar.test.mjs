@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addDays, restLimit, scheduleCalendar, scheduleCalendars, scheduleRange, startOfWeek } from "./schedule-calendar.mjs";
+import { addDays, isRestCutoff, restCutoffTime, restLimit, scheduleCalendar, scheduleCalendars, scheduleRange, startOfWeek } from "./schedule-calendar.mjs";
 
-test("the signup window rolls over at China Monday midnight, including across New Year", () => {
+test("the calendar week rolls over at China Monday midnight, including across New Year", () => {
   const monday = Date.parse("2027-01-03T16:00:00Z");
   const before = scheduleCalendar(null, monday - 1);
   assert.equal(before.today, "2027-01-03");
@@ -15,6 +15,16 @@ test("the signup window rolls over at China Monday midnight, including across Ne
   for (const value of ["2027-02-29", "2027-01-03", "2026-12-28T00:00", [], "", "invalid"]) {
     assert.throws(() => scheduleCalendar(value), /周一/);
   }
+});
+
+test("next week's choice cutoff includes Saturday noon in China even when the preceding Saturday is in December", () => {
+  const week = "2028-01-03";
+  const noon = Date.parse("2028-01-01T04:00:00Z");
+  assert.equal(restCutoffTime(week), noon);
+  assert.equal(isRestCutoff(week, noon - 1), false);
+  assert.equal(isRestCutoff(week, noon), true);
+  assert.equal(isRestCutoff(week, noon + 1), true);
+  assert.equal(restCutoffTime("2029-01-01"), Date.parse("2028-12-30T12:00:00+08:00"));
 });
 
 test("daily rest capacity increments per seven people, independently at each site", () => {

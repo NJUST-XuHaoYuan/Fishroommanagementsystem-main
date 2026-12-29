@@ -8,27 +8,43 @@ export type PlanKind = keyof typeof planNames;
 export type Profile = { id: string; name: string; siteId: SiteId | ""; shift: Shift };
 export type Member = Profile & {
   source: "default" | "admin" | "self" | "open";
-  restDate: string;
-  restSource: "self" | "admin" | "auto" | "";
+  restDates?: string[]; restDate?: string; restChosen?: boolean;
+  restSource: "self" | "admin" | "auto" | "approved" | "";
   days: Record<string, Shift>;
   version: string;
 };
 export type Plan = { id: string; note: string; siteId: SiteId; date: string; kind: PlanKind; version: string };
 export type Forecast = { siteId: SiteId; date: string; orders: number; fish: number };
 type Capacity = Record<SiteId, { limit: number; joiningLimit: number; leavingLimit: number }>;
+export type RestBalance = {
+  personId: string; month: string; base: number; holidays: number; carry: number;
+  adjustment: number; used: number; remaining: number; projected: boolean; version: string;
+};
+export type RestApplication = {
+  id: string; personId: string; name: string; siteId: SiteId; week: string;
+  addDates: string[]; removeDates: string[]; reason: string;
+  status: "pending" | "approved" | "rejected"; createdAt: string;
+};
 export type Schedule = {
   admin: boolean; me: string; week: string; dates: string[];
   today: string; currentWeek: string; nextWeek: string;
+  currentRows: Member[]; currentCapacity: Capacity; nextClosed: boolean;
+  balances: RestBalance[]; applications: RestApplication[];
   rows: Member[]; nextRows?: Member[]; capacity: Capacity; nextCapacity: Capacity;
   plans: Plan[]; forecast: Forecast[]; profiles?: Profile[]; defaultsVersion?: string;
 };
 export type Panel =
   | { type: "choose" }
-  | { type: "assign"; personId: string; date?: string }
+  | { type: "request"; week: string; date?: string }
+  | { type: "applications" }
+  | { type: "balances" }
+  | { type: "adjust"; personId: string }
+  | { type: "review"; application: RestApplication; approve: boolean }
+  | { type: "assign"; personId: string; date?: string; week?: string }
   | { type: "defaults" }
   | { type: "day"; date: string }
   | { type: "plan"; date: string; plan?: Plan };
-export type Command = { action: "choose" | "assign" | "defaults" | "savePlan" | "removePlan"; week: string; [key: string]: unknown };
+export type Command = { action: "choose" | "assign" | "defaults" | "requestRest" | "reviewRest" | "adjustRest" | "savePlan" | "removePlan"; week: string; [key: string]: unknown };
 export type SubmitSchedule = (command: Command, message: string, siteId?: SiteId) => void;
 
 export function offsetDate(value: string, days: number): string {
@@ -53,18 +69,57 @@ export function siteMembers(rows: Member[], siteId: string, me: string) {
   return members.sort((a, b) => Number(b.id === me) - Number(a.id === me));
 }
 
+// Older, already settled weeks may still carry a single restDate.
+export function restDays(member: Pick<Member, "restDates" | "restDate">) {
+  return member.restDates ?? (member.restDate ? [member.restDate] : []);
+}
+
+export function toggleRest(dates: string[], date: string) {
+  return dates.includes(date) ? dates.filter(day => day !== date) : [...dates, date].sort();
+}
+
+export function restChanges(previous: string[], selected: string[]) {
+  return {
+    addDates: selected.filter(day => !previous.includes(day)),
+    removeDates: previous.filter(day => !selected.includes(day)),
+  };
+}
+
+export function canChooseNext(board: Schedule, member: Member) {
+  return !board.nextClosed && member.source !== "admin";
+}
+
+export function pendingRest(board: Schedule, week: string) {
+  return board.applications.find(item => item.status === "pending" && item.personId === board.me && item.week === week);
+}
+
+// Show the after-selection balance, counting the original dates only once.
+// Changes in an earlier month also affect the following month's carry.
+export function restPreview(balances: RestBalance[], member: Member, week: string, selected: string[]) {
+  const changes = restChanges(restDays(member), selected);
+  const first = week.slice(0, 7);
+  const last = offsetDate(week, 6).slice(0, 7);
+  return balances.filter(entry => entry.personId === member.id && entry.month >= first && entry.month <= last)
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .map(entry => {
+      const count = (dates: string[]) => dates.filter(day => day.slice(0, 7) <= entry.month).length;
+      const after = entry.remaining + count(changes.removeDates) - count(changes.addDates);
+      return { ...entry, after };
+    });
+}
+
 export function restSlots(rows: Member[], member: Member, siteId: SiteId, capacity: Capacity, week: string) {
   const limit = siteId === member.siteId ? capacity[siteId].limit : capacity[siteId].joiningLimit;
   return weekdays.map((weekday, index) => {
     const date = offsetDate(week, index);
-    const others = rows.filter(row => row.siteId === siteId && row.restDate === date && row.id !== member.id);
-    const keeping = siteId === member.siteId && date === member.restDate;
+    const others = rows.filter(row => row.siteId === siteId && restDays(row).includes(date) && row.id !== member.id);
+    const keeping = siteId === member.siteId && restDays(member).includes(date);
     return { weekday, date, others, limit, full: !keeping && others.length >= limit };
   });
 }
 
 export function shiftOn(member: Member, date: string) {
-  return member.restDate === date ? "rest" : member.days[date] || member.shift;
+  return restDays(member).includes(date) ? "rest" : member.days[date] || member.shift;
 }
 
 export function scheduleRequestId() {

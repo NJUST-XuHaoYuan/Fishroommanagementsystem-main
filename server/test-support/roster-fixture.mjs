@@ -14,7 +14,7 @@ import { scheduleCalendar } from "../schedule-calendar.mjs";
 
 const run = promisify(execFile), sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function startRosterFixture(t, customize) {
+export async function startRosterFixture(t, customize, clock) {
   const tag = `fishroom-roster-qa-${randomUUID().slice(0, 12)}`, password = randomUUID();
   const applicationName = `${tag}-api`, uploadDir = await mkdtemp(join(tmpdir(), "fishroom-roster-qa-"));
   let created = false, pool, child, output = "";
@@ -38,7 +38,7 @@ export async function startRosterFixture(t, customize) {
   for (let attempt = 0; attempt < 60; attempt++) { try { await pool.query("SELECT 1"); ready = true; break; } catch { await sleep(100); } }
   assert.equal(ready, true, "isolated PostgreSQL must start");
   const fixture = structuredClone(stockPricingFixture.state);
-  const { nextWeek } = scheduleCalendar();
+  const { nextWeek } = scheduleCalendar(null,clock);
   const names = ["管理员", "小林", "小夏", "阿海", "小云", "小周", "小羽", "李明", "小孙", "陈晓", "小蔡", "小青", "阿成", "小梅"];
   fixture.personnel = names.map((name, index) => ({
     ...fixture.personnel[index ? 1 : 0], name, username: "member" + index, id: "p" + index,
@@ -56,7 +56,15 @@ export async function startRosterFixture(t, customize) {
   const socket = createServer(); await new Promise(resolve => socket.listen(0, "127.0.0.1", resolve));
   const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
   connection.searchParams.set("application_name", applicationName);
-  child = spawn(process.execPath, [fileURLToPath(new URL("../local-server.mjs", import.meta.url))], {
+  // Pin only the isolated child to an open choice window. The test suite
+  // must still exercise self-service when run on a real Saturday or Sunday.
+  const options = [];
+  if (clock !== undefined) {
+    assert.ok(Number.isSafeInteger(clock));
+    const code = `const real = Date.now; const delta = ${clock} - real(); Date.now = () => real() + delta;`;
+    options.push("--import","data:text/javascript," + encodeURIComponent(code));
+  }
+  child = spawn(process.execPath, [...options,fileURLToPath(new URL("../local-server.mjs", import.meta.url))], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
       DATABASE_URL: connection.href, AUTH_SESSION_SECRET: "isolated-roster-integration-secret-long-enough", UPLOAD_DIR: uploadDir,
       FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },

@@ -27,7 +27,9 @@ import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit 
 import { useOrderVoucher, releaseOrderVoucher } from "./customer-vouchers.mjs";
 import { DAILY_CHECKIN_SCHEMA } from "./mini-points-activity.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
-import { backfillCustomerApprovals, canReadCustomerApproval, customerApprovalDetail, isCustomerApproval,
+import { canReadApproval } from "./approval-inbox.mjs";
+import { REST_NOTICE, scheduleApprovalDetail, pendingScheduleApprovals } from "./schedule-notifications.mjs";
+import { backfillCustomerApprovals, customerApprovalDetail, isCustomerApproval,
   pendingCustomerApprovals, POINT_NOTICE, recordCustomerApproval } from "./customer-approval-notifications.mjs";
 import { normalizePointRequestReview } from "./mini-point-requests.mjs";
 import { isAccountRole, normalizeAccountRole, permissionsForAccountRole } from "./account-role-rules.mjs";
@@ -3537,9 +3539,9 @@ function stationNotificationVisibilityContext(state = {}, req) {
 }
 
 function stationNotificationVisibleForAuth(state = {}, req, notification = {}, context) {
-  if (isCustomerApproval(notification)) {
+  if (isCustomerApproval(notification) || notification.type === REST_NOTICE) {
     const { account } = context ?? stationNotificationVisibilityContext(state, req);
-    return canReadCustomerApproval(notification, account);
+    return canReadApproval(notification, account);
   }
   const financeTask = isFinanceReviewNotification(notification);
   if (notification.type !== "sold_fish_condition" && !financeTask) return true;
@@ -3551,7 +3553,7 @@ function stationNotificationVisibleForAuth(state = {}, req, notification = {}, c
 
 function stationNotificationForAuth(state = {}, req, notification = {}, options = {}) {
   const safeNotification = stationNotificationListRecord(notification);
-  if (isCustomerApproval(notification)) {
+  if (isCustomerApproval(notification) || notification.type === REST_NOTICE) {
     return { ...safeNotification, canApprove: notification.status === "pending" &&
       notification.notificationRole === "approver" && req.auth?.account?.accessRole === "admin" };
   }
@@ -10949,10 +10951,12 @@ async function handleApi(req, res, url) {
         includeStockDetails: true,
         includeProfileDetails: notification.type === "personnel_profile_approval",
       });
-      if (isCustomerApproval(notification)) {
-        const detail = await customerApprovalDetail(pool, stateId, notification, req.auth.account);
+      if (isCustomerApproval(notification) || notification.type === REST_NOTICE) {
+        const schedule = notification.type === REST_NOTICE;
+        const getDetail = schedule ? scheduleApprovalDetail : customerApprovalDetail;
+        const detail = await getDetail(pool, stateId, notification, req.auth.account);
         if (!detail) return sendJson(req, res, 404, { ok: false, error: "申请不存在或无权查看" });
-        projectedNotification.customerApproval = detail;
+        projectedNotification[schedule ? "scheduleApproval" : "customerApproval"] = detail;
         if (detail.status !== "pending") {
           projectedNotification.canApprove = false;
           projectedNotification.status = "completed";
@@ -12284,6 +12288,7 @@ async function handleApi(req, res, url) {
       if (nextPerson.accessRole === "admin" && isPersonnelAccountEnabled(nextPerson) &&
           (!existing || existing.accessRole !== "admin" || !isPersonnelAccountEnabled(existing))) {
         nextNotifications = await pendingCustomerApprovals(client, stateId, nextPersonnel, nextNotifications, Boolean(miniProgramAppId));
+        nextNotifications = await pendingScheduleApprovals(client, stateId, nextPersonnel, nextNotifications);
       }
       const nextRetiredPersonnelUsernames = usernameChanged && previousUsername
         ? [...new Set([...retiredPersonnelUsernames, previousUsername])]

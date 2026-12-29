@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { monday, offsetDate, restSlots, scheduleBoards, shiftOn, siteMembers, staffColumns, timelineStart, timelineWeeks, weekRange } from "./staffSchedule.ts";
+import { canChooseNext, monday, offsetDate, pendingRest, restChanges, restDays, restPreview, restSlots, toggleRest, scheduleBoards, shiftOn, siteMembers, staffColumns, timelineStart, timelineWeeks, weekRange } from "./staffSchedule.ts";
 
 test("PC roster keeps my own column first without changing the site's staff order", () => {
   const rows = [{id:"a",siteId:"nanjing"},{id:"b",siteId:"jiangyin"},{id:"c",siteId:"nanjing"},{id:"d",siteId:""}];
@@ -53,4 +53,55 @@ test("a cross-week view keeps the right people, sites, plans and next-week selec
   assert.deepEqual(weeks[1].plans, later.plans);
   const past = scheduleBoards({ ...later, weeks:[later], me:"b", nextRows:next.rows });
   assert.deepEqual(past[0].nextRows, next.rows);
+});
+
+test("multiple rest days stay chronological, preserve shift exceptions and support clearing the entire selection", () => {
+  const day = "2026-12-31", next = "2027-01-01";
+  const member = {shift:"early",days:{[day]:"late"},restDate:day};
+  assert.deepEqual(restDays(member), [day]);
+  const dates = toggleRest([next], day);
+  assert.deepEqual(dates, [day, next]);
+  const both = {...member, restDates: dates};
+  assert.equal(shiftOn(both, day), "rest");
+  assert.equal(shiftOn(both, next), "rest");
+  const working = {...both, restDates: toggleRest(toggleRest(dates, day), next)};
+  assert.equal(shiftOn(working, day), "late");
+  assert.equal(shiftOn(working, next), "early");
+  assert.deepEqual(restChanges(dates, [next, "2027-01-02"]), { addDates:["2027-01-02"], removeDates:[day] });
+  assert.deepEqual(restChanges(dates, []), {addDates:[],removeDates:dates});
+});
+
+test("the second and subsequent selected days consume capacity at their own site", () => {
+  const cap = { nanjing:{limit:2,joiningLimit:3} };
+  const week = "2027-01-04", day = "2027-01-06";
+  const rows = ["a","b","c"].map((id, i) => ({id,siteId:"nanjing",restDates:i<2?[week,day]:[]}));
+  rows.push({id:"d",siteId:"jiangyin",restDates:[week,day]});
+  assert.equal(restSlots(rows, rows[2], "nanjing", cap, week)[2].full,true);
+  assert.equal(restSlots(rows, rows[1], "nanjing", cap, week)[2].full,false);
+  assert.equal(restSlots(rows, rows[3], "nanjing", cap, week)[2].full,false);
+  assert.deepEqual(restSlots(rows, rows[2], "nanjing", cap, week)[2].others.map(row=>row.id),["a","b"]);
+});
+
+test("selection previews split cross-month changes and include carry exactly once", () => {
+  const member = {id:"a",restDates:["2026-12-28","2027-01-01"]};
+  const balances = [
+    {personId:"a",month:"2027-01",remaining:6},
+    {personId:"b",month:"2026-12",remaining:9},
+    {personId:"a",month:"2026-12",remaining:2},
+  ];
+  const remaining = selected => restPreview(balances, member, "2026-12-28", selected).map(entry=>entry.after);
+  assert.deepEqual(remaining(member.restDates), [2,6]);
+  assert.deepEqual(remaining([]), [3,8]);
+  assert.deepEqual(remaining(["2027-01-01","2027-01-02"]), [3,6]);
+  assert.deepEqual(remaining(["2026-12-28","2026-12-29","2026-12-30","2026-12-31"]), [-1,4]);
+});
+
+test("the server cutoff and admin lock route employees to approval, with only their own pending week shown", () => {
+  const week = "2027-01-04", mine = {personId:"a",week,status:"pending"};
+  const board = {nextClosed:false,me:"a",applications:[{...mine,personId:"b"},{...mine,status:"approved"},mine]};
+  assert.equal(canChooseNext(board,{source:"self"}), true);
+  assert.equal(canChooseNext(board,{source:"admin"}), false);
+  assert.equal(canChooseNext({...board,nextClosed:true},{source:"self"}), false);
+  assert.equal(pendingRest(board,week),mine);
+  assert.equal(pendingRest(board,"2026-12-28"),undefined);
 });

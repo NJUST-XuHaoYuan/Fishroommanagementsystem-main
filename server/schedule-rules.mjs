@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
-import { addDays, dayMs, restLimit, scheduleError, scheduleSites, workShifts } from "./schedule-calendar.mjs";
+import { addDays, dayMs, isRestCutoff, restLimit, scheduleError, scheduleSites, workShifts } from "./schedule-calendar.mjs";
 
 const text = value => String(value ?? "").trim();
 const invalid = message => { throw scheduleError(400, message); };
@@ -55,17 +55,47 @@ export function updateProfiles(profiles, overrides, body) {
   return [...saved.values()];
 }
 
+// Older snapshots only have restDate. The array takes precedence even when
+// empty, so removing the last day cannot resurrect a stale single-day value.
+export function restDatesOf(row) {
+  return Array.isArray(row?.restDates) ? row.restDates : row?.restDate ? [row.restDate] : [];
+}
+
+export function withRestDates(row, dates, restSource = row.restSource ?? "") {
+  const restDates = [...dates].sort();
+  // Legacy open assignments with no dates delegated to the automatic rota.
+  if (!restDates.length && row.source === "open" && row.restSource === "admin" &&
+      restSource === "admin" && row.restChosen === undefined && !Array.isArray(row.restDates)) {
+    restSource = "";
+  }
+  const restChosen = restSource === "admin" || restSource === "approved" ||
+    (restSource !== "auto" && restDates.length > 0);
+  return { ...row, restDates, restDate: restDates[0] ?? "", restSource, restChosen };
+}
+
 // Future weeks inherit defaults until the employee or an administrator explicitly
 // confirms a week. Settled weeks are snapshots and never rebuilt for past dates.
 export function scheduleRows(profiles, saved = [], { applyDefaults = false } = {}) {
   const previous = new Map(saved.map(row => [row.id, row]));
   return profiles.map(profile => {
     const row = previous.get(profile.id);
-    if (row && (!applyDefaults || row.source !== "default")) return { ...row, name: profile.name };
-    const keepRest = Boolean(profile.siteId && row?.restDate);
-    return { ...profile, source: "default", restDate: keepRest ? row.restDate : "",
-      restSource: keepRest ? row.restSource : "", days: {} };
+    // A reassignment of defaults cannot cancel an approved change or
+    // erase leave already taken when an administrator clears the work site.
+    if (row && (!applyDefaults || row.source !== "default" || row.restSource === "approved" ||
+        (!profile.siteId && restDatesOf(row).length))) {
+      return withRestDates({ ...row, name: profile.name }, restDatesOf(row));
+    }
+    return withRestDates({ ...profile, source: "default", days: {} },
+      profile.siteId ? restDatesOf(row) : [], profile.siteId ? row?.restSource : "");
   });
+}
+
+function countsByDate(members) {
+  const counts = new Map();
+  for (const row of members) {
+    for (const date of restDatesOf(row)) counts.set(date, (counts.get(date) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function checkRestCapacity(rows, before = []) {
@@ -73,57 +103,83 @@ export function checkRestCapacity(rows, before = []) {
     const members = rows.filter(row => row.siteId === siteId);
     const limit = restLimit(members.length);
     const prior = before.filter(row => row.siteId === siteId);
-    const dates = new Set(members.map(row => row.restDate).filter(Boolean));
-    for (const date of dates) {
-      const count = members.filter(row => row.restDate === date).length;
+    const previousCounts = countsByDate(prior);
+    for (const [date, count] of countsByDate(members)) {
       if (count <= limit) continue;
       // A resignation can shrink a site's limit. Keep previous confirmations,
       // but never add to an overbooked day or worsen an existing overage.
-      const previous = prior.filter(row => row.restDate === date).length;
+      const previous = previousCounts.get(date) ?? 0;
       if (count <= previous && count - limit <= previous - restLimit(prior.length)) continue;
       conflict(`${siteName(siteId)} ${date} 休息名额已满（上限 ${limit} 人），请换一天或先调整排班`);
     }
   }
 }
 
-// Start with confirmed days off, then give unclaimed places to the lightest
-// days. Break ties by rotating one day past the previous week's rest day.
-export function allocateRest(rows, week, previous = [], from = week) {
-  const result = rows.map(row => ({ ...row }));
-  const prior = new Map(previous.map(row => [row.id, row.restDate]));
+// Reserve every selected day before rotating. Split-month weeks use each
+// month's available quota independently. Give everyone one turn per round.
+export function allocateRest(rows, week, previous = [], from = week, quotaFor) {
+  const result = rows.map(row => withRestDates(row, restDatesOf(row)));
+  const prior = new Map(previous.map(row => [row.id, restDatesOf(row).at(-1)]));
   const offset = Math.floor(Date.parse(week) / dayMs / 7) % 7;
   for (const siteId of scheduleSites) {
     const group = result.filter(row => row.siteId === siteId).sort((a, b) => a.id.localeCompare(b.id, "en"));
     const limit = restLimit(group.length);
+    const counts = countsByDate(group);
     const slots = Array.from({ length: 7 }, (_, index) => {
       const date = addDays(week, index);
-      return { date, index, used: group.filter(row => row.restDate === date).length };
-    });
-    group.forEach((row, index) => {
-      if (row.restDate) return;
+      return { date, index, used: counts.get(date) ?? 0 };
+    }).filter(slot => slot.date >= from && slot.used < limit);
+    const waiting = group.flatMap((row, index) => {
+      if (row.restDates.length || row.restChosen) return [];
       const previousDay = prior.get(row.id);
-      const target = previousDay ? (new Date(previousDay).getUTCDay()) : (index + offset) % 7;
-      const distance = slot => (slot.index - target + 7) % 7;
-      const open = slots.filter(slot => slot.used < limit && slot.date >= from);
-      const next = open.sort((a, b) => a.used - b.used || distance(a) - distance(b))[0];
-      if (!next) return; // No remaining days when someone joins very late in a week.
-      next.used++;
-      row.restDate = next.date;
-      row.restSource = "auto";
+      const target = previousDay ? new Date(previousDay).getUTCDay() : (index + offset) % 7;
+      return [{ row, target }];
     });
+    const months = quotaFor ? new Set(slots.map(slot => slot.date.slice(0, 7))) : [""];
+    for (const month of months) {
+      const available = slots.filter(slot => slot.date.startsWith(month));
+      const demand = waiting.map(({ row }) => quotaFor ? quotaFor(row, month) : 1);
+      for (let round = 0; round < available.length; round++) {
+        let assigned = false;
+        waiting.forEach(({ row, target }, i) => {
+          if (!(demand[i] > round)) return;
+          const distance = slot => (slot.index - target + 7) % 7;
+          const open = available.filter(slot => slot.used < limit && !row.restDates.includes(slot.date));
+          const next = open.sort((a, b) => a.used - b.used || distance(a) - distance(b))[0];
+          if (!next) return;
+          next.used++;
+          assigned = true;
+          Object.assign(row, withRestDates(row, [...row.restDates, next.date], "auto"));
+        });
+        if (!assigned) break;
+      }
+    }
   }
   return result;
 }
 
 export const rowVersion = (week, row) => digest([week, row]);
 
-export function changeSchedule(rows, calendar, actor, body) {
-  const { week, dates, nextWeek, currentWeek } = calendar;
+function requestedRest(body, dates, member) {
+  if (Object.hasOwn(body, "restDate") && Object.hasOwn(body, "restDates")) invalid("请勿同时提交两种休息日期");
+  // An older page must never drop existing additional dates implicitly.
+  if (Object.hasOwn(body, "restDate") && restDatesOf(member).length > 1) conflict("已有多个休息日，请刷新后重试");
+  const selected = Object.hasOwn(body, "restDates") ? body.restDates : body.restDate === "" ? [] : [body.restDate];
+  if (!Array.isArray(selected) || selected.length > 7 || selected.some(date => !dates.includes(date))) {
+    invalid("请选择本周排班内的休息日");
+  }
+  if (new Set(selected).size !== selected.length) invalid("休息日期不能重复");
+  return [...selected].sort();
+}
+
+export function changeSchedule(rows, calendar, actor, body, time = Date.now()) {
+  const { week, dates, nextWeek, currentWeek, today } = calendar;
   const self = body.action === "choose";
   if (!self && actor.accessRole !== "admin") denied("只有管理员可以调整其他人的排班");
   if (self && week !== nextWeek) denied("仅可在本周选择下周的排班");
+  if (self && isRestCutoff(week, time)) denied("周六 12 点已截止，请申请调整休息日");
   if (week < currentWeek) denied("历史排班仅供查看");
-  const fields = ["action", "requestId", "expected", "week", "siteId", "shift", "restDate"];
+  const fields = ["action", "requestId", "expected", "week", "siteId", "shift", "restDate", "restDates"];
   exact(body, self ? fields : [...fields, "personId", "days", "allowChanges"]);
   const target = self ? String(actor.id) : body.personId;
   const member = rows.find(row => row.id === target);
@@ -131,8 +187,10 @@ export function changeSchedule(rows, calendar, actor, body) {
   if (self && member.source === "admin") denied("管理员已安排本周班次，请联系管理员调整");
   if (body.expected !== rowVersion(week, member)) conflict("排班有更新，请核对后重试");
   checkSiteShift(body, false);
-  if (body.restDate !== "" && !dates.includes(body.restDate)) invalid("请选择本周排班内的休息日");
-  if (week === currentWeek && !body.restDate) invalid("本周需安排一天休息");
+  const restDates = requestedRest(body, dates, member);
+  const previous = restDatesOf(member);
+  const changedDays = dates.filter(date => previous.includes(date) !== restDates.includes(date));
+  if (changedDays.some(day => day < today)) denied("不能更改已过去的休息日");
   const days = {};
   if (!self) {
     exact(body.days, dates);
@@ -143,9 +201,9 @@ export function changeSchedule(rows, calendar, actor, body) {
     }
   }
   const source = self ? "self" : body.allowChanges ? "open" : "admin";
-  const changed = { id: target, name: member.name, siteId: body.siteId, shift: body.shift, source,
-    restDate: body.restDate, restSource: !body.restDate ? "" : self ? "self" : "admin", days };
-  if (self && member.siteId === changed.siteId && member.shift === changed.shift) changed.days = member.days;
+  const restSource = !self ? "admin" : restDates.length ? "self" : "";
+  const changed = withRestDates({ id: target, name: member.name, siteId: body.siteId, shift: body.shift, source,
+    days: self ? member.days : days }, restDates, restSource);
   const result = rows.map(row => row.id === target ? changed : row);
   checkRestCapacity(result, rows);
   return result;

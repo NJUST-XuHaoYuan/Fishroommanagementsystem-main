@@ -1,34 +1,14 @@
-import { useState, type ReactNode } from "react";
-import { Check, ChevronRight, Loader2, PencilLine, Plus, Trash2, Truck } from "lucide-react";
+import { useState } from "react";
+import { Check, ChevronRight, PencilLine, Plus, Trash2, Truck } from "lucide-react";
 import {
-  displayDay, monday, offsetDate, planNames, restSlots, shiftNames, shiftOn, shortDate,
-  siteNames, weekdays, weekRange, type Member, type Panel, type Plan, type PlanKind, type Profile,
-  type Schedule, type Shift, type SiteId, type SubmitSchedule,
+  displayDay, monday, offsetDate, planNames, restChanges, restDays, restPreview, restSlots, toggleRest, shiftNames, shiftOn, shortDate,
+  siteNames, weekdays, weekRange, type Member, type Plan, type PlanKind, type Profile,
+  type Shift,
 } from "../utils/staffSchedule";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
-
-type Props = {
-  panel: Panel; board: Schedule; site: SiteId; edit: (next: Panel | null) => void;
-  saving: boolean; submit: SubmitSchedule; failure: string; conflict: boolean; reload: () => void;
-};
-
-function Actions({ ctx, children }: { ctx: Props; children: ReactNode }) {
-  return <div className="rs-editor-actions">
-    {ctx.failure && <div className="rs-error" role="alert">
-      {ctx.failure}{ctx.conflict && <Button variant="outline" onClick={ctx.reload}>刷新核对</Button>}
-    </div>}
-    <div><Button type="button" variant="outline" disabled={ctx.saving} onClick={() => ctx.edit(null)}>取消</Button>
-      {children}
-    </div>
-  </div>;
-}
-
-function Save({ busy, disabled, onClick, children }: { busy: boolean; disabled?: boolean; onClick: () => void; children: ReactNode }) {
-  return <Button disabled={disabled || busy} onClick={onClick}>
-    {busy ? <><Loader2 className="animate-spin" />保存中</> : children}
-  </Button>;
-}
+import { Actions, Save, type EditorProps as Props } from "./StaffScheduleForm";
+import { RestManagement } from "./StaffScheduleRest";
 
 function Prefs({ ctx }: { ctx: Props }) {
   const original = ctx.board.profiles ?? [];
@@ -68,47 +48,60 @@ function Prefs({ ctx }: { ctx: Props }) {
 
 function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Member; self: boolean; focusDate?: string }) {
   const { board, saving, submit } = ctx;
-  const week = self ? board.nextWeek : board.week;
-  const rows = self ? board.nextRows ?? board.rows : board.rows;
-  const cap = self ? board.nextCapacity : board.capacity;
+  const requesting = ctx.panel.type === "request";
+  const week = ctx.panel.type === "request" ? ctx.panel.week : self ? board.nextWeek : board.week;
+  const rows = !self ? board.rows : week === board.currentWeek ? board.currentRows : board.nextRows ?? board.rows;
+  const cap = !self ? board.capacity : week === board.currentWeek ? board.currentCapacity : board.nextCapacity;
   const [siteId, setSite] = useState<Profile["siteId"]>(member.siteId);
   const [shift, setShift] = useState(member.shift);
-  const [rest, setRest] = useState(member.restDate);
+  const original = restDays(member);
+  const [rest, setRest] = useState(original);
+  const [reason, setReason] = useState("");
+  const changes = restChanges(original, rest);
+  const changed = !!(changes.addDates.length || changes.removeDates.length);
+  const preview = restPreview(board.balances, member, week, rest);
+  const overdrawn = preview.some(entry => entry.after < 0 && entry.after < entry.remaining);
   const [days, setDays] = useState(member.days);
-  const [allowChanges, setAllowChanges] = useState(member.source === "open" || (!member.restDate && member.source !== "admin"));
-  const [showWeek, setShowWeek] = useState(!focusDate);
+  const [allowChanges, setAllowChanges] = useState(member.source === "open" || (!original.length && member.source !== "admin"));
+  const [showWeek, setShowWeek] = useState(self || !focusDate);
   const [expanded, expand] = useState(Object.keys(member.days).length > 0);
   const pickDay = (date: string) => {
-    setRest(date);
-    if (!self) setAllowChanges(!date && member.source !== "admin");
+    setRest(current => toggleRest(current, date));
+    if (!self) setAllowChanges(false);
   };
   const slots = siteId ? restSlots(rows, member, siteId, cap, week) : [];
   const otherSite = member.siteId;
   const leaving = otherSite && siteId && siteId !== otherSite && cap[otherSite].leavingLimit < cap[otherSite].limit
-    ? slots.find(slot => rows.filter(r => r.siteId === otherSite && r.id !== member.id && r.restDate === slot.date).length > cap[otherSite].leavingLimit)
+    ? slots.find(slot => rows.filter(r => r.siteId === otherSite && r.id !== member.id && restDays(r).includes(slot.date)).length > cap[otherSite].leavingLimit)
     : undefined;
-  const current = focusDate && (focusDate === rest ? "rest" : days[focusDate] || shift);
+  const current = focusDate && (rest.includes(focusDate) ? "rest" : days[focusDate] || shift);
   const quickFull = slots.some(slot => slot.date === focusDate && slot.full);
   const updateDay = (day: string, value: Shift | "rest") => {
-    if (value === "rest") { pickDay(day); return; }
-    if (day === rest) { pickDay(""); setShowWeek(true); }
+    if (value === "rest") { if (!rest.includes(day)) pickDay(day); return; }
+    if (rest.includes(day)) pickDay(day);
     setDays({ ...days, [day]:value });
   };
-  const ready = siteId && !leaving && (rest || week !== board.currentWeek) && !slots.some(slot => slot.date === rest && slot.full);
+  const fullSelection = slots.find(slot => rest.includes(slot.date) && slot.full);
+  const ready = siteId && !leaving && !overdrawn && (!requesting || changed) && !fullSelection;
   const save = () => {
     if (!siteId || !ready) return;
-    const common = { week, siteId, shift, restDate: rest, expected: member.version };
+    if (requesting) {
+      submit({ action:"requestRest", week, expected:member.version, restDates:rest, reason:reason.trim() },
+        "已提交休息日申请，待管理员审批");
+      return;
+    }
+    const common = { week, siteId, shift, restDates:rest, expected:member.version };
     submit(self ? { ...common, action:"choose" } :
       { ...common, action:"assign", personId:member.id, days, allowChanges },
       self ? "下周班次与休息日已保存" : "已调整" + member.name + "的排班", siteId);
   };
   return <>
     <DialogHeader>
-      <DialogTitle>{self ? "我的下周排班" : "调整排班 · " + member.name}</DialogTitle>
-      <DialogDescription>{weekRange(week)}</DialogDescription>
+      <DialogTitle>{requesting ? "申请调整休息日" : self ? "我的下周排班" : "调整排班 · " + member.name}</DialogTitle>
+      <DialogDescription>{weekRange(week)}{requesting && siteId && " · " + siteNames[siteId] + " · 审批通过后生效"}</DialogDescription>
     </DialogHeader>
     <div className="rs-form-scroll rs-fields">
-      {focusDate && siteId && <div className="rs-quick">
+      {!self && focusDate && siteId && <div className="rs-quick">
         <fieldset>
           <legend>{siteNames[siteId]} · {displayDay(focusDate)}</legend>
           <div className="rs-tabs">
@@ -119,14 +112,12 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
               </button>)}
           </div>
         </fieldset>
-        {member.restDate && member.restDate !== rest && <p role="status">{rest
-          ? "休息日从 " + displayDay(member.restDate) + " 改到 " + displayDay(rest)
-          : "原休息日已取消，请另选一天" + (week > board.currentWeek ? "或使用系统轮排。" : "。")}</p>}
+        {changed && <p role="status">调整后该周{rest.length ? "休息 " + rest.map(shortDate).join("、") : "不休息"}</p>}
         <button className="rs-detail-toggle" aria-expanded={showWeek} onClick={() => setShowWeek(!showWeek)}>
           调整整周场地、班次和休息日<ChevronRight className={showWeek ? "rotate-90" : ""} />
         </button>
       </div>}
-      {showWeek && <><div className="rs-matching">
+      {showWeek && <>{!requesting && <div className="rs-matching">
         <fieldset><legend>工作场地</legend>
           <div className="rs-tabs">{(["nanjing", "jiangyin"] as const).map(id =>
             <button key={id} aria-pressed={siteId === id} onClick={() => setSite(id)}>{siteNames[id]}</button>)}</div>
@@ -135,26 +126,30 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
           <div className="rs-tabs">{(["early", "late"] as const).map(value =>
             <button key={value} aria-pressed={shift === value} onClick={() => setShift(value)}>{shiftNames[value]}</button>)}</div>
         </fieldset>
-      </div>
+      </div>}
       {!siteId ? <div className="rs-empty">请先选择场地，查看可休日期</div> : <>
         {leaving && <div className="rs-error">调离后原场地 {shortDate(leaving.date)} 的休息人数会超出名额，请先协调排班。</div>}
+        {fullSelection && <div className="rs-error">{displayDay(fullSelection.date)} 在该场地已满，请取消选择或更换场地。</div>}
         <div>
-          <div className="rs-field-head"><strong>休息日 · 选 1 天</strong>
+          <div className="rs-field-head"><strong>休息日可多选 · 已选 {rest.length} 天</strong>
             <span>{siteNames[siteId]}每天最多 {slots[0].limit} 人休息</span></div>
           <div className="rs-options" role="group" aria-label="休息日">
             {slots.map(({ weekday, date, others, full, limit }) => {
-              const selected = rest === date;
-              return <button key={date} className="rs-option" disabled={full} aria-pressed={selected} onClick={() => pickDay(date)}>
+              const selected = rest.includes(date);
+              const past = date < board.today;
+              const changeLabel = changes.addDates.includes(date) ? "改为休息" : changes.removeDates.includes(date) ? "改为上班" : "";
+              return <button key={date} className="rs-option" data-focused={focusDate === date} disabled={past || (full && !selected)} aria-pressed={selected} onClick={() => pickDay(date)}>
                 <b>{weekday} <span>{shortDate(date)}</span></b>
                 <span>{others.length ? others.map(person => person.name).join("、") + "已选" : "暂无其他人选休"}</span>
-                <span>{full ? "已满" : selected ? <>已选<Check /></> : "余 " + (limit - others.length) + " 人"}</span>
+                <span>{past ? (selected ? "已休" : "已过") : full ? "已满" : requesting && changeLabel ? changeLabel : selected ? <>已选<Check /></> : "余 " + (limit - others.length) + " 人"}</span>
               </button>;
             })}
-            {week > board.currentWeek && <button className="rs-option" aria-pressed={!rest} onClick={() => pickDay("")}>
-              <b>系统轮排</b><span>该周周一自动安排</span><span>{!rest && <Check />}</span>
-            </button>}
           </div>
         </div>
+        {requesting ? <label>申请说明（选填）
+          <textarea rows={2} maxLength={300} placeholder="说明为什么要调整休息日" value={reason} onChange={e=>setReason(e.target.value)} />
+        </label> : self ? <p className="rs-explainer">本周六 12:00 前可多次调整。未选休时，系统按本月剩余额度和剩余周数平均排休。</p>
+          : !rest.length && <p className="rs-explainer">保存后该周不休息，系统不会再补排。</p>}
         {!self && <div>
           <button className="rs-detail-toggle" aria-expanded={expanded} onClick={() => expand(!expanded)}>
             逐日调整早晚班<ChevronRight className={expanded ? "rotate-90" : ""} />
@@ -164,8 +159,8 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
               const date = offsetDate(week, i);
               return <label key={date} data-selected={date === focusDate}>
                 <span>{day} {shortDate(date)}</span>
-                {rest === date ? <span className="rs-shift" data-shift="rest">休息</span> :
-                  <select aria-label={displayDay(date) + " 班次"} value={days[date] ?? ""} onChange={e => {
+                {rest.includes(date) ? <span className="rs-shift" data-shift="rest">休息</span> :
+                  <select aria-label={displayDay(date) + " 班次"} disabled={date < board.today} value={days[date] ?? ""} onChange={e => {
                     const changed = { ...days };
                     if (e.target.value) changed[date] = e.target.value as Shift;
                     else delete changed[date];
@@ -178,12 +173,18 @@ function RosterEditor({ ctx, member, self, focusDate }: { ctx: Props; member: Me
         </div>}
       </>}
       </>}
-        {!self && week > board.currentWeek && <label className="rs-checkbox">
+        {!self && week > board.currentWeek && !(week === board.nextWeek && board.nextClosed) && <label className="rs-checkbox">
           <input type="checkbox" checked={allowChanges} onChange={e => setAllowChanges(e.target.checked)} />
-          允许员工在开放选休时自行修改
+          允许员工在选休截止前自行调整
         </label>}
     </div>
-    <Actions ctx={ctx}><Save busy={saving} disabled={!ready} onClick={save}>{self ? "确认下周排班" : "保存排班"}</Save></Actions>
+    {siteId && preview.length > 0 && <div className="rs-preview" role="status">
+      {preview.map(month => <span key={month.month} data-low={month.after < 0}>
+        {Number(month.month.slice(5))} 月{month.projected ? "预计" : ""}剩余 <b>{month.after} 天</b>
+      </span>)}
+      {overdrawn && <strong>休息额度不足</strong>}
+    </div>}
+    <Actions ctx={ctx}><Save busy={saving} disabled={!ready} onClick={save}>{requesting ? "提交申请" : self ? "确认下周排班" : "保存排班"}</Save></Actions>
   </>;
 }
 
@@ -256,14 +257,16 @@ function PlanEditor({ ctx, date: initial, plan }: { ctx:Props; date:string; plan
 
 export function ScheduleEditor(ctx: Props) {
   const { panel, board, saving, edit } = ctx;
-  const person = panel.type === "choose" ? (board.nextRows ?? board.rows).find(row => row.id === board.me)
+  const person = panel.type === "request" && panel.week === board.currentWeek ? board.currentRows.find(row => row.id === board.me)
+    : panel.type === "choose" || panel.type === "request" ? (board.nextRows ?? board.rows).find(row => row.id === board.me)
     : panel.type === "assign" ? board.rows.find(row => row.id === panel.personId) : undefined;
   return <Dialog open onOpenChange={value => { if (!value && !saving) edit(null); }}>
-    <DialogContent className="rs-editor" aria-busy={saving} onPointerDownOutside={event => {
+    <DialogContent className="rs-editor" data-editor={panel.type} aria-busy={saving} onPointerDownOutside={event => {
       if (panel.type !== "day") event.preventDefault();
     }}>
+      <RestManagement ctx={ctx} />
       {panel.type === "defaults" && <Prefs ctx={ctx} />}
-      {person && <RosterEditor ctx={ctx} member={person} self={panel.type === "choose"} focusDate={panel.type === "assign" ? panel.date : undefined} />}
+      {person && <RosterEditor ctx={ctx} member={person} key={panel.type} self={panel.type !== "assign"} focusDate={"date" in panel ? panel.date : undefined} />}
       {panel.type === "day" && <DayDetails ctx={ctx} date={panel.date} />}
       {panel.type === "plan" && <PlanEditor ctx={ctx} date={panel.date} plan={panel.plan} />}
     </DialogContent>

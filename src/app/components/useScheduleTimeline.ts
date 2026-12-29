@@ -61,7 +61,9 @@ export function useScheduleTimeline(initialSite: string, editing: boolean) {
       });
       const data = await response.json();
       if (controller.signal.aborted) return;
-      if (!response.ok || !data.ok || data.weeks?.length !== timelineWeeks) {
+      if (!response.ok || !data.ok || data.weeks?.length !== timelineWeeks ||
+          !Array.isArray(data.balances) || !Array.isArray(data.applications) || !Array.isArray(data.currentRows) ||
+          !data.currentCapacity || typeof data.nextClosed !== "boolean") {
         if (response.status === 401 || response.status === 403) {
           setWeeks([]);
           position.current = undefined;
@@ -118,7 +120,9 @@ export function useScheduleTimeline(initialSite: string, editing: boolean) {
     };
     const timer = window.setInterval(update, 90_000);
     const midnight = Date.parse(offsetDate(first.today, 1) + "T00:00:00+08:00");
-    const dayTimer = window.setTimeout(update, Math.max(10_000, midnight - Date.now() + 1000));
+    const cutoff = Date.parse(offsetDate(first.currentWeek, 5) + "T12:00:00+08:00");
+    const boundary = first.nextClosed ? midnight : Math.min(midnight, cutoff);
+    const dayTimer = window.setTimeout(update, Math.max(10_000, boundary - Date.now() + 1000));
     document.addEventListener("visibilitychange", update);
     return () => {
       window.clearInterval(timer);

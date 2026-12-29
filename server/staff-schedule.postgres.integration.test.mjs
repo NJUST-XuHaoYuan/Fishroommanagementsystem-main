@@ -5,10 +5,12 @@ import { startRosterFixture } from "./test-support/roster-fixture.mjs";
 import { createScheduleHandler, scheduleTransaction, settleScheduleWeek } from "./staff-schedule.mjs";
 import { addDays } from "./schedule-calendar.mjs";
 
+const openWindow = Date.parse("2027-03-01T08:00:00+08:00");
+
 test("PostgreSQL schedule: private aggregates, staff choices, simultaneous last slot, administrator changes, replay, rollback and rollover", {
   skip: !process.env.FISHROOM_TEST_REAL_POSTGRES,
 }, async t => {
-  const { pool, request, login } = await startRosterFixture(t);
+  const { pool, request, login } = await startRosterFixture(t, undefined, openWindow);
   const path = "/api/schedule";
   const anon = await request(path);
   assert.equal(anon.status, 401);
@@ -140,7 +142,7 @@ test("PostgreSQL continuous board returns the same weekly snapshots, permissions
       fixture.orders.push({ ...source, id:"o"+offset, plannedShipDate:addDays(source.plannedShipDate,offset),
         items:[{ stockItemId:"extra"+offset, saleSiteId:"jiangyin" }] });
     }
-  });
+  }, openWindow);
   const path = "/api/schedule";
   const [staff,admin] = await Promise.all([login(1),login(0)]);
   assert.equal((await request(path+"?weeks=5","")).status,401);
@@ -158,7 +160,7 @@ test("PostgreSQL continuous board returns the same weekly snapshots, permissions
   assert.equal("weeks" in today,false);
   const next = today.nextWeek;
   const history = addDays(next,-14);
-  const saved = { settled:true, plans:[], rows:[{ ...today.rows[0], name:"历史员工", siteId:"jiangyin", restDate:history }] };
+  const saved = { settled:true, plans:[], rows:[{ ...today.rows[0], name:"历史员工", siteId:"jiangyin", restDate:history, restDates:[history] }] };
   delete saved.rows[0].version;
   await pool.query("INSERT INTO app_schedule_data(state_id,period,data) VALUES('main',$1,$2::jsonb)",[history,JSON.stringify(saved)]);
   const latest = addDays(next,7);
@@ -212,7 +214,7 @@ test("PostgreSQL continuous board returns the same weekly snapshots, permissions
     },
   };
   let captured;
-  const handle = createScheduleHandler({pool:instrumented,stateId:"main",refreshAuth:(_,state)=>state.personnel[1],
+  const handle = createScheduleHandler({pool:instrumented,stateId:"main",refreshAuth:(_,state)=>state.personnel[1],now:()=>openWindow,
     sendJson:(_req,_res,status,data) => {captured={status,data};}});
   await handle({method:"GET"},{},new URL("http://127.0.0.1/api/schedule?weeks=5&before=2"));
   assert.equal(captured.status,200);

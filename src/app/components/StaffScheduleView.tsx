@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { useStore } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import {
-  displayDay, firstScheduleMonday, lastScheduleMonday, offsetDate, planNames, scheduleRequestId, shiftNames, shiftOn, shortDate,
+  canChooseNext, displayDay, firstScheduleMonday, pendingRest, restDays, lastScheduleMonday, offsetDate, planNames, scheduleRequestId, shiftNames, shiftOn, shortDate,
   siteMembers, siteNames, weekdays, weekRange, type Command, type Member, type Panel,
   type Schedule, type SiteId,
 } from "../utils/staffSchedule";
@@ -60,13 +60,17 @@ function useSchedule(initialSite: string) {
         setConflict([409, 401, 403].includes(response.status));
         return;
       }
+      if (command.action === "requestRest" || command.action === "reviewRest") {
+        window.dispatchEvent(new CustomEvent("fishroom:notifications-refresh"));
+      }
       open(null);
       if (target) changeSite(target);
       toast.success(message);
       // A quick shift edit or note must not scroll away from the edited row.
       const planDay = typeof command.date === "string" ? command.date : "";
+      const selectedRest = Array.isArray(command.restDates) ? command.restDates[0] : undefined;
       const jumpTo = command.action === "choose"
-        ? String(command.restDate || offsetDate(board.nextWeek, 5))
+        ? selectedRest ?? offsetDate(board.nextWeek, 5)
         : panel?.type === "plan" && planDay !== panel.date ? planDay : undefined;
       afterSave(jumpTo);
     } catch {
@@ -103,14 +107,21 @@ function PlanLine({ board, site, edit, date }: BoardProps & { date: string }) {
 
 function ShiftCell({ row, board, edit, date }: Pick<BoardProps, "board" | "edit"> & { row: Member; date: string }) {
   const mine = row.id === board.me;
-  const self = mine && board.week === board.nextWeek && row.source !== "admin";
-  const admin = board.admin && board.week >= board.currentWeek;
+  const self = mine && date >= board.today && (board.week === board.currentWeek || board.week === board.nextWeek);
+  const admin = board.admin && date >= board.today;
+  const choose = board.week === board.nextWeek && canChooseNext(board, row);
+  const editShift = () => {
+    if (admin) return edit({ type:"assign", personId:row.id, date });
+    if (pendingRest(board, board.week)) return edit({ type:"applications" });
+    if (choose) return edit({ type:"choose" });
+    edit({ type:"request", week:board.week, date });
+  };
   const shift = shiftOn(row, date);
   const label = row.name + " " + displayDay(date) + " " + shiftNames[shift];
   const pill = <span className="rs-shift" data-shift={shift}>{shiftNames[shift]}</span>;
   return <td data-mine={mine}>
     {admin || self ? <button type="button" aria-label={"调整 " + label} className="rs-cell"
-      onClick={() => edit(admin ? { type: "assign", personId: row.id, date } : { type: "choose" })}>
+      onClick={editShift}>
       {pill}
     </button> : <span className="rs-cell" title={label}>{pill}</span>}
   </td>;
@@ -122,8 +133,8 @@ function ScheduleTable(props: BoardProps & {
   const { board, site, edit, weeks, columns, grid:ref } = props;
   const people = siteMembers(board.rows, site, board.me);
   const capacity = board.capacity[site].limit;
-  const pending = people.filter(row => !row.restDate);
-  const overbooked = board.dates.filter(date => people.filter(row => row.restDate === date).length > capacity);
+  const pending = people.filter(row => !restDays(row).length && !row.restChosen);
+  const overbooked = board.dates.filter(date => people.filter(row => restDays(row).includes(date)).length > capacity);
   const canAssign = board.admin && board.week >= board.currentWeek;
   const [scroll, setScroll] = useState({ left:false, right:false });
   const overflow = scroll.left || scroll.right;
@@ -154,7 +165,7 @@ function ScheduleTable(props: BoardProps & {
           ? <button className="rs-set-place" onClick={() => edit({ type:"defaults" })}>设置默认场地</button>
           : <span>该周暂无排班记录</span>)}
         {capacity > 0 && <span>每天最多 {capacity} 人休息</span>}
-        {pending.length > 0 && <span>{pending.length} 人待排休</span>}</span>
+        {pending.length > 0 && board.week >= board.currentWeek && <span>{pending.length} 人未排休</span>}</span>
       {overflow && <span className="rs-columns">
         {canAssign && <span>点击班次可调整</span>}
         <button type="button" aria-label="向左查看更多员工" disabled={!scroll.left} onClick={() => moveColumns(-1)}><ChevronLeft /></button>
@@ -165,9 +176,6 @@ function ScheduleTable(props: BoardProps & {
     {overbooked.length > 0 && <div className="rs-error" role="status">
       {overbooked.map(displayDay).join("、")} 的休息人数超过当前名额，请管理员协调调整。
     </div>}
-    {pending.length > 0 && board.week === board.currentWeek &&
-      <div className="rs-error" role="status">本周剩余休息名额不足，请管理员协调{pending.map(person => person.name).join("、")}的休息日。</div>}
-
     <div className="rs-scroll" ref={ref} tabIndex={0} role="region" aria-label={siteNames[site] + "连续排班"}>
       <table className="rs-grid" style={{ minWidth: 365 + columns.length * 76 }}>
         <caption className="sr-only">{siteNames[site]} {weekRange(board.week)} 排班与计划</caption>
@@ -189,7 +197,7 @@ function ScheduleTable(props: BoardProps & {
           const missing = week.week < week.currentWeek ? "无排班记录" : "待分配";
           return <tbody key={week.week} data-week={week.week}>
             {week.dates.map((date, i) => {
-              const restCount = week.rows.filter(row => row.siteId === site && row.restDate === date).length;
+              const restCount = week.rows.filter(row => row.siteId === site && restDays(row).includes(date)).length;
               const today = date === week.today;
               return <tr key={date} data-date={date} data-today={today} aria-current={today ? "date" : undefined}>
                 <th scope="row" className="rs-date">
@@ -220,11 +228,23 @@ export function StaffScheduleView() {
   const { board, weeks, columns, grid, site, changeSite, panel, edit, saving, submit,
     failure, conflict, loading, problem, jump, reload, retryLoad } = useSchedule(activeSiteId);
   const panelDate = panel && "date" in panel ? panel.date : undefined;
-  const editorWeek = panelDate ? weeks.find(week => week.dates.includes(panelDate)) ?? board : board;
+  const editorWeek = panel?.type === "assign" && panel.week === board.nextWeek
+    ? { ...board, week:board.nextWeek, rows:board.nextRows ?? board.rows, capacity:board.nextCapacity }
+    : panelDate ? weeks.find(week => week.dates.includes(panelDate)) ?? board : board;
   const [pendingOpen, setPendingOpen] = useState(false);
   const next = board && (board.nextRows ?? board.rows).find(member => member.id === board.me);
   const pending = board?.rows.filter(row => !row.siteId) ?? [];
-  const canSelect = next && next.source !== "admin";
+  const canSelect = next && canChooseNext(board, next);
+  const nextDates = next ? restDays(next) : [];
+  const myBalance = board?.balances.find(item => item.personId === board.me && item.month === board.today.slice(0, 7));
+  const nextPending = board && pendingRest(board, board.nextWeek);
+  const waiting = board?.applications.filter(item => item.status === "pending").length ?? 0;
+  const adjustNext = () => {
+    if (!next || nextPending) return edit({ type:"applications" });
+    if (canSelect) return edit({ type:"choose" });
+    if (board.admin) return edit({ type:"assign", personId:board.me, week:board.nextWeek });
+    edit({ type:"request", week:board.nextWeek });
+  };
   // jump() puts the following day at the bottom. A week jump ends on Sunday.
   const jumpWeek = (week: string) => jump(offsetDate(week, 5));
   return <section className="rs" aria-label="排班与计划" aria-busy={loading}>
@@ -234,11 +254,17 @@ export function StaffScheduleView() {
         {(["nanjing", "jiangyin"] as const).map(id =>
           <button key={id} type="button" aria-pressed={site === id} onClick={() => changeSite(id)}>{siteNames[id]}</button>)}
       </div>
-      {board?.admin && <div className="rs-actions">
-        <Button variant="outline" onClick={() => edit({ type: "defaults" })}><UsersRound />默认排班</Button>
-        <Button onClick={() => edit({ type: "plan", date: board.week > board.today ? board.week : board.today })}>
-          <CalendarPlus />添加计划
+      {board && <div className="rs-actions">
+        <Button variant="outline" onClick={() => edit({ type:"balances" })}>{board.admin ? "休息额度" : "我的额度"}</Button>
+        <Button variant="outline" onClick={() => edit({ type:"applications" })}>
+          {board.admin ? "休息日审批" : "休息申请"}{waiting > 0 && <span className="rs-count" aria-hidden="true">{waiting}</span>}
         </Button>
+        {board.admin && <>
+          <Button variant="outline" onClick={() => edit({ type: "defaults" })}><UsersRound />默认排班</Button>
+          <Button onClick={() => edit({ type: "plan", date: board.week > board.today ? board.week : board.today })}>
+            <CalendarPlus />添加计划
+          </Button>
+        </>}
       </div>}
     </div>
     {problem && <div role="alert" className="rs-error"><AlertCircle />{problem}<Button variant="outline" onClick={retryLoad}>重试</Button></div>}
@@ -248,13 +274,17 @@ export function StaffScheduleView() {
         <div>
           <strong>我的下周</strong>
           <span>{next.siteId ? siteNames[next.siteId] + " · " + shiftNames[next.shift] : "待选场地"}</span>
-          <span>{next.restDate ? displayDay(next.restDate) + "休息" : "未选休息日"}</span>
-          <small>{canSelect ? next.siteId ? "本周日结束前可调整，未选休则下周一自动安排" : "选定场地后可选休息日，未选休则下周一自动安排" : "管理员已排定，如需调整请联系管理员"}</small>
+          <span>{nextDates.length ? nextDates.map(shortDate).join("、") + " 休息" : next.restChosen || board.nextClosed ? "未排休" : "未选休息日"}</span>
+          <small>{nextPending ? "调整申请待审批" : canSelect ? nextDates.length || next.restChosen ? "周六 12:00 前可调整" : "周六 12:00 截止，未选自动排休" :
+            !next.siteId ? "请联系管理员安排场地" : board.nextClosed ? "选休已截止" : "管理员已排定"}</small>
         </div>
-        <Button variant="outline" onClick={() => canSelect ? edit({ type: "choose" }) :
-          (next.siteId && changeSite(next.siteId), jump(next.restDate || offsetDate(board.nextWeek, 5)))}>
-          <CalendarDays />{canSelect ? next.restDate ? "调整下周" : "选下周休息日" : "查看下周"}
-        </Button>
+        <div className="rs-mine-actions">
+          {myBalance && <span>本月剩余 <strong>{myBalance.remaining} 天</strong></span>}
+          {(next.siteId || canSelect || board.admin) && <Button variant="outline" onClick={adjustNext}>
+            <CalendarDays />{nextPending ? "查看申请" : canSelect ? nextDates.length ? "调整下周" : "选下周休息日"
+              : board.admin ? "调整下周" : "申请调整下周"}
+          </Button>}
+        </div>
       </div>}
       <div className="rs-toolbar">
         <div className="rs-week">
