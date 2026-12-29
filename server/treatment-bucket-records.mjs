@@ -15,9 +15,35 @@ export function treatmentBucketSiteId(siteId) {
   return siteId.trim();
 }
 
-export function normalizeBucketRecordTarget(target) {
+export function normalizeBucketRecordTarget(target, itemIds) {
+  if (target?.scope === "batch") {
+    if (target.kind !== "治疗" || target.bucketNo !== undefined || !list(target.buckets).length) {
+      fail("请选择批量治疗的桶和鱼只");
+    }
+    // A batch must partition the exact flat set used by the stock and permission
+    // checks. In particular, never drop an unknown ID or infer a bucket on save.
+    const siteId = treatmentBucketSiteId(target.siteId);
+    const remaining = new Set(itemIds);
+    const seen = new Set();
+    const buckets = target.buckets.map(group => {
+      const bucketNo = normalizeTreatmentBucket(group?.bucketNo);
+      if (group.siteId !== undefined && group.siteId !== siteId) fail("请只选择当前场地的治疗桶");
+      if (seen.has(bucketNo) || !["all", "selected"].includes(group.scope) || !list(group.itemIds).length) {
+        fail("请核对批量治疗的桶号和鱼只范围");
+      }
+      seen.add(bucketNo);
+      const ids = group.itemIds.map(id => {
+        if (typeof id !== "string" || !remaining.delete(id.trim())) fail("批量治疗的鱼只重复或与选择不符");
+        return id.trim();
+      });
+      return { bucketNo, scope: group.scope, itemIds: ids.sort() };
+    });
+    if (remaining.size) fail("部分鱼只缺少治疗桶信息");
+    buckets.sort((a, b) => a.bucketNo < b.bucketNo ? -1 : a.bucketNo > b.bucketNo ? 1 : 0);
+    return { siteId, scope: "batch", kind: "治疗", buckets };
+  }
   if (!["all", "selected"].includes(target?.scope)) fail("请选择整桶或指定鱼只");
-  if (!["维护", "观察"].includes(target.kind)) fail("请选择维护或观察");
+  if (target.buckets !== undefined || !["维护", "观察"].includes(target.kind)) fail("请选择维护或观察");
   return {
     siteId: treatmentBucketSiteId(target.siteId),
     bucketNo: normalizeTreatmentBucket(target.bucketNo),
@@ -47,12 +73,17 @@ export function currentTreatmentBuckets(stock, siteId, { stockSiteId, isInTank }
 }
 
 export function assertBucketRecordMembers(target, itemIds, stock, context) {
-  const occupants = currentTreatmentBuckets(stock, target.siteId, context).get(target.bucketNo) ?? [];
-  const ids = new Set(occupants.map(item => text(item.id)));
-  if (ids.size !== occupants.length || itemIds.some(id => !ids.has(id)) ||
-      (target.scope === "all" && ids.size !== itemIds.length)) {
-    fail("治疗桶内的鱼只已变化，请刷新并核对后再保存", 409, "MAINTENANCE_STALE");
+  const current = currentTreatmentBuckets(stock, target.siteId, context);
+  const groups = target.scope === "batch" ? target.buckets : [{ ...target, itemIds }];
+  for (const group of groups) {
+    const occupants = current.get(group.bucketNo) ?? [];
+    const ids = new Set(occupants.map(item => text(item.id)));
+    if (ids.size !== occupants.length || group.itemIds.some(id => !ids.has(id)) ||
+        (group.scope === "all" && ids.size !== group.itemIds.length)) {
+      fail(`治疗桶 ${group.bucketNo} 内的鱼只已变化，请刷新并核对后再保存`, 409, "MAINTENANCE_STALE");
+    }
   }
+  return groups;
 }
 
 // Only expose fields needed for identification, the selection snapshot and the
@@ -74,11 +105,11 @@ export function latestWholeBucketTimes(records, siteId, groups) {
   }
   for (const record of list(records)) {
     if (record?.siteId !== siteId || record.bucketRecordScope !== "all" || !record.bucketRecordId ||
-        !record.offTankTreatmentRevision || !["维护", "观察"].includes(record.bucketRecordKind)) continue;
+        !record.offTankTreatmentRevision || !["维护", "观察", "治疗"].includes(record.bucketRecordKind)) continue;
     const no = storedBucketNo(record.bucketNo);
     const current = placements.get(no);
     if (current?.get(record.stockItemId) !== record.offTankTreatmentRevision) continue;
-    const field = record.bucketRecordKind === "维护" ? "lastCareAt" : "lastObservationAt";
+    const field = { 维护: "lastCareAt", 观察: "lastObservationAt", 治疗: "lastTreatmentAt" }[record.bucketRecordKind];
     const key = JSON.stringify([record.bucketRecordId, no, field, record.date]);
     const covered = submissions.get(key) ?? new Set();
     submissions.set(key, covered);

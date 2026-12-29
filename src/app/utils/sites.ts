@@ -1,4 +1,4 @@
-import type { StockItem, Store, TankGroup, User } from "../store";
+import type { Site, StockItem, Store, TankGroup, User } from "../store";
 
 export const DEFAULT_SITE_ID = "nanjing";
 export const ALL_SITE_ID = "all";
@@ -23,7 +23,7 @@ export function normalizeSiteScope(value: unknown): SiteScopeId {
 
 export function getSites(state?: Partial<Store>) {
   const rawSites = Array.isArray(state?.sites) ? state?.sites : [];
-  const merged = [...DEFAULT_SITES.map((site) => ({ ...site }))];
+  const merged: Site[] = [...DEFAULT_SITES.map((site) => ({ ...site }))];
   rawSites.forEach((site) => {
     const id = normalizeSiteId(site?.id);
     const name = String(site?.name ?? "").trim() || id;

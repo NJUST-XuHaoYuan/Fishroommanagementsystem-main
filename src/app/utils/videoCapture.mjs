@@ -95,7 +95,14 @@ export function recorderOptions(Recorder, dimensions) {
   return { mimeType, videoBitsPerSecond: pixels >= 3840 * 2160 ? 20_000_000 : pixels >= 1920 * 1080 ? 8_000_000 : 5_000_000 };
 }
 
-/** Bounded recorder: late events after cancel can never attach a file to another draft. */
+/**
+ * Late events after cancellation must never attach a file to another draft.
+ * @param {MediaStream} stream
+ * @param {{ width: number, height: number }} dimensions
+ * @param {{ Recorder?: typeof MediaRecorder, onComplete?: (blob: Blob) => void,
+ *   onError?: (error: Error) => void, onLimit?: (message: string) => void,
+ *   setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout }} [options]
+ */
 export function createBoundedRecording(stream, dimensions, {
   Recorder = globalThis.MediaRecorder, onComplete, onError, onLimit = () => {},
   setTimer = setTimeout, clearTimer = clearTimeout,

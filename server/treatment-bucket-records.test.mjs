@@ -15,6 +15,37 @@ const request = {
   treatmentBucket: target, clientMutationId: "x", recordDate: "2026-09-01T01:01", recordText: "正常进食",
 };
 
+test("a batch binds each fish to exactly one normalized bucket and includes it in retry identity", () => {
+  const groups = [
+    { bucketNo: "Ｂ-０２", scope: "selected", itemIds: ["b"] },
+    { bucketNo: "01", scope: "all", itemIds: ["a"] },
+  ];
+  const prepare = (buckets, extra = {}, recordText = "填写治疗记录") => prepareMaintenanceMutation({
+    ...request, recordText, treatmentBucket: { kind: "治疗", scope: "batch", siteId: "nanjing", buckets, ...extra },
+  });
+  const { change, digest } = prepare(groups);
+  assert.equal(change.recordText, "【治疗】填写治疗记录");
+  const [one, two] = change.treatmentBucket.buckets;
+  assert.equal(two.bucketNo, "B-02");
+  assert.equal(prepare([one, two], {}, "【治疗】 填写治疗记录").digest, digest);
+  assert.notEqual(prepare([{ ...one, scope: "selected" }, two]).digest, digest);
+  assert.notEqual(prepare([{ ...one, itemIds: ["b"] }, { ...two, itemIds: ["a"] }]).digest, digest);
+  for (const bad of [null, [], [one], [one, null], [one, { ...two, siteId: "jiangyin" }], [one, { ...two, bucketNo: "０１" }], [one, { ...two, scope: "batch" }],
+    [one, { ...two, itemIds: ["c"] }], [one, { ...two, itemIds: ["a", "b"] }], [one, { ...two, itemIds: [] }]]) {
+    assert.throws(() => prepare(bad), { statusCode: 400 });
+  }
+  for (const bad of [{ siteId: "all" }, { kind: "维护" }, { bucketNo: "01" }, { scope: "all" }]) {
+    assert.throws(() => prepare(groups, bad), { statusCode: 400 });
+  }
+  assert.throws(() => prepare(groups, {}, "【治疗】  【维护】 "), { statusCode: 400 });
+  const stock = [a, fish("b", "B-02"), fish("unselected", "B-02")];
+  assertBucketRecordMembers(change.treatmentBucket, change.itemIds, stock, context);
+  for (const mismatch of [[a,b], [a, fish("b", "B-02", "jiangyin")], [...stock, fish("new")], [a, { ...stock[1], lost: true }]]) {
+    assert.throws(() => assertBucketRecordMembers(change.treatmentBucket, change.itemIds, mismatch, context),
+      { statusCode: 409, code: "MAINTENANCE_STALE" });
+  }
+});
+
 test("bucket record intent binds scope, normalizes the label once and requires explicit current placements", () => {
   const prepared = prepareMaintenanceMutation(request);
   assert.equal(prepared.change.recordText, "【观察】正常进食");

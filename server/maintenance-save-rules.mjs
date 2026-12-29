@@ -239,7 +239,7 @@ export function normalizeMaintenanceSavePayload(change = {}) {
   const itemIds = normalizeIdList(rawItemIds);
 
   if (mode === "record") {
-    const treatmentBucket = hasOwn(change, "treatmentBucket") ? normalizeBucketRecordTarget(change.treatmentBucket) : null;
+    const treatmentBucket = hasOwn(change, "treatmentBucket") ? normalizeBucketRecordTarget(change.treatmentBucket, itemIds) : null;
     const expectedItems = treatmentBucket || hasOwn(change, "expectedItems")
       ? normalizeMaintenanceExpectedItems(change.expectedItems, itemIds) : null;
     let recordText = normalizeText(change.recordText, "记录内容");
@@ -247,8 +247,10 @@ export function normalizeMaintenanceSavePayload(change = {}) {
       if (expectedItems.some(item => !item.offTankTreatmentRevision?.trim())) {
         fail("缺少治疗桶位置版本，请刷新后重试", { code: "INVALID_MAINTENANCE_EXPECTED_ITEMS" });
       }
-      const content = recordText.replace(/^(?:【(?:维护|观察)】\s*)+/, "");
-      if (typeof change.recordText !== "string" || !content) fail("请填写本次维护或观察内容");
+      // Preserve the existing single-bucket payload and retry digest.
+      const prefix = treatmentBucket.scope === "batch" ? /^(?:【(?:维护|观察|治疗)】\s*)+/ : /^(?:【(?:维护|观察)】\s*)+/;
+      const content = recordText.replace(prefix, "");
+      if (typeof change.recordText !== "string" || !content) fail(`请填写本次${treatmentBucket.kind}内容`);
       recordText = normalizeText(`【${treatmentBucket.kind}】${content}`, "记录内容");
     }
     const recordPhotos = normalizeMedia(change.recordPhotos ?? [], "照片");

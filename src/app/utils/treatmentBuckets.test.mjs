@@ -14,7 +14,8 @@ registerHooks({
   },
 });
 
-const { bucketMatches, bucketHistory, bucketRecordChange } = await import("./treatmentBuckets.ts");
+const { bucketMatches, bucketHistory, bucketRecordChange, batchTreatmentChange, matchingBucketFish,
+  selectedTreatmentGroups, toggleTreatmentFish } = await import("./treatmentBuckets.ts");
 const { maintenanceMutationTicket } = await import("./maintenanceMutation.ts");
 
 const bucket = {
@@ -34,6 +35,45 @@ test("search by normalized bucket, product, code or inventory ID", () => {
     assert.equal(bucketMatches(bucket, key, () => "火焰仙"), true);
   }
   assert.equal(bucketMatches(bucket, "B05", () => "火焰仙"), false);
+});
+
+test("batch selection across searches keeps previous fish and only toggles matching rows", () => {
+  const name = fish => fish.id === "one" ? "火焰仙" : "黄金吊";
+  const matching = q => matchingBucketFish(bucket, q, name);
+  const start = ["elsewhere"];
+  const one = toggleTreatmentFish(start, matching("火焰"));
+  assert.deepEqual(one, ["elsewhere", "one"]);
+  assert.deepEqual(toggleTreatmentFish(one, matching("Ｆ-ＯＮＥ")), start);
+  const all = toggleTreatmentFish(one, matching("ａ０５"));
+  assert.deepEqual(all, ["elsewhere", "one", "two"]);
+  assert.deepEqual(toggleTreatmentFish(all, matching("")), start);
+  assert.deepEqual(toggleTreatmentFish(all, matching("无结果")), all);
+});
+
+test("treatment groups, whole vs partial scope, media and expected snapshots follow the confirmed selection", () => {
+  const fish = { ...bucket.items[0], id: "three", offTankTreatmentRevision: "latest",
+    offTankTreatment: { siteId: "nj", bucketNo: "02", id: "other" } };
+  const second = { siteId: "nj", bucketNo: "02", items: [fish] };
+  const buckets = [bucket, second];
+  const treatment = { ...draft, scope: "batch", kind: "治疗", selectedIds: ["three", "two"], photos: ["/uploads/f.jpg"], text: " 治疗记录 " };
+  assert.deepEqual(selectedTreatmentGroups(buckets, treatment.selectedIds).map(g => g.items.map(i => i.id)), [["two"], ["three"]]);
+  const prepare = (patch, data = buckets) => batchTreatmentChange("nj", data, { ...treatment, ...patch });
+  const change = prepare();
+  assert.deepEqual(change.treatmentBucket, { siteId: "nj", scope: "batch", kind: "治疗", buckets: [
+    { bucketNo: "A05", scope: "selected", itemIds: ["two"] }, { bucketNo: "02", scope: "all", itemIds: ["three"] },
+  ] });
+  assert.deepEqual(change.recordPhotos, treatment.photos);
+  assert.equal(change.recordText, "治疗记录");
+  assert.deepEqual(change.itemIds, ["two", "three"]);
+  assert.deepEqual(change.expectedItems.map(row => row.offTankTreatmentRevision), ["rev-two", "latest"]);
+  const ticket = maintenanceMutationTicket(null, change, () => "first");
+  assert.equal(maintenanceMutationTicket(ticket, prepare({ selectedIds: ["two", "three"] }), () => "retry"), ticket);
+  assert.equal(maintenanceMutationTicket(ticket, prepare({ selectedIds: ["two"] }), () => "new").clientMutationId, "new");
+  for (const selectedIds of [[], ["missing", "two"], ["two", "two"]]) assert.throws(() => prepare({ selectedIds }));
+  assert.throws(() => prepare({ text: "  " }), /治疗内容/);
+  assert.throws(() => prepare({ date: "" }), /记录时间/);
+  assert.throws(() => prepare({}, [bucket, { ...second, siteId: "jy" }]), /场地/);
+  assert.throws(() => prepare({}, [bucket, { ...second, bucketNo: "03" }]), /重新核对/);
 });
 
 test("one entry per submission without merging similar single fish records", () => {

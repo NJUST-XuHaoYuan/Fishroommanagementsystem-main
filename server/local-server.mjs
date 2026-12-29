@@ -17537,11 +17537,9 @@ async function handleApi(req, res, url) {
 		          if (targetItems.length !== idSet.size) throw new Error("部分库存鱼不存在或已被删除");
 		          requireVisibleStockItems(targetItems);
 	          const shippedIds = shippedOutStockIds(state);
-	          if (treatmentBucket) {
-	            assertBucketRecordMembers(treatmentBucket, itemIds, stock, {
-	              stockSiteId, isInTank: item => isPhysicallyInTank(item, shippedIds),
-	            });
-	          }
+	          const bucketGroups = treatmentBucket ? assertBucketRecordMembers(treatmentBucket, itemIds, stock, {
+	            stockSiteId, isInTank: item => isPhysicallyInTank(item, shippedIds),
+	          }) : [];
 	          const invalidItem = targetItems.find((item) => !isPhysicallyInTank(item, shippedIds));
 	          if (invalidItem) throw new Error("已损耗、已发货或移缸在途的鱼不能添加维护记录");
 	          const date = normalizeLocalDateTime(recordDate);
@@ -17555,7 +17553,12 @@ async function handleApi(req, res, url) {
 	          if (!text && photos.length === 0 && videos.length === 0) {
 	            throw new Error("请填写记录内容或上传照片/视频");
 	          }
-	          const bucketRecordId = treatmentBucket ? uid("bucket-record") : null;
+	          // One atomic submission, with a separate history group per bucket.
+	          const bucketRecords = new Map();
+	          for (const group of bucketGroups) {
+	            const fields = { bucketRecordId: uid("bucket-record"), bucketRecordScope: group.scope };
+	            for (const id of group.itemIds) bucketRecords.set(id, fields);
+	          }
 	          const products = treatmentBucket ? new Map((state.products ?? []).map(product => [product.id, product.name])) : null;
 	          const records = targetItems.map((item) => ({
 	            id: uid("bio"),
@@ -17563,7 +17566,7 @@ async function handleApi(req, res, url) {
 	            stockItemId: item.id,
 	            ...fishRecordLocation(item),
 	            ...(treatmentBucket ? {
-	              bucketRecordId, bucketRecordKind: treatmentBucket.kind, bucketRecordScope: treatmentBucket.scope,
+	              ...bucketRecords.get(item.id), bucketRecordKind: treatmentBucket.kind,
 	              publicHidden: true, fishCode: item.code, productName: products.get(item.productId),
 	            } : {}),
 	            date,
@@ -17583,7 +17586,7 @@ async function handleApi(req, res, url) {
 	            action: "添加记录",
 	            ...(treatmentBucket ? {
 	              maintenanceSiteIds: [treatmentBucket.siteId],
-	              detail: `治疗桶 ${treatmentBucket.bucketNo} 添加${treatmentBucket.kind}记录 ${targetItems.length} 条（${date}）`,
+	              detail: `治疗桶 ${bucketGroups.map(group => group.bucketNo).join("、")} 添加${treatmentBucket.kind}记录 ${targetItems.length} 条（${date}）`,
 	            } : { detail: `批量添加观察/治疗记录 ${targetItems.length} 条（${date}）` }),
 	          };
 	        } else if (mode === "transferIssue") {

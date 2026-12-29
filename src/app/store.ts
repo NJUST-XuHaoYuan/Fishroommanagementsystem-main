@@ -333,9 +333,16 @@ export type TreatmentBucketTarget = {
   kind: "维护" | "观察";
 };
 
+export type BatchTreatmentTarget = {
+  siteId: string;
+  scope: "batch";
+  kind: "治疗";
+  buckets: (Pick<TreatmentBucketTarget, "bucketNo" | "scope"> & { itemIds: string[] })[];
+};
+
 export type BioRecord = {
   bucketRecordId?: string;
-  bucketRecordKind?: TreatmentBucketTarget["kind"];
+  bucketRecordKind?: TreatmentBucketTarget["kind"] | BatchTreatmentTarget["kind"];
   bucketRecordScope?: TreatmentBucketTarget["scope"];
   id: string;
   /** 仅控制小程序展示，内部记录和附件仍保留。 */
@@ -424,7 +431,7 @@ export type MaintenanceSaveChange =
     }
   | {
       mode: "record";
-      treatmentBucket?: TreatmentBucketTarget;
+      treatmentBucket?: TreatmentBucketTarget | BatchTreatmentTarget;
       clientMutationId: string;
       itemIds: string[];
       expectedItems: MaintenanceStockExpectedSnapshot[];
