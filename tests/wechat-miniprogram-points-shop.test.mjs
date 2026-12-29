@@ -6,6 +6,7 @@ import vm from "node:vm";
 const read = path => readFile(new URL("../wechat-miniprogram/" + path, import.meta.url), "utf8");
 const authSource = await read("utils/customer-auth.js");
 const ticketSource = await read("utils/exchange-tickets.js");
+const cartSource = await read("utils/points-cart.js");
 const walletSource = await read("pages/vouchers/index.js");
 const pageSource = await read("pages/points-shop/index.js");
 const accountSource = await read("pages/account/index.js");
@@ -42,9 +43,11 @@ function harness(source = pageSource, storage = new Map()) {
   vm.runInNewContext(authSource, auth);
   const tickets = { module: { exports: {} }, wx };
   vm.runInNewContext(ticketSource, tickets);
+  const cart = { module: { exports: {} }, wx, require: () => tickets.module.exports };
+  vm.runInNewContext(cartSource, cart);
   const pageContext = {
     wx, Page: value => { pageContext.page = value; },
-    require: name => name.endsWith("/customer-auth") ? auth.module.exports : name.endsWith("/api") ? api : name.endsWith("/exchange-tickets") ? tickets.module.exports : {}
+    require: name => name.endsWith("/customer-auth") ? auth.module.exports : name.endsWith("/api") ? api : name.endsWith("/exchange-tickets") ? tickets.module.exports : name.endsWith("/points-cart") ? cart.module.exports : {}
   };
   vm.runInNewContext(source, pageContext);
   const { page } = pageContext;
@@ -161,6 +164,7 @@ test("confirm spends once and sends no client price or customer details; history
   page.onItemTap(eventFor(product.id));
   assert.equal(page.data.selected.after, "170");
   assert.equal(requests.length, 1);
+  page.onBuyNow();
   const pending = page.onRedeem();
   await page.onRedeem();
   assert.equal(requests.length, 2);
@@ -187,6 +191,7 @@ test("unconfirmed exchanges survive reopening and retry only by explicit confirm
   const session = harness();
   await session.open();
   session.page.onItemTap(eventFor(product.id));
+  session.page.onBuyNow();
   const attempt = session.page.onRedeem();
   const payload = session.requests.at(-1).data;
   session.page.onUnload();
@@ -197,6 +202,7 @@ test("unconfirmed exchanges survive reopening and retry only by explicit confirm
   assert.equal(requests.length, 1);
   assert.equal(page.data.items[0].retry, true);
   page.onItemTap(eventFor(product.id));
+  page.onBuyNow();
   const retry = page.onRedeem();
   assert.deepEqual({ ...requests[1].data }, { ...payload });
   requests[1].fail();
@@ -215,6 +221,7 @@ test("a different binding or revised product cannot reuse an unfinished request;
   const { page, open, requests, reply } = harness();
   await open();
   page.onItemTap(eventFor(product.id));
+  page.onBuyNow();
   const one = page.onRedeem();
   const previous = requests.at(-1).data;
   page.onHide();
@@ -225,6 +232,7 @@ test("a different binding or revised product cannot reuse an unfinished request;
   await open(changed);
   assert.ok(!page.data.items[0].retry);
   page.onItemTap(eventFor(product.id));
+  page.onBuyNow();
   const two = page.onRedeem();
   assert.notEqual(requests.at(-1).data.mutationId, previous.mutationId);
   assert.equal(requests.at(-1).data.bindingKey, changed.bindingKey);
@@ -243,6 +251,7 @@ test("a login switch after viewing a product requires confirmation under the new
   await open();
   page.onItemTap(eventFor(product.id));
   login("B");
+  page.onBuyNow();
   const submitting = page.onRedeem();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(requests.map(request => request.method), ["GET", "GET"]);
@@ -258,6 +267,7 @@ test("if a retry key cannot be persisted no redemption request leaves the device
   await open();
   wx.setStorageSync = () => { throw new Error("quota"); };
   page.onItemTap(eventFor(product.id));
+  page.onBuyNow();
   await page.onRedeem();
   assert.equal(requests.length, 1);
   assert.match(alerts[0], /存储空间/);
@@ -438,6 +448,7 @@ test("specification and quantity use the selected stock, calculated total and a 
   page.onQuantityStep(step(1));
   assert.equal(page.data.selected.cost, "3,600");
   assert.equal(page.data.selected.after, "9,150");
+  page.onBuyNow();
   const submit = page.onRedeem();
   const payload = requests[1].data;
   assert.deepEqual({ ...payload }, { itemId: picture.id, revision: 7, variantName: "大幅", quantity: 2,
@@ -477,6 +488,7 @@ test("an interrupted exchange retains the exact variant and quantity across reop
   session.page.onItemTap(eventFor(picture.id));
   session.page.onVariantTap(variant("大幅"));
   session.page.onQuantityStep(step(1));
+  session.page.onBuyNow();
   const pending = session.page.onRedeem();
   const payload = session.requests.at(-1).data;
   session.page.onUnload();
@@ -489,9 +501,287 @@ test("an interrupted exchange retains the exact variant and quantity across reop
   page.onQuantityStep(step(-1));
   assert.equal(page.data.selected.variantName, "大幅");
   assert.equal(page.data.selected.quantity, 2);
+  page.onBuyNow();
   const retry = page.onRedeem();
   assert.deepEqual({ ...requests[1].data }, { ...payload });
   page.onUnload();
   requests[1].fail();
   await retry;
+});
+
+const mall = { ...listing, cartLimit: 20, points: 7200, items: [picture, product] };
+const event = dataset => ({ currentTarget: { dataset } });
+const edit = (page, action, index = 0) => page.onEditCart(event({ action, index }));
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const postCount = h => h.requests.filter(request => request.method === "POST").length;
+
+test("cart supports mixed products and variants, explicit review, and one scoped checkout", async () => {
+  const h = harness();
+  await h.open(mall);
+  const { page, reply, requests } = h;
+  page.onQuickAdd(eventFor(picture.id));
+  assert.equal(page.data.selected.variantName, "小幅");
+  page.onAddCart();
+  assert.equal(page.data.selected, null);
+  page.onItemTap(eventFor(picture.id));
+  page.onVariantTap(variant("大幅"));
+  page.onQuantityStep(step(1));
+  page.onAddCart();
+  page.onQuickAdd(eventFor(product.id));
+  page.onQuickAdd(eventFor(product.id));
+  page.onQuickAdd(eventFor(product.id));
+  assert.match(h.alerts.at(-1), /最多可加 2/);
+  assert.equal(page.data.cart.count, 5);
+  assert.equal(page.data.cart.rows.length, 3);
+  assert.equal(page.data.cart.total, "4,760");
+  assert.equal(postCount(h), 0);
+  page.onTabTap(event({ tab: "cart" }));
+  edit(page, "minus", 2);
+  assert.equal(page.data.cart.quantity, 4);
+  edit(page, "all");
+  assert.equal(page.data.cart.quantity, 0);
+  page.onCartCheckout();
+  assert.equal(page.data.review, null);
+  edit(page, "all");
+  edit(page, "check", 0);
+  page.onCartCheckout();
+  assert.equal(page.data.review.quantity, 3);
+  assert.equal(page.data.review.total, "3,780");
+  assert.equal(page.data.review.after, "3,420");
+  page.onCloseReview();
+  await page.onRedeem();
+  assert.equal(postCount(h), 0);
+  page.onCartCheckout();
+  edit(page, "remove", 2);
+  page.onTabTap(event({ tab: "records" }));
+  assert.equal(page.data.tab, "cart");
+  const done = page.onRedeem();
+  await page.onRedeem();
+  assert.equal(postCount(h), 1);
+  const body = structuredClone(requests.at(-1).data);
+  assert.match(body.mutationId, /^[a-z0-9-]{24,64}$/);
+  assert.deepEqual(body, { mutationId: body.mutationId, memberNo: mall.memberNo, bindingKey: mall.bindingKey,
+    lines: [
+      { itemId: picture.id, quantity: 2, variantName: "大幅", revision: picture.revision },
+      { itemId: product.id, quantity: 1, revision: product.revision }
+    ] });
+  const redemptions = [
+    { ...exchanged, itemId: picture.id, itemName: "摄影画 · 大幅 × 2", quantity: 2, variantName: "大幅", points: 3600 },
+    { ...exchanged, id: id(9), quantity: 1 }
+  ];
+  reply({ redemptions, points: 3420 });
+  await tick();
+  reply({ ...mall, points: 3420, redemptions, items: [{ ...picture, revision: 8 }, product] });
+  await done;
+  assert.equal(page.data.points, "3,420");
+  assert.equal(page.data.tab, "records");
+  assert.equal(page.data.records.length, 2);
+  assert.equal(page.data.cart.count, 1);
+  assert.equal(page.data.cart.rows[0].variantName, "小幅");
+  assert.equal(page.data.cart.quantity, 0);
+  page.onStatus(event({ status: "fulfilled" }));
+  assert.equal(page.data.records.length, 0);
+  page.onStatus(event({ status: "pending" }));
+  assert.equal(page.data.records.length, 2);
+});
+
+test("the cart persists references only, clears stale selections, isolates bindings and excludes vouchers", async () => {
+  const h = harness();
+  await h.open(mall);
+  const { page, storage } = h;
+  page.onQuickAdd(eventFor(product.id));
+  page.onQuickAdd(eventFor(picture.id));
+  page.onAddCart();
+  const key = page.context.cartKey;
+  assert.deepEqual(storage.get(key).rows, [
+    { itemId: product.id, quantity: 1, checked: true, revision: product.revision },
+    { itemId: picture.id, quantity: 1, checked: true, revision: picture.revision, variantName: "小幅" }
+  ]);
+  page.onHide();
+  assert.equal(page.data.cart, null);
+  await h.open({ ...mall, bindingKey: "b".repeat(64) });
+  assert.equal(page.data.cart.count, 0);
+  await h.open({ ...mall, items: [voucher, { ...product, revision: 9, points: 400 }] });
+  assert.equal(page.data.items.length, 1);
+  assert.equal(page.data.cart.quantity, 0);
+  assert.equal(page.data.cart.rows[0].changed, true);
+  assert.equal(page.data.cart.rows[0].unitCost, "400");
+  assert.equal(page.data.cart.rows[1].reason, "已下架");
+  edit(page, "all");
+  assert.equal(page.data.cart.total, "400");
+  edit(page, "remove", 1);
+  edit(page, "remove", 0);
+  assert.equal(storage.has(key), false);
+  assert.equal(postCount(h), 0);
+});
+
+test("stale stock, insufficient points and a combined total over the cap cannot reach confirmation", async () => {
+  const h = harness();
+  const { page } = h;
+  await h.open({ ...mall, points: 10, cartLimit: 1 });
+  page.onQuickAdd(eventFor(product.id));
+  page.onQuickAdd(eventFor(picture.id));
+  page.onAddCart();
+  assert.match(h.alerts.at(-1), /已满/);
+  page.onCloseItem();
+  assert.equal(page.data.cart.blocked, "还差 170 积分");
+  page.onCartCheckout();
+  assert.equal(page.data.review, null);
+  edit(page, "plus");
+  await h.open({ ...mall, items: [{ ...product, stock: 1, revision: 8 }] });
+  assert.match(page.data.cart.rows[0].reason, /最多可兑 1/);
+  assert.equal(page.data.cart.quantity, 0);
+  edit(page, "minus");
+  edit(page, "check");
+  assert.equal(page.data.cart.quantity, 1);
+  await h.open({ ...mall, points: 2000000, items: [{ ...product, revision: 9, points: 999999 }, picture] });
+  page.onQuickAdd(eventFor(picture.id));
+  page.onAddCart();
+  edit(page, "all");
+  page.onCartCheckout();
+  assert.match(page.data.cart.blocked, /100 万积分/);
+  assert.equal(page.data.review, null);
+  assert.equal(postCount(h), 0);
+});
+
+test("a lost response restores the exact cart intent and reconciles it once, including after leaving the app", async () => {
+  const h = harness();
+  await h.open(mall);
+  h.page.onQuickAdd(eventFor(product.id));
+  h.page.onCartCheckout();
+  const first = h.page.onRedeem();
+  const original = structuredClone(h.requests.at(-1).data);
+  h.page.onUnload();
+  h.requests.at(-1).fail();
+  await first;
+  const second = harness(pageSource, h.storage);
+  await second.open(mall);
+  const { page, requests } = second;
+  assert.equal(page.data.cart.retry, true);
+  edit(page, "remove");
+  assert.equal(page.data.cart.count, 1);
+  page.onItemTap(eventFor(product.id));
+  page.onBuyNow();
+  assert.equal(page.data.review, null);
+  page.onViewCart();
+  assert.equal(postCount(second), 0);
+  page.onCartCheckout();
+  const again = page.onRedeem();
+  assert.deepEqual(structuredClone(requests.at(-1).data), original);
+  second.reply({ redemptions: [] });
+  await tick();
+  second.reply({ ...mall, redemptions: [{ ...exchanged, quantity: 1, mutationId: original.mutationId + ":0" }] });
+  await again;
+  assert.equal(page.data.cart.retry, false);
+  assert.equal(page.data.cart.count, 0);
+  assert.equal(page.data.tab, "records");
+  assert.equal(postCount(second), 1);
+  assert.match(page.data.notice, /上次/);
+});
+
+test("definitive conflicts keep products and re-check revisions, session swaps never submit the old cart", async () => {
+  const h = harness();
+  await h.open(mall);
+  const { page, reply } = h;
+  page.onQuickAdd(eventFor(product.id));
+  page.onCartCheckout();
+  const rejected = page.onRedeem();
+  reply({ error: "库存已变化" }, 409);
+  await tick();
+  reply({ ...mall, items: [{ ...product, revision: 8, stock: 1 }] });
+  await rejected;
+  assert.match(page.data.notice, /更新|库存/);
+  assert.equal(page.data.cart.retry, false);
+  assert.equal(page.data.cart.count, 1);
+  assert.equal(page.data.cart.quantity, 0);
+  edit(page, "check");
+  page.onCartCheckout();
+  h.login("B");
+  const changed = page.onRedeem();
+  await tick();
+  assert.equal(postCount(h), 1);
+  reply({ ...mall, bindingKey: "b".repeat(64) });
+  await changed;
+  assert.equal(page.data.cart.count, 0);
+  assert.match(page.data.notice, /账号已变更/);
+});
+
+test("no cart requests on failed local writes, changed checkout rows, corrupt storage, or an older server", async () => {
+  const h = harness();
+  await h.open(listing);
+  const { page, storage, wx } = h;
+  assert.equal(page.data.cart, null);
+  page.onCartCheckout();
+  assert.equal(page.data.review, null);
+  page.onItemTap(eventFor(product.id));
+  await page.onRedeem();
+  assert.equal(postCount(h), 0);
+  page.onBuyNow();
+  assert.equal(page.data.review.total, "180");
+  await h.open(mall);
+  const key = page.context.cartKey;
+  page.onQuickAdd(eventFor(product.id));
+  page.onCartCheckout();
+  storage.get(key).rows[0].quantity = 2;
+  const out = page.onRedeem();
+  h.reply(mall);
+  await out;
+  assert.equal(page.data.cart.quantity, 2);
+  assert.equal(postCount(h), 0);
+  page.onCartCheckout();
+  wx.setStorageSync = () => { throw Error("storage full"); };
+  const failure = page.onRedeem();
+  h.reply(mall);
+  await failure;
+  assert.equal(postCount(h), 0);
+  storage.set(key, { rows: [{ itemId: product.id, revision: 1, quantity: -10 }], pending: null });
+  await h.open({ ...mall, redemptions: [exchanged] });
+  assert.match(page.data.cartError, /读取异常/);
+  assert.equal(page.data.cart, null);
+  assert.equal(page.data.records.length, 1);
+  page.onItemTap(eventFor(product.id));
+  page.onBuyNow();
+  assert.equal(page.data.review, null);
+  assert.equal(postCount(h), 0);
+});
+
+test("in-stock prices determine sort order, search remains active and image fallback is shared by all views", async () => {
+  const h = harness();
+  const { page } = h;
+  await h.open(mall);
+  page.onSort();
+  assert.equal(page.data.items[0].id, product.id);
+  page.onSort();
+  assert.equal(page.data.items[0].id, picture.id);
+  page.onSearch(input("手册"));
+  page.onDefaultSort();
+  assert.equal(page.data.items.length, 1);
+  page.onQuickAdd(eventFor(product.id));
+  page.onCartCheckout();
+  page.onImageError(eventFor(product.id));
+  assert.equal(page.data.cart.rows[0].image, "");
+  assert.equal(page.data.review.rows[0].image, "");
+  page.onCloseReview();
+  page.onResetFilters();
+  assert.equal(page.data.items[1].image, "");
+  assert.equal(postCount(h), 0);
+});
+
+test("an interrupted order with a now-insufficient balance never blocks future cart edits", async () => {
+  const h = harness();
+  await h.open(mall);
+  h.page.onQuickAdd(eventFor(product.id));
+  h.page.onCartCheckout();
+  const first = h.page.onRedeem();
+  h.page.onUnload();
+  h.requests.at(-1).fail();
+  await first;
+  const next = harness(pageSource, h.storage);
+  await next.open({ ...mall, points: 0 });
+  assert.equal(next.page.data.cart.retry, false);
+  assert.equal(next.page.data.cart.quantity, 0);
+  assert.match(next.page.data.notice, /核对/);
+  edit(next.page, "remove");
+  assert.equal(next.page.data.cart.count, 0);
+  assert.equal(postCount(next), 0);
 });

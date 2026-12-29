@@ -19,10 +19,14 @@ function clearTicket(key, ticket) {
   } catch (_) {}
 }
 
-function newTicket(item) {
+function newMutationId() {
   const random = () => Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, "0");
+  return Date.now().toString(36) + "-" + random() + random() + random();
+}
+
+function newTicket(item) {
   return {
-    itemId: item.id, revision: item.revision, mutationId: Date.now().toString(36) + "-" + random() + random() + random(),
+    itemId: item.id, revision: item.revision, mutationId: newMutationId(),
     ...(item.voucherAmount ? { voucherAmount: item.voucherAmount } : {}),
     ...(item.variantName ? { variantName: item.variantName } : {}),
     ...(item.quantity > 1 ? { quantity: item.quantity } : {})
@@ -34,4 +38,4 @@ function newTicket(item) {
 function saveTicket(key, ticket) {
   wx.setStorageSync(key, [...readTickets(key).filter(t => t.itemId !== ticket.itemId), ticket]);
 }
-module.exports = { readTickets, newTicket, clearTicket, saveTicket, validId, integer };
+module.exports = { readTickets, newTicket, newMutationId, clearTicket, saveTicket, validId, integer };

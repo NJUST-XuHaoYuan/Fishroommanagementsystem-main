@@ -232,8 +232,7 @@
   gap: 12px;
 }
 
-.membership-reference,
-.member-balance {
+.membership-reference {
   padding: 14px 16px;
   border-radius: var(--radius);
   background: var(--brand-soft);
@@ -259,8 +258,7 @@
   line-height: 20px;
 }
 
-.membership-reference .service-label,
-.member-number .service-label { color: var(--brand-dark); }
+.membership-reference .service-label { color: var(--brand-dark); }
 
 .account-page .account-copy {
   display: flex;
@@ -286,67 +284,73 @@
   color: var(--surface);
 }
 
-.member-number .account-copy {
-  border: 1px solid var(--brand-border);
-  background: var(--surface);
-  color: var(--brand);
-}
-
 .account-copy.button-hover { background: var(--brand-dark); color: var(--surface); }
 
-.points-summary {
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  font-size: 15px;
-  font-weight: 500;
+/* A single pass, with the balance printed above the two shopping shortcuts. */
+.member-balance { overflow: hidden; border-radius: 16px; background: var(--brand-soft); }
+.member-card {
+  position: relative;
+  overflow: hidden;
+  padding: 6px 18px 17px;
+  background: var(--engraving);
+  color: var(--surface);
 }
-
+.member-card::before, .member-card::after {
+  position: absolute;
+  content: "";
+  pointer-events: none;
+  inset: 0;
+}
+.member-card::before {
+  background: repeating-radial-gradient(ellipse 58% 126% at 112% 148%, transparent 0 5px, rgba(166,199,246,.22) 5.5px 6px, transparent 6.5px 8px);
+  mask-image: linear-gradient(104deg, transparent 18%, #000 95%);
+}
+.member-card::after {
+  background: repeating-radial-gradient(ellipse 62% 114% at 73% 158%, transparent 0 6px, rgba(168,205,255,.15) 6.5px 7px, transparent 7.5px 9px);
+  mask-image: linear-gradient(18deg, transparent 28%, #000 96%);
+}
+.member-card > view { position: relative; z-index: 1; }
+.number-line, .stored-balance { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 13px; color: #d7e5fc; }
+.number-line text + text { color: var(--surface); font-size: 15px; font-weight: 550; letter-spacing: .65px; }
+.member-card .copy-number, .member-card .ledger-link {
+  display: flex; align-items: center; justify-content: center; gap: 5px; flex: none;
+  width: auto; min-height: 44px; margin: 0; padding: 0; min-width: 44px;
+  color: var(--surface); line-height: 20px; font-size: 13px; font-weight: 500;
+}
+.copy-number image { width: 15px; height: 15px; }
+.member-card .button-hover { opacity: .7; }
+.stored-balance { margin: 0 0 8px; }
+.stored-amount { color: var(--surface); font-weight: 600; font-size: 17px; overflow-wrap: anywhere; }
+.points-summary { margin-top: 9px; align-items: flex-end; }
+.balance-figure { min-width: 0; }
+.points-summary.long-number { flex-wrap: wrap; gap: 0; }
+.long-number .balance-figure { width: 100%; }
+.long-number .ledger-link { margin-left: auto; }
+.balance-caption { font-size: 13px; line-height: 20px; color: #d7e5fc; }
 .points-total {
-  font-size: 25px;
-  font-weight: 700;
-  line-height: 34px;
+  margin-top: 3px; font-size: clamp(16px, min(9.2vw, calc(74vw / var(--digits)), calc(444px / var(--digits))), 38px);
+  font-weight: 650; line-height: 1.16; font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-
-.stored-balance { margin-bottom: 6px; }
-.stored-balance .points-total { margin-left: auto; }
-.member-links {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 12px -8px -8px; padding-top: 6px; border-top: 1px solid var(--brand-border);
-}
+.points-total text { display: inline-block; font-size: 14px; font-weight: 500; }
+.member-card .ledger-link { font-size: 14px; gap: 8px; margin-bottom: -3px; }
+.ledger-link .row-arrow { color: inherit; }
+.member-links { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
 .member-links .shop-link {
-  display: flex; flex-direction: column; gap: 4px; position: relative;
-  align-items: center; justify-content: center; padding: 7px 0;
-  margin: 0; width: 100%; min-height: 60px;
-  line-height: 21px; color: var(--brand-dark); font-weight: 600; font-size: 15px;
+  position: relative; display: flex; align-items: center; padding: 0 17px; gap: 9px;
+  width: 100%; min-height: 58px; margin: 0;
+  color: var(--engraving); font-weight: 600; font-size: 15px; line-height: 22px;
 }
 .member-links .shop-link + .shop-link::before {
-  content: ""; position: absolute; left: 0; height: 24px; background: var(--brand-border); width: 1px;
+  content: ""; position: absolute; left: 0; height: 20px; background: var(--brand-border); width: 1px;
 }
+.shop-link text { white-space: nowrap; }
+.shop-link image { width: 21px; height: 21px; }
+.shop-link .row-arrow { width: 7px; height: 7px; flex-basis: 7px; color: var(--brand); }
 .shop-link.button-hover { background: var(--brand-border); }
-.link-symbol { position: relative; width: 100%; display: flex; align-items: center; justify-content: center; height: 21px; }
 .wallet-count {
-  position: absolute; left: calc(50% + 10px); top: -4px; min-width: 17px; padding: 0 4px;
-  font-size: 12px; line-height: 17px; border-radius: 10px; background: var(--brand); color: white;
-}
-.record-symbol { position: relative; width: 15px; height: 18px; border: 1.5px solid var(--brand); border-radius: 3px; }
-.record-symbol::before {
-  content: ""; position: absolute; top: 4px; left: 2.5px; right: 2.5px; height: 3px;
-  border-top: 1.5px solid var(--brand); border-bottom: 1.5px solid var(--brand);
-}
-.bag-symbol, .ticket-symbol {
-  position: relative; color: var(--brand); width: 17px; height: 14px;
-  border: 1.5px solid currentColor; border-radius: 3px;
-}
-.bag-symbol { margin-top: 3px; }
-.bag-symbol::before {
-  content: ""; position: absolute; width: 6px; height: 5px; left: 50%; transform: translateX(-50%);
-  top: -5px; border: 1.5px solid currentColor; border-bottom: none; border-radius: 5px 5px 0 0;
-}
-.ticket-symbol { width: 19px; height: 13px; }
-.ticket-symbol::before { content: ""; position: absolute; top: 1px; bottom: 1px; right: 4px; border-right: 1px dashed currentColor; }
-@media (max-width: 359px) {
-  .member-links .shop-link { gap: 5px; font-size: 14px; }
+  min-width: 18px; padding: 0 5px; margin-left: -4px; border-radius: 9px;
+  font-size: 12px; line-height: 18px; background: var(--brand); color: var(--surface);
 }
 
 .points-heading {
@@ -357,12 +361,6 @@
   line-height: 24px;
 }
 
-.member-number {
-  padding-bottom: 12px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--brand-border);
-}
-.member-number .membership-reference-value { font-size: 20px; letter-spacing: 0.5px; }
 .profile-section { margin-top: 12px; }
 .profile-heading { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
 .profile-heading .points-heading { margin-top: 0; }
@@ -399,40 +397,42 @@
 .profile-input:focus, .profile-input:focus-within { border-color: var(--brand); background: var(--surface); }
 .profile-note { margin: 8px 0; color: var(--ink-soft); font-size: 14px; line-height: 22px; }
 
-.daily { padding: 21px 0 18px; border-bottom: 1px solid var(--line-soft); }
-.daily-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.daily { padding: 21px 0 20px; border-bottom: 1px solid var(--line-soft); }
+.daily-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .daily-copy { min-width: 0; }
 .daily-title { font-size: 17px; font-weight: 650; line-height: 24px; }
-.streak { display: inline-block; margin-left: 10px; color: var(--brand); font-size: 13px; font-weight: 500; }
+.streak { display: inline-block; margin-left: 9px; color: var(--brand); font-size: 13px; font-weight: 500; }
 .daily-hint { color: var(--muted); margin-top: 3px; font-size: 13px; line-height: 20px; }
 .daily .claim, .claimed {
   display: flex; justify-content: center; align-items: center;
-  flex: 0 0 auto; width: auto; min-width: 108px; min-height: 44px;
-  margin: 0; padding: 0 12px; border-radius: 10px;
+  flex: none; width: auto; min-height: 44px; margin: 0;
   font-size: 15px; font-weight: 600; line-height: 22px;
 }
-.daily .claim { background: var(--brand-dark); color: var(--surface); }
+.daily .claim { padding: 0 17px; border-radius: 22px; background: var(--brand-dark); color: var(--surface); }
 .daily .claim.button-hover { background: var(--brand); }
 .daily .claim[disabled] { background: var(--surface-soft); color: var(--muted); }
-.claimed { gap: 5px; background: var(--brand-soft); color: var(--brand-dark); font-size: 14px; }
-.reward-track { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 15px 0 0; }
-.reward-step { position: relative; text-align: center; color: var(--muted); }
-.reward-step + .reward-step::before {
-  content: ""; position: absolute; width: calc(100% - 35px); right: calc(50% + 17.5px); top: 17px; height: 1px; background: var(--line);
+.claimed { gap: 5px; color: var(--brand); font-size: 14px; }
+.stamp-tick { width: 12px; height: 7px; border: solid currentColor; border-width: 0 0 2px 2px; transform: rotate(-45deg); margin: -3px 2px 0 0; }
+.reward-track { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); margin-top: 14px; gap: 6px; }
+.reward-step {
+  padding: 9px 0 8px; text-align: center; color: var(--muted);
+  border-radius: 10px; background: var(--surface-soft); line-height: 18px; font-size: 12px;
 }
-.reward-step.earned::before, .reward-step.today::before { background: var(--brand); }
-.reward-value {
-  position: relative; display: flex; align-items: center; justify-content: center;
-  width: 35px; height: 35px; margin: auto; border-radius: 50%;
-  color: var(--ink-soft); background: var(--surface-soft); font-size: 14px; font-weight: 600;
-}
-.reward-step.today .reward-value { color: var(--brand); border: 1.5px solid var(--brand); background: var(--surface); }
-.reward-step.earned .reward-value { color: var(--surface); background: var(--brand); }
-.reward-label { display: block; margin-top: 6px; font-size: 12px; line-height: 17px; }
-.today .reward-label, .earned .reward-label { color: var(--brand-dark); font-weight: 550; }
-@media (max-width: 359px) {
-  .streak { margin-left: 7px; }
-  .daily .claim, .claimed { padding: 0 9px; min-width: 101px; font-size: 14px; }
+.reward-value { margin-top: 3px; font-size: 17px; line-height: 23px; font-weight: 650; color: var(--ink-soft); }
+.reward-step.today { color: var(--brand-dark); background: var(--brand-soft); box-shadow: inset 0 0 0 1.5px var(--brand); }
+.reward-step.earned { background: var(--brand); color: var(--surface); }
+.earned .reward-value, .today .reward-value { color: inherit; }
+@media (max-width: 365px) {
+  .member-card { padding: 5px 14px 15px; }
+  .member-links .shop-link { gap: 6px; padding: 0 11px; font-size: 14px; min-height: 54px; }
+  .shop-link image { width: 19px; height: 19px; }
+  .wallet-count { margin-left: -2px; padding: 0 4px; }
+  .wallet-count + .row-arrow { display: none; }
+  .reward-label { letter-spacing: -.3px; }
+  .streak { margin-left: 6px; }
+  .daily .claim { padding: 0 13px; font-size: 14px; }
+  .reward-track { gap: 4px; }
+  .reward-value { font-size: 16px; }
 }
 
 .account-actions {
@@ -463,8 +463,6 @@
 .service-id { color: var(--brand-dark); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; word-break: break-all; }
 
 @media (max-width: 359px) {
-  .member-balance,
   .membership-reference { gap: 8px; padding: 12px; }
-  .member-number .membership-reference-value { font-size: 18px; }
   .membership-reference-value { font-size: 15px; }
 }

@@ -1009,3 +1009,116 @@ test("daily check-in: verified membership and paginated history on real PostgreS
       assert.equal((await claim(payload(current), token)).body.credited, 1);
     });
   });
+
+test("points cart: one atomic purchase, separate fulfillment and refunds", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const s = await startFixture(t);
+  const staff = s.tokens["pricing-admin"], token = await s.tokenFor("automatic"), another = await s.tokenFor("legacy");
+  const path = "/api/customers/points-shop", shop = "/api/mini/points-shop";
+  const get = async (endpoint = shop, identity = token) => {
+    const r = await s.request(endpoint, { token: identity }); ok(r); return r.body;
+  };
+  const pay = (body, identity = token) => s.request(shop + "/redeem", { body, token: identity });
+  const publish = async values => ok(await s.request(path + "/items", { token: staff, body: {
+    name: "观察册", description: "", enabled: true, mutationId: randomUUID(), stock: 6, sortOrder: 0, points: 4, ...values,
+  } }));
+  const review = (id, action) => s.request(path + "/redemptions/" + id + "/review",
+    { token: staff, body: { action, note: "测试" } });
+  await publish({ variants: [{ name: "蓝", points: 4, stock: 4 }, { name: "白", points: 7, stock: 2 }] });
+  await publish({ name: "明信片", points: 3, sortOrder: 1 });
+  await publish({ name: "水族画册", points: 118, sortOrder: 2 });
+  await publish({ name: "大型鱼缸", points: 600000, sortOrder: 3 });
+  await s.pool.query(await readFile(new URL("../scripts/publish-points-voucher.sql", import.meta.url), "utf8"));
+  const original = await get();
+  assert.equal(original.points, 118);
+  assert.equal(original.cartLimit, 20);
+  const { memberNo, bindingKey } = original;
+  const line = ({ id, revision }, quantity = 1, variantName) =>
+    ({ itemId: id, revision, quantity, ...(variantName ? { variantName } : {}) });
+  const intent = (lines, extra = {}) => ({ mutationId: randomUUID(), memberNo, bindingKey, lines, ...extra });
+  const [book, card, album, tank] = original.items;
+  const lines = [line(book, 2, "蓝"), line(book, 1, "白"), line(card, 3)];
+  const selection = () => get().then(r => r.items.map(item => [item.revision, item.stock, item.variants?.map(v => v.stock)]));
+  const before = await selection();
+  await t.test("no price, mixed voucher, duplicate SKU, stale line, partial stock or partial debit", async () => {
+    const wallet = await get("/api/mini/vouchers");
+    for (const invalid of [[], {}, null, Array(21).fill(lines[0]), [null], [...lines, lines[1]],
+      [...lines, { ...line(album), points: 0 }], [{ ...line(card), quantity: 0 }],
+      [{ ...line(wallet.items[0]), voucherAmount: 10 }], [line(tank, 2)]]) {
+      status(await pay(intent(invalid)), 400);
+    }
+    status(await pay(intent(lines, { points: 1 })), 400);
+    status(await pay(intent(lines), another), 409);
+    status(await pay(intent(lines), staff), 401);
+    status(await s.request("/api/mini/vouchers/redeem", { body: intent(lines), token }), 400);
+    for (const invalid of [[line(card), line(wallet.items[0])], [line(card), line(album)],
+      [line(card), line(book, 3, "白")], [line(card), line(book, 1, "红")],
+      [line(card), { ...lines[1], revision: 99 }]]) status(await pay(intent(invalid)), 409);
+    assert.deepEqual(await selection(), before);
+    assert.deepEqual(await get(), original);
+    assert.deepEqual(await get("/api/mini/vouchers"), wallet);
+  });
+  await t.test("commit failure on a later item rolls back all other goods, points and history", async () => {
+    await s.pool.query(`CREATE FUNCTION abort_cart() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN IF NEW.variant_name='白' THEN RAISE EXCEPTION 'cart internal info'; END IF; RETURN NEW; END; $$;
+       CREATE CONSTRAINT TRIGGER abort_cart AFTER INSERT ON mini_points_redemptions
+       DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION abort_cart()`);
+    const r = await pay(intent(lines));
+    status(r, 503);
+    assert.doesNotMatch(JSON.stringify(r.body), /cart internal info/);
+    await s.pool.query("DROP TRIGGER abort_cart ON mini_points_redemptions");
+    assert.deepEqual(await get(), original);
+  });
+  const order = intent(lines);
+  let receipts;
+  await t.test("concurrent checkout retries spend once and cannot be reordered, truncated or converted to single", async () => {
+    const [a, b] = await s.whileLocked([() => pay(order), () => pay(order)]);
+    ok(a); ok(b);
+    assert.deepEqual(a.body, b.body);
+    assert.equal(a.body.points, 94);
+    receipts = a.body.redemptions;
+    assert.deepEqual(receipts.map(r => [r.points, r.quantity, r.status]), [[8, 2, "pending"], [7, 1, "pending"], [9, 3, "pending"]]);
+    assert.deepEqual((await selection()).slice(0, 2), [[2, 3, [2, 1]], [2, 3, undefined]]);
+    const active = await get();
+    assert.equal(active.redemptions.length, 3);
+    assert.ok(active.redemptions.every(r => r.mutationId.startsWith(order.mutationId + ":")));
+    assert.equal((await get(path, staff)).redemptions.length, 3);
+    assert.equal((await s.detail("automatic")).body.member.points, 94);
+    assert.equal((await get("/api/mini/membership")).membership.points, 94);
+    assert.equal((await get("/api/mini/points-history?direction=out")).entries.length, 3);
+    assert.equal((await get(shop, another)).redemptions.length, 0);
+    for (const changed of [lines.slice(0, 1), lines.slice().reverse(), [...lines, line(album)]]) {
+      status(await pay({ ...order, lines: changed }), 409);
+    }
+    status(await pay({ mutationId: order.mutationId, memberNo, bindingKey, ...lines[0] }), 409);
+    status(await pay(intent(lines)), 409);
+    assert.deepEqual(await get(), active);
+  });
+  await t.test("one line cancels exactly once and another can be fulfilled, with no second spend on retry", async () => {
+    ok(await review(receipts[1].id, "cancelled"));
+    ok(await review(receipts[1].id, "cancelled"));
+    ok(await review(receipts[0].id, "fulfilled"));
+    status(await review(receipts[0].id, "cancelled"), 409);
+    const retry = await pay(order); ok(retry);
+    assert.equal(retry.body.points, 101);
+    assert.deepEqual(retry.body.redemptions.map(r => r.status), ["fulfilled", "cancelled", "pending"]);
+    assert.deepEqual((await selection())[0], [3, 4, [2, 2]]);
+  });
+  await t.test("competing carts cannot oversell, and revoked sessions cannot re-submit", async () => {
+    const [book, card] = (await get()).items;
+    const makeOrder = () => intent([line(book, 2, "蓝"), line(card, 2)]);
+    const results = await s.whileLocked([() => pay(makeOrder()), () => pay(makeOrder())]);
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+    assert.deepEqual((await selection()).slice(0, 2), [[4, 2, [0, 2]], [3, 1, undefined]]);
+    const latest = await get();
+    assert.equal(latest.points, 87);
+    const request = intent([line(latest.items[1])]);
+    const [revoked] = await s.whileLocked([() => pay(request)], async state => {
+      await s.pool.query("DELETE FROM mini_customer_sessions WHERE customer_id=$1", [s.memberIds.automatic]);
+      return state;
+    });
+    status(revoked, 401);
+    assert.equal((await s.detail("automatic")).body.member.points, 87);
+  });
+});

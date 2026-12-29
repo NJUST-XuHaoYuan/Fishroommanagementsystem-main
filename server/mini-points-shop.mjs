@@ -179,6 +179,47 @@ function normalizeRedemption(body) {
   return { ...body, quantity };
 }
 
+// The legacy single-item and wallet requests keep their wire format. A basket
+// cannot contain a voucher, a duplicate SKU or a client-supplied price.
+const CART_LIMIT = 20;
+function normalizeCheckout(body, wallet) {
+  if (body?.lines === undefined) {
+    const line = normalizeRedemption(body);
+    if ((line.voucherAmount !== undefined) !== wallet) {
+      fail(409, wallet ? "请选择一种抵扣券面额" : "抵扣券已移至「我的券包」，请更新小程序后兑换");
+    }
+    return { ...line, cart: false, lines: [line] };
+  }
+  fields(body, ["lines", "mutationId", "memberNo", "bindingKey"]);
+  const { mutationId, memberNo, bindingKey } = body;
+  if (wallet || !Array.isArray(body.lines) || !inRange(body.lines.length, 1, CART_LIMIT)) {
+    fail(400, "购物车一次可结算 1 至 " + CART_LIMIT + " 种商品规格");
+  }
+  const seen = new Set();
+  const lines = body.lines.map(value => {
+    fields(value, ["itemId", "revision", "variantName", "quantity"]);
+    const line = normalizeRedemption({ ...value, mutationId, memberNo, bindingKey });
+    const key = JSON.stringify([line.itemId, line.variantName]);
+    if (seen.has(key)) fail(400, "相同商品规格请合并数量");
+    seen.add(key);
+    return line;
+  });
+  return { mutationId, memberNo, bindingKey, cart: true, lines };
+}
+
+// Colons are not valid in a single redemption key. Probe all possible slots,
+// even if a retry asks for fewer lines, to detect truncated/reordered replays.
+function cartKeys(id) {
+  return Array.from({ length: CART_LIMIT }, (_, i) => id + ":" + i);
+}
+
+function samePurchase(row, line, customerId, memberNo) {
+  return row && row.customer_id === customerId && row.member_no === memberNo &&
+    row.item_id === line.itemId && row.item_revision === line.revision &&
+    row.quantity === line.quantity && row.variant_name === (line.variantName ?? null) &&
+    row.voucher_amount === (line.voucherAmount ?? null);
+}
+
 // Default instructions are part of the wallet UI. Preserve staff-authored notes only.
 const voucherBoilerplate = new Set([
   "确认后扣除积分，客服将与你确认发放。",
@@ -278,23 +319,90 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     return { customerId: record.customer_id, memberNo, bindingKey, bindingRevision: record.binding_revision };
   }
 
-  // Called with the item locked, for both reservations and cancellations.
-  async function changeStock(client, item, variantName, delta) {
+  // Update the locked snapshot in memory. A checkout can include several
+  // variants of the same product; persist its combined change only once.
+  function adjustStock(item, variantName, delta) {
     const variant = item.variants?.find(v => v.name === variantName);
     if (item.variants ? !variant : variantName != null) fail(409, "商品规格有变化，请刷新后重新选择");
     if (item.stock + delta < 0 || (variant && variant.stock + delta < 0)) fail(409, "所选商品或规格库存不足");
     if (variant) variant.stock += delta;
-    await client.query(`UPDATE mini_points_shop_items SET stock=stock+$3, variants=$4, revision=revision+1
-      WHERE state_id=$1 AND id=$2`, [stateId, item.id, delta, item.variants ? JSON.stringify(item.variants) : null]);
+    item.stock += delta;
+    return variant?.points ?? item.points;
+  }
+
+  async function persistStock(client, item) {
+    await client.query(`UPDATE mini_points_shop_items SET stock=$3, variants=$4, revision=revision+1
+      WHERE state_id=$1 AND id=$2`, [stateId, item.id, item.stock, item.variants ? JSON.stringify(item.variants) : null]);
+  }
+
+  async function checkout(client, request, memberInfo, points, wallet) {
+    const { customerId, memberNo, bindingRevision } = memberInfo;
+    const slots = cartKeys(request.mutationId);
+    const candidates = [request.mutationId, ...slots];
+    const keys = request.cart ? slots.slice(0, request.lines.length) : [request.mutationId];
+    const { rows: prior } = await client.query(`SELECT * FROM mini_points_redemptions
+      WHERE state_id=$1 AND mutation_id=ANY($2::text[])`, [stateId, candidates]);
+    const result = (rows, points) => request.cart
+      ? { redemptions: rows.map(redemption), points } : { redemption: redemption(rows[0]), points };
+    if (prior.length) {
+      const receipts = new Map(prior.map(row => [row.mutation_id, row]));
+      const ordered = keys.map(key => receipts.get(key));
+      if (prior.length !== keys.length ||
+          !ordered.every((row, i) => samePurchase(row, request.lines[i], customerId, memberNo))) {
+        fail(409, "兑换请求已变更，请刷新记录");
+      }
+      return result(ordered, points);
+    }
+
+    const ids = [...new Set(request.lines.map(line => line.itemId))];
+    const { rows: locked } = await client.query(`SELECT id,name,points,revision,stock,voucher_amounts,variants
+      FROM mini_points_shop_items WHERE state_id=$1 AND enabled AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+    [stateId, ids]);
+    const byId = new Map(locked.map(item => [item.id, item]));
+    let total = 0;
+    const entries = request.lines.map((line, index) => {
+      const item = byId.get(line.itemId);
+      if (!item) fail(409, wallet ? "抵扣券暂未开放兑换" : "商品已下架，请刷新商城");
+      if (!item.stock) fail(409, "商品已兑完");
+      if (item.revision !== line.revision) fail(409, "商品信息或库存已更新，请重新确认");
+      const { voucherAmount: amount, variantName, quantity } = line;
+      if (item.voucher_amounts ? !item.voucher_amounts.includes(amount) : amount !== undefined) {
+        fail(409, "请刷新后重新选择商品或抵扣券面额");
+      }
+      const unitPrice = adjustStock(item, variantName, -quantity);
+      const cost = quantity * (amount ? amount * POINTS_PER_YUAN : unitPrice);
+      total += cost;
+      const option = amount ? amount + " 元" : variantName;
+      const name = item.name + (option ? " · " + option : "") + (quantity > 1 ? " × " + quantity : "");
+      return { id: randomUUID(), key: keys[index], itemId: item.id, name, revision: item.revision,
+        cost, amount: amount ?? null, variant: variantName ?? null, quantity };
+    });
+    if (total > MAX_UNITS) fail(400, "单次兑换不能超过 100 万积分，请减少数量");
+    if (points < total) fail(409, "可用积分不足，请刷新后查看");
+
+    // Existing staff actions continue to fulfill or cancel each SKU independently.
+    // A failed line, write or COMMIT rolls back the entire reservation and ledger.
+    for (const item of locked) await persistStock(client, item);
+    const receipts = [];
+    for (const entry of entries) {
+      const { rows: [row] } = await client.query(`INSERT INTO mini_points_redemptions
+        (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision,voucher_amount,variant_name,quantity,
+         status,completed_at,handled_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
+          CASE WHEN $14 THEN 'fulfilled' ELSE 'pending' END,
+          CASE WHEN $14 THEN clock_timestamp() END, CASE WHEN $14 THEN '系统自动发放' END) RETURNING *`,
+      [stateId, entry.id, entry.key, customerId, memberNo, entry.itemId, entry.name, entry.revision, entry.cost, bindingRevision,
+        entry.amount, entry.variant, entry.quantity, wallet]);
+      receipts.push(row);
+    }
+    return result(receipts, points - total);
   }
 
   async function customer(current, body, wallet = false) {
-    const request = body === null ? null : normalizeRedemption(body);
-    if (request && (request.voucherAmount !== undefined) !== wallet) {
-      fail(409, wallet ? "请选择一种抵扣券面额" : "抵扣券已移至「我的券包」，请更新小程序后兑换");
-    }
+    const request = body === null ? null : normalizeCheckout(body, wallet);
     return transaction({ write: Boolean(request), staff: false }, async (client, state) => {
-      const { customerId, memberNo, bindingKey, bindingRevision } = await member(client, state, current);
+      const memberInfo = await member(client, state, current);
+      const { customerId, memberNo, bindingKey } = memberInfo;
       if (request && (request.memberNo !== memberNo || request.bindingKey !== bindingKey)) {
         fail(409, "会员账号或绑定已变化，请刷新后重新确认");
       }
@@ -311,48 +419,11 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
           : await client.query(`SELECT * FROM mini_points_redemptions
           WHERE state_id=$1 AND customer_id=$2 AND member_no=$3 AND voucher_amount IS NULL
           ORDER BY created_at DESC, id LIMIT 100`, [stateId, customerId, memberNo]);
-        return { points, memberNo, bindingKey, items: await items(client, false, wallet),
+        return { points, memberNo, bindingKey, ...(wallet ? {} : { cartLimit: CART_LIMIT }), items: await items(client, false, wallet),
           redemptions: rows.map(r => r.member_no === memberNo ? { ...redemption(r), mutationId: r.mutation_id }
             : { ...redemption(r), note: "" }) };
       }
-      const { rows: [previous] } = await client.query(`SELECT * FROM mini_points_redemptions
-        WHERE state_id=$1 AND mutation_id=$2`, [stateId, request.mutationId]);
-      if (previous) {
-        if (previous.customer_id !== customerId || previous.member_no !== memberNo ||
-            previous.item_id !== request.itemId || previous.item_revision !== request.revision ||
-            previous.quantity !== request.quantity || previous.variant_name !== (request.variantName ?? null) ||
-            previous.voucher_amount !== (request.voucherAmount ?? null)) {
-          fail(409, "兑换请求已变更，请刷新记录");
-        }
-        return { redemption: redemption(previous), points };
-      }
-      const { rows: [item] } = await client.query(`SELECT id, name, points, revision, stock, voucher_amounts, variants FROM mini_points_shop_items
-        WHERE state_id=$1 AND id=$2 AND enabled FOR UPDATE`, [stateId, request.itemId]);
-      if (!item) fail(409, wallet ? "抵扣券暂未开放兑换" : "商品已下架，请刷新商城");
-      if (!item.stock) fail(409, "商品已兑完");
-      if (item.revision !== request.revision) fail(409, "商品信息或库存已更新，请重新确认");
-      const { voucherAmount: amount, variantName, quantity } = request;
-      if (item.voucher_amounts ? !item.voucher_amounts.includes(amount) : amount !== undefined) {
-        fail(409, "请刷新后重新选择商品或抵扣券面额");
-      }
-      const variant = item.variants?.find(v => v.name === variantName);
-      if (item.variants ? !variant : variantName !== undefined) fail(409, "请选择有效的商品规格");
-      const cost = quantity * (amount ? amount * POINTS_PER_YUAN : variant?.points ?? item.points);
-      if (cost > MAX_UNITS) fail(400, "单次兑换不能超过 100 万积分，请减少数量");
-      if (points < cost) fail(409, "可用积分不足，请刷新后查看");
-      // Persist the price and label as sold. Don't reconstruct them from today's listing.
-      const option = amount ? amount + " 元" : variantName;
-      const name = item.name + (option ? " · " + option : "") + (quantity > 1 ? " × " + quantity : "");
-      await changeStock(client, item, variantName, -quantity);
-      const { rows: [row] } = await client.query(`INSERT INTO mini_points_redemptions
-        (state_id,id,mutation_id,customer_id,member_no,item_id,item_name,item_revision,points,binding_revision,voucher_amount,variant_name,quantity,
-         status,completed_at,handled_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-          CASE WHEN $14 THEN 'fulfilled' ELSE 'pending' END,
-          CASE WHEN $14 THEN clock_timestamp() END, CASE WHEN $14 THEN '系统自动发放' END) RETURNING *`,
-      [stateId, randomUUID(), request.mutationId, customerId, memberNo, request.itemId, name, item.revision, cost, bindingRevision,
-        amount ?? null, variantName ?? null, quantity, wallet]);
-      return { redemption: redemption(row), points: points - row.points };
+      return checkout(client, request, memberInfo, points, wallet);
     });
   }
 
@@ -404,7 +475,8 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     } else {
       const { rows: [item] } = await client.query(`SELECT id,stock,variants FROM mini_points_shop_items
         WHERE state_id=$1 AND id=$2 FOR UPDATE`, [stateId, row.item_id]);
-      await changeStock(client, item, row.variant_name, row.quantity);
+      adjustStock(item, row.variant_name, row.quantity);
+      await persistStock(client, item);
     }
     await client.query(`UPDATE mini_points_redemptions
       SET status=$3,completed_at=clock_timestamp(),handled_by=$4,handled_by_id=$5,note=$6

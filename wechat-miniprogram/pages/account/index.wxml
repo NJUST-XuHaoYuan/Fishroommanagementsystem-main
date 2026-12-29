@@ -45,37 +45,40 @@
     <view wx:elif="{{busy && !membership}}" class="membership-copy" role="status">正在查询会员状态</view>
     <block wx:elif="{{membership && membership.status === 'active'}}">
       <view class="member-balance">
-        <view wx:if="{{membership.memberNo}}" class="member-number">
-          <view class="membership-reference-value">
-            <view class="service-label">会员编号</view>
-            <text user-select="{{true}}">{{membership.memberNo}}</text>
+        <view class="member-card">
+          <view wx:if="{{membership.memberNo}}" class="member-number">
+            <view class="number-line">
+              <text>会员编号</text>
+              <text user-select="{{true}}">{{membership.memberNo}}</text>
+            </view>
+            <button class="copy-number" size="mini" bindtap="onCopyMemberNo" disabled="{{copyingMembershipCode}}"
+              aria-label="复制会员编号 {{membership.memberNo}}">
+              <image src="/assets/mall-copy.svg" aria-hidden="true" />复制
+            </button>
           </view>
-          <button class="account-copy" size="mini" bindtap="onCopyMemberNo" disabled="{{copyingMembershipCode}}"
-            aria-label="复制会员编号 {{membership.memberNo}}">复制编号</button>
-        </view>
-        <view wx:if="{{membership.storedBalanceText}}" class="points-summary stored-balance">
-          <text>储值余额</text>
-          <text class="points-total">{{membership.storedBalanceText}}</text>
-        </view>
-        <view class="points-summary">
-          <text>当前积分</text>
-          <text class="points-total">{{membership.pointsText}} 分</text>
+          <view wx:if="{{membership.storedBalanceText}}" class="stored-balance">
+            <text>储值余额</text><text class="stored-amount">{{membership.storedBalanceText}}</text>
+          </view>
+          <view class="points-summary {{membership.pointsText.length > 14 ? 'long-number' : ''}}">
+            <view class="balance-figure">
+              <view class="balance-caption">当前积分</view>
+              <view class="points-total" style="--digits: {{membership.pointsText.length || 1}};">{{membership.pointsText}} <text>分</text></view>
+            </view>
+            <button class="ledger-link" size="mini" bindtap="onHistoryTap" disabled="{{savingProfile || checkingIn}}">
+              <text>积分记录</text><view class="row-arrow" aria-hidden="true"></view>
+            </button>
+          </view>
         </view>
         <view class="member-links">
-          <button class="shop-link" size="mini" bindtap="onHistoryTap" disabled="{{savingProfile || checkingIn}}">
-            <view class="link-symbol"><view class="record-symbol" aria-hidden="true"></view></view>
-            <text>积分记录</text>
-          </button>
           <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{savingProfile || checkingIn}}">
-            <view class="link-symbol"><view class="bag-symbol" aria-hidden="true"></view></view>
-            <text>积分商城</text>
+            <image src="/assets/mall-bag.svg" aria-hidden="true" />
+            <text>积分商城</text><view class="row-arrow" aria-hidden="true"></view>
           </button>
           <button class="shop-link" size="mini" bindtap="onVouchersTap" disabled="{{savingProfile || checkingIn}}">
-            <view class="link-symbol">
-              <view class="ticket-symbol" aria-hidden="true"></view>
-              <text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text>
-            </view>
+            <image src="/assets/mall-tickets.svg" aria-hidden="true" />
             <text>我的券包</text>
+            <text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text>
+            <view class="row-arrow" aria-hidden="true"></view>
           </button>
         </view>
       </view>
@@ -90,14 +93,14 @@
             {{checkingIn ? '确认中…' : checkInError ? '重新查询' : '签到领 ' + membership.checkIn.reward + ' 分'}}
           </button>
           <view wx:else class="claimed" role="status">
-            <text>今日已签</text><text wx:if="{{!membership.checkIn.limited}}"> +{{membership.checkIn.reward}} 分</text>
+            <view class="stamp-tick" aria-hidden="true"></view><text>今日已签</text><text wx:if="{{!membership.checkIn.limited}}"> +{{membership.checkIn.reward}} 分</text>
           </view>
         </view>
         <view wx:if="{{!checkInError && !membership.checkIn.limited}}" class="reward-track">
           <view wx:for="{{membership.checkIn.steps}}" wx:key="amount" class="reward-step {{item.done ? 'earned' : item.current ? 'today' : ''}}"
             aria-label="{{item.label + '，' + item.amount + ' 积分' + (item.done ? '，已领取' : item.current ? '，今日可领' : '')}}">
-            <view class="reward-value">+{{item.amount}}</view>
             <text class="reward-label">{{item.label}}</text>
+            <view class="reward-value">+{{item.amount}}</view>
           </view>
         </view>
       </view>

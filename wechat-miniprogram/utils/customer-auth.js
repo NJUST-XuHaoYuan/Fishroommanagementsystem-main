@@ -167,15 +167,27 @@ function redeemVoucher({ itemId, revision, memberNo, bindingKey, mutationId, vou
   return request("vouchers/redeem", "POST", { itemId, revision, memberNo, bindingKey, mutationId, voucherAmount }, true);
 }
 
-function redeemPoints({ itemId, revision, memberNo, bindingKey, mutationId, variantName, quantity }) {
+function submitShopOrder({ memberNo, bindingKey, mutationId }, detail) {
   if (!bindingKey || shopSession?.bindingKey !== bindingKey || shopSession.token !== savedSession()?.token) {
     return Promise.reject(Object.assign(new Error("账号已变更，请重新确认兑换"), { status: 409 }));
   }
-  return request("points-shop/redeem", "POST", {
-    itemId, revision, memberNo, bindingKey, mutationId,
-    ...(variantName !== undefined ? { variantName } : {}),
+  return request("points-shop/redeem", "POST", { memberNo, bindingKey, mutationId, ...detail }, true);
+}
+
+function redeemPoints(order) {
+  const { itemId, revision, variantName, quantity } = order;
+  return submitShopOrder(order, {
+    itemId, revision, ...(variantName !== undefined ? { variantName } : {}),
     ...(quantity !== undefined ? { quantity } : {})
-  }, true);
+  });
+}
+
+function redeemCart(order) {
+  return submitShopOrder(order, {
+    lines: order.lines.map(({ itemId, revision, variantName, quantity }) => ({
+      itemId, revision, quantity, ...(variantName !== undefined ? { variantName } : {})
+    }))
+  });
 }
 
 function readProfile({ profile }) {
@@ -223,4 +235,4 @@ async function endSession(deleteAccount = false) {
 }
 
 module.exports = { PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership,
-  currentProfile, updateProfile, checkIn, pointsHistory, currentPointsShop, redeemPoints, currentVouchers, redeemVoucher, endSession };
+  currentProfile, updateProfile, checkIn, pointsHistory, currentPointsShop, redeemPoints, redeemCart, currentVouchers, redeemVoucher, endSession };
