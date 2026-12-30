@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore, StockLossRecord } from "../store";
 import { DataTable } from "./common";
@@ -205,12 +206,7 @@ export function LossRecordsView() {
   const [productId, setProductId] = useState("all");
   const [subTankId, setSubTankId] = useState("all");
   const [proofStatus, setProofStatus] = useState("all");
-  const now = new Date();
-  const today = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0"),
-  ].join("-");
+  const today = businessDate();
 
   const speciesById = useMemo(() => firstById(state.species), [state.species]);
 

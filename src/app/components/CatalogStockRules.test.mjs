@@ -169,7 +169,8 @@ test("catalog connects immediate selection saves without losing policy conflict 
   assert.match(pickerSource, /className="sticky top-0 [^"]*" aria-label="选鱼展示操作"/, "selection actions remain sticky while scrolling the app content");
   assert.match(source, /type CatalogRuleTab = "major" \| "species" \| "product" \| "stock"/);
   assert.match(source, /uniqueCount\(policy.hiddenStockIds\)/);
-  assert.match(source, /initialSiteId=\{state.activeSiteId\}/);
+  assert.match(source, /const \{ state, activeSiteId, saveStateTransform \} = useStore\(\)/);
+  assert.match(source, /initialSiteId=\{activeSiteId\}/);
   assert.match(source, /onApplySelection=\{\(ids, hidden\) => save\(\{ ids, hidden \}\)\}/);
   assert.match(source, /publicCatalogPolicy: nextPolicy/);
   assert.match(source, /publicCatalogPolicyFingerprint\(latest.publicCatalogPolicy\) !== baselinePolicyFingerprint/);

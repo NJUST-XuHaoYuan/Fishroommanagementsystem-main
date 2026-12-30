@@ -186,7 +186,7 @@ export function OrderPaymentProofPanel({ orderId, onApplied, reviewOnly = false,
       ...blankDraft(), matchingPaymentId: receipt.id, purpose: receipt.type === "shipping_fee" ? "shipping_fee" : "order",
       amount: String(receipt.amount), time: String(receipt.time || ""),
       paymentMethodId: `existing-payment:${receipt.id}`, externalTransactionNo: receipt.externalTransactionNo || "",
-    } : { ...blankDraft(), purpose: openRequest.purpose, amount: openRequest.purpose === "shipping_fee" && summary?.toCollect > 0 ? String(summary.toCollect) : "", paymentMethodId: cashierOrder ? "" : detail.paymentMethods[0]?.id || "" });
+    } : { ...blankDraft(), purpose: openRequest.purpose, amount: openRequest.purpose === "shipping_fee" && summary && summary.toCollect > 0 ? String(summary.toCollect) : "", paymentMethodId: cashierOrder ? "" : detail.paymentMethods[0]?.id || "" });
     setFormOpen(true); setError(""); setFieldIssues([]); setSubmittedAmount(null);
   }, [openRequest?.key, detail, loading, busy, uploading, reviewOnly, canSubmit]);
 

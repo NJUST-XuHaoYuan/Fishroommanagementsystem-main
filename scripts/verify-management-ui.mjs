@@ -1,0 +1,205 @@
+// Run after pnpm run build. Uses a fresh local database, never a configured
+// site or a real account. --webkit runs the small-screen checks with WebKit.
+import assert from "node:assert/strict";
+import { access } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { preview } from "vite";
+import { chromium, webkit, devices } from "playwright-core";
+import { startRosterFixture } from "../server/test-support/roster-fixture.mjs";
+import { paymentProofFixture, PRICING_TEST_PASSWORD } from "../server/test-support/payment-proof-fixture.mjs";
+import { businessDate } from "../server/business-calendar.mjs";
+
+const date = businessDate();
+const clock = Date.parse(date + "T00:25:00+08:00");
+const useWebKit = process.argv.includes("--webkit");
+const button = (page, name) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
+const proofPath = "/api/orders/payment-proof/detail";
+const failures = [];
+function seed(state) {
+  const template = paymentProofFixture().state;
+  state.systemSettings = template.systemSettings;
+  state.personnel[3].permissions = {};
+  state.customers = [{ id:"qa-b", name:"合成客户", customerType:"B", source:"线下", addedDate:date }];
+  state.stock = Array.from({length:125}, (_, i) => ({
+    ...state.stock[0], id:"fish"+i, code:"QA"+i, sold:i<3,
+    ...(i === 120 ? {offTankTreatment:{ id:"qa-bucket", bucketNo:"12", siteId:"nanjing" }} : {}),
+    ...(i === 124 ? {siteId:"jiangyin", batchId:"batch-j", subTankId:"tank-j"} : {}),
+  }));
+  state.orders = state.stock.slice(0,3).map((fish,i) => ({
+    ...template.orders[0], id:"order"+i, orderNo:"QA-00"+i, date, plannedShipDate:date, customerId:"qa-b",
+    status:i === 0 ? "completed" : "pending", contactPersonnelId:i===2?"p2":"p1", contactPerson:i===2?"小夏":"小林",
+    items:[{stockItemId:fish.id, fishCode:fish.code, productId:fish.productId, price:100}], payments:[],
+  }));
+  state.shipments = [{ id:"shipped",orderId:"order0",siteId:"nanjing",status:"delivered",shipMethod:"express",
+    itemStockIds:["fish0"],carrier:"顺丰",shipDate:date }];
+  delete state.logs;
+  state.lossRecords = []; state.operationLogs = []; state.notifications = [];
+}
+
+async function login(browser, url, uid, phone = false) {
+  const context = await browser.newContext({
+    ...(phone ? {...devices["iPhone 15"], viewport:{width:375,height:812}, deviceScaleFactor:1} : {viewport:{width:1440,height:900}}),
+    timezoneId:"Asia/Shanghai", locale:"zh-CN",
+  });
+  const p = await context.newPage();
+  p.setDefaultTimeout(8000);
+  p.on("pageerror", e => failures.push(e.message));
+  p.on("response", r => {
+    const {pathname} = new URL(r.url());
+    if (pathname.startsWith("/api/") && r.status() >= 400) failures.push([r.status(),pathname]);
+  });
+  await p.clock.setFixedTime(new Date(clock));
+  await p.goto(url);
+  await p.getByRole("textbox",{name:"用户名"}).fill("member"+uid);
+  await p.locator("input[type=password]").fill(PRICING_TEST_PASSWORD);
+  await button(p,"登录后台").click();
+  await p.getByText("员工登录").waitFor({state:"hidden"});
+  return p;
+}
+async function visit(p, name, phone = false) {
+  if (phone) await button(p,"打开菜单").click();
+  await button(p,name).click();
+}
+
+async function inventory(p) {
+  await visit(p,"日常管理");
+  await p.getByText("缸位视图",{exact:true}).first().waitFor();
+  await visit(p,"客户管理");
+  await button(p,"新增客户").click();
+  const field = p.locator("[role=dialog] input[type=date]").first();
+  assert.equal(await field.inputValue(), date);
+  assert.equal(await field.getAttribute("max"), date);
+  await button(p.getByRole("dialog"),"取消").click();
+  await field.waitFor({state:"hidden"});
+  await visit(p,"库存明细");
+  const notes = p.locator("#inventory-adjustment-notes");
+  const sites = p.locator('select[aria-label^="切换当前场地"]');
+  const open = async site => {
+    if (await sites.inputValue() !== site) await sites.selectOption(site);
+    await button(p,"盘库调整").click();
+    await notes.waitFor();
+    assert.equal(await sites.inputValue(), site);
+  };
+  const close = async () => { await button(p,"关闭").click(); await notes.waitFor({state:"hidden"}); };
+  await open("nanjing");
+  const route = "**/api/stock/adjustment-draft";
+  await p.route(route, r => r.abort());
+  await notes.fill("南京续盘");
+  await button(p,"关闭").click();
+  await p.getByText(/网络异常，未确认/).first().waitFor();
+  assert.equal(await notes.inputValue(), "南京续盘");
+  await p.unroute(route);
+  await close();
+  await open("jiangyin");
+  assert.equal(await notes.inputValue(), "");
+  await notes.fill("江阴续盘"); await close();
+  await open("nanjing");
+  assert.equal(await notes.inputValue(), "南京续盘");
+  await button(p,"增加库存").click();
+  assert.equal(await p.locator("[role=dialog] input[type=date]").first().getAttribute("max"), date);
+  await button(p,"加入盘库单").click();
+  await button(p,"统一提交").click();
+  const saved = p.waitForResponse(r => new URL(r.url()).pathname === "/api/stock/save");
+  await button(p,"确认提交").click();
+  assert.equal((await saved).status(),200);
+  await notes.waitFor({state:"hidden"});
+  await open("jiangyin");
+  assert.equal(await notes.inputValue(), "江阴续盘");
+  p.once("dialog", dialog => dialog.accept());
+  await button(p,"清除草稿").click();
+  await p.getByText("已保存我的江阴盘库草稿").waitFor({state:"hidden"});
+  assert.equal(await notes.inputValue(),"");
+  await close();
+  await visit(p,"鱼单管理");
+  await p.getByRole("tab",{name:/按单鱼/}).click();
+  assert.equal(await p.getByLabel("筛选鱼只场地").inputValue(),"jiangyin");
+  console.log("PASS empty logs, Beijing dates, offline close, site drafts, immediate submission and catalogue");
+}
+
+async function maintenance(p) {
+  await visit(p,"维护计划",true);
+  await button(p,"新建计划").click();
+  const dialog = p.getByRole("dialog");
+  const click = name => button(dialog,name).click();
+  await click(/南京测试缸/); await click("下一步"); await click("喂食");
+  const title = dialog.getByPlaceholder("例如：上午喂食");
+  assert.equal(await title.inputValue(),"喂食");
+  await click("上一步"); await click("测水质");
+  assert.equal(await title.inputValue(),"测水质");
+  await title.fill("自定义任务"); await click("上一步"); await click("上一步"); await click("单条鱼");
+  assert.equal(await dialog.locator(".mp-target-list button[aria-pressed]").count(),100);
+  await dialog.getByLabel("搜索维护对象").fill("qa120");
+  await click(/QA120/); await click("单条鱼");
+  await dialog.getByText("已选 1 条鱼").waitFor();
+  await click("下一步"); await click("治疗");
+  assert.equal(await title.inputValue(),"自定义任务");
+  await dialog.locator("input[type=time]").fill("17:15");
+  await dialog.locator("select").filter({has:p.locator('option[value="daily"]')}).selectOption("daily");
+  await click("创建计划");
+  await dialog.waitFor({state:"hidden"});
+  await p.getByRole("tab",{name:"待执行"}).click();
+  await p.getByText("自定义任务",{exact:true}).first().waitFor();
+  console.log("PASS mobile search beyond first 100, title changes, live treatment bucket and recurring task");
+}
+
+async function cashier(p, uid, phone) {
+  const proofs = [];
+  p.on("request", request => {
+    const {pathname,searchParams} = new URL(request.url());
+    if (pathname === proofPath) proofs.push(searchParams.get("orderId"));
+  });
+  await visit(p,"订单管理",phone);
+  await p.getByText("QA-000",{exact:true}).first().waitFor();
+  await button(p, phone ? "今天发货" : "今天").click();
+  await p.getByText("QA-000",{exact:true}).first().waitFor();
+  const search = p.getByPlaceholder(/单号.*鱼/).first();
+  for (const id of uid===1 ? [2,1] : [1]) {
+    const before = proofs.length;
+    const allowed = uid !== 3 && !(uid===1 && id===2);
+    await search.fill("QA-00"+id);
+    await p.getByText("QA-000",{exact:true}).first().waitFor({state:"hidden"});
+    await p.getByText("QA-00"+id,{exact:true}).first().waitFor();
+    await p.getByText("详情",{exact:true}).first().click();
+    const dialog = p.getByRole("dialog").first();
+    const tab = name => dialog.getByRole("tab",{name}).first();
+    await tab("收银台").waitFor();
+    assert.equal(proofs.length,before);
+    const loaded = allowed && p.waitForResponse(r => new URL(r.url()).pathname === proofPath);
+    await tab("收银台").click();
+    await p.getByText("收付登记",{exact:true}).first().waitFor();
+    if (loaded) assert.equal((await loaded).status(),200);
+    if (uid===3 || !allowed || uid===2) assert.equal(await button(dialog,"登记收款").count(),0);
+    await tab(/^订单/).click(); await tab("收银台").click();
+    assert.deepEqual(proofs.slice(before),allowed ? ["order"+id] : []);
+    await p.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    assert.equal(await search.inputValue(),"QA-00"+id);
+  }
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  console.log("PASS shipment date, cashier permission and filter retention",uid,phone?"mobile":"desktop");
+}
+
+await access("dist/index.html");
+assert.match(process.env.DOCKER_HOST || execFileSync("docker",["context","inspect","--format","{{.Endpoints.docker.Host}}"],{encoding:"utf8"}), /^unix:\/\//);
+let cleanup, frontend, desktop, mobile;
+try {
+  const app = await startRosterFixture({after:fn => { cleanup = fn; }},seed,clock);
+  assert.match(app.base,/^http:\/\/127\.0\.0\.1:\d+\/?$/);
+  frontend = await preview({ root:process.cwd(), logLevel:"warn", preview:{ host:"127.0.0.1",port:0,
+    proxy:{"/api":app.base,"/uploads":app.base} } });
+  const url = frontend.resolvedUrls.local[0];
+  assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
+  desktop = await chromium.launch({channel:"chrome"});
+  mobile = useWebKit ? await webkit.launch() : desktop;
+  const run = async (uid, phone, fn) => {
+    const p = await login(phone ? mobile : desktop,url,uid,phone);
+    try { await fn(p,uid,phone); assert.deepEqual(failures,[]); }
+    finally { await p.context().close(); }
+  };
+  await run(0,false,inventory);
+  await run(0,true,maintenance);
+  for (const uid of [0,1,2,3]) await run(uid,uid===1 || uid===3,cashier);
+} finally {
+  await Promise.allSettled([desktop?.close(),useWebKit && mobile?.close()]);
+  try { await frontend?.close(); } finally { await cleanup?.(); }
+}

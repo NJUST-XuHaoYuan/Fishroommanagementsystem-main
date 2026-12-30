@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useStore, isProductArchived, Order, PurchaseBatch, StockItem, StockStatus, uid } from "../store";
 import { Button } from "./ui/button";
@@ -318,7 +319,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<StockViewMode>("tank");
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessDate();
   const inventoryHiddenStockIds = useMemo(
     () => getInventoryOutStockIds(state),
     [state.inventoryProjection?.outStockIds, state.shipments, state.orders],
@@ -560,7 +561,6 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
     const priceMode = stockPriceMode(editing, product(editing.productId));
     const basePrice = Number(!editing.id && priceMode === "product" ? product(editing.productId)?.defaultPrice : editing.basePrice);
     if (!Number.isFinite(basePrice) || basePrice <= 0) return toast.error("请填写单条售价");
-    if (!editing.id && priceMode === "legacy") return toast.error("请选择跟随商品价或单独定价");
     if (!fromSubTank && !selectedGroupId) return toast.error("请选择缸组");
     if (!editing.subTankId) return toast.error("请选择子缸");
     const parsedQty = Number(quantity);

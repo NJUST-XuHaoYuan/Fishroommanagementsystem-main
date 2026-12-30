@@ -48,3 +48,13 @@ test("legacy item plans must individually fall inside the range and exclude retu
   order.items.push({ plannedShipDate: "2026-11-16" });
   assert.equal(matchesPlannedShipmentRange(order, { from: "2026-11-14", to: "2026-11-16" }), true);
 });
+
+test("shipment date shortcuts include fully shipped and completed orders even if no dispatch remains", () => {
+  const day = "2026-12-30";
+  const range = {from:day,to:day};
+  for (const status of ["shipped", "completed"]) {
+    assert.equal(matchesPlannedShipmentRange({status, plannedShipDate:day}, range), true);
+    assert.equal(matchesPlannedShipmentRange({status, items:[{plannedShipDate:day}]}, range), true);
+  }
+  assert.equal(matchesPlannedShipmentRange({status:"cancelled", plannedShipDate:day},range),false);
+});

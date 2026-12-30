@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore, PurchaseBatch, uid } from "../store";
 import { DataTable } from "./common";
@@ -109,6 +110,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const newBatchId = useRef("");
   const legacyAttempt = useRef<{ key: string; id: string } | null>(null);
   const legacyBaseline = useRef("");
+  const legacySession = useRef(0);
   const baselineLossCount = useRef(0);
   const [del, setDel] = useState<PurchaseBatch | null>(null);
   const [revenueMetrics, setRevenueMetrics] = useState<BatchRevenueMetric[] | null>(null);
@@ -134,6 +136,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   contextRef.current = contextKey;
   useEffect(() => { setOpen(false); setEditing(null); setPurchaseEditing(null); setPublicDateEditing(null); setDel(null); setSaveError(""); setReceivingBatchId(""); setPackingBatchId(""); }, [contextKey]);
   const beginEdit = (batch: PurchaseBatch, procurement = false) => {
+    legacySession.current += 1;
     newBatchId.current = batch.id || uid();
     baselineLossCount.current = batch.lossCount;
     if (procurement || batch.procurement || !batch.id) { setPurchaseEditing(batch); return; }
@@ -144,14 +147,15 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
   const closeLegacy = () => {
     if (saveBusy.current) return;
     if (editing && JSON.stringify(editing) !== legacyBaseline.current && !window.confirm("当前修改尚未保存，确定关闭吗？")) return;
+    legacySession.current += 1;
     setOpen(false);
   };
 
-  const today = new Date().toLocaleDateString("en-CA");
+  const today = businessDate();
   const sortedBatches = useMemo(() => sortBatchesNewestFirst(state.batches), [state.batches]);
 
   const generateBatchNo = () => {
-    const year = new Date().getFullYear();
+    const year = today.slice(0, 4);
     const existingNos = state.batches
       .map(b => b.batchNo)
       .filter(no => no.startsWith(`PO-${year}-`))
@@ -609,6 +613,7 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                       multiple
                       className="hidden"
                       onChange={(e) => {
+                        const session = legacySession.current;
                         const files = Array.from(e.target.files || []);
                         files.forEach(async (file) => {
                           try {
@@ -616,7 +621,8 @@ export function BatchesView({ detailRequest, onDetailRequestChange }: BatchesVie
                             if (needsCompress) toast.info("图片较大，正在压缩…");
                             const url = await readAndCompressImage(file);
                             if (needsCompress) toast.success("压缩完成");
-                            setEditing(prev => prev ? { ...prev, lossProof: [...lossProofs(prev), url] } : prev as PurchaseBatch);
+                            setEditing(prev => prev && prev.id === editing.id && contextRef.current === contextKey && legacySession.current === session
+                              ? { ...prev, lossProof: [...lossProofs(prev), url] } : prev);
                           } catch {
                             toast.error("图片处理失败，请重试");
                           }

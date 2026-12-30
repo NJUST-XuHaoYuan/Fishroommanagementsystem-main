@@ -187,7 +187,11 @@ function warningCollector() {
   } };
 }
 
-/** Business registrations shared by server and browser, independent of finance verification and commissions. */
+/**
+ * Business registrations shared by server and browser, independent of finance verification and commissions.
+ * @param {{dates?: string[], orders?: object[], shipments?: object[], shipmentsByOrderId?: Map<string, object[]>,
+ *   isPlatformOrderSource?: (source?: string) => boolean, isOfflinePickupOrder?: (order: any, shipments: any[]) => boolean}} options
+ */
 export function buildDashboardSalesMetrics({
   dates = [], orders = [], shipments = [], shipmentsByOrderId,
   isPlatformOrderSource = () => false, isOfflinePickupOrder = () => false,
@@ -200,7 +204,9 @@ export function buildDashboardSalesMetrics({
   const indexedShipments = shipmentsByOrderId ?? new Map();
   if (!shipmentsByOrderId) for (const shipment of array(shipments)) {
     const key = text(shipment?.orderId);
-    indexedShipments.set(key, [...(indexedShipments.get(key) ?? []), shipment]);
+    const group = indexedShipments.get(key);
+    if (group) group.push(shipment);
+    else indexedShipments.set(key, [shipment]);
   }
   const orderById = new Map();
   for (const order of array(orders)) {
@@ -260,7 +266,10 @@ export function buildDashboardSalesMetrics({
     dailyFinanceData: array(dates).map(date => {
       const bucket = buckets.get(date);
       return { date, label: date.slice(5).replace("-", "/"),
-        ...Object.fromEntries(Object.entries(bucket).map(([key, value]) => [key, money(value)])),
+        received: money(bucket.received), unshippedRefund: money(bucket.unshippedRefund),
+        shippedRefund: money(bucket.shippedRefund), replacementAmount: money(bucket.replacementAmount),
+        orderAmount: money(bucket.orderAmount), platformAmount: money(bucket.platformAmount),
+        offlinePickupAmount: money(bucket.offlinePickupAmount), privateDomainAmount: money(bucket.privateDomainAmount),
         shippedDamage: money(bucket.shippedRefund + bucket.replacementAmount),
         refunded: money(bucket.unshippedRefund) };
     }),

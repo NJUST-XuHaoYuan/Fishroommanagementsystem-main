@@ -914,7 +914,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
       toast.error("请填写驳回原因，便于申请人核对后重新提交");
       return;
     }
-    if (!stockActionReady) return;
+    if (!stockActionReady || !selectedApproval?.approvalRequestId) return;
     setProcessingApproval(true);
     try {
       const response = await fetch("/api/approvals/stock", {
@@ -1052,7 +1052,7 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
       toast.error("请填写驳回原因，便于申请人修改后重新提交");
       return;
     }
-    if (!profileActionReady) return;
+    if (!profileActionReady || !selectedProfileApproval?.profileRequestId) return;
     setProcessingProfileApproval(true);
     try {
       const response = await fetch("/api/personnel/profile-requests/decision", {

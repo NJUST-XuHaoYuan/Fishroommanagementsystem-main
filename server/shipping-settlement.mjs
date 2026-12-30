@@ -115,6 +115,11 @@ function damageReceivableAdjustment(order, shipments) {
 
 // The order screen reserves pending refunds. Financial settlement only
 // recognizes verified refunds and keeps separate platform settlement rules.
+/**
+ * @param {object} order
+ * @param {object[]} shipments
+ * @param {{billableShippingFee?: number, includePending?: boolean, hasPlatformSettlement?: boolean}} [options]
+ */
 export function orderReceivable(order = {}, shipments = [], { billableShippingFee, includePending = true, hasPlatformSettlement = false } = {}) {
   const fees = calculateOrderFeeBreakdown(order, {
     billableShippingFee,

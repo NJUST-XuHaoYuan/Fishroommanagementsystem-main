@@ -45,3 +45,21 @@ test('lost completion response reconciles only the same saved record, and cancel
   assert.equal(helper.pendingMaintenanceCompletionState([],link),'unavailable');
   assert.equal(helper.pendingMaintenanceCompletionState([{...task,status:'in_progress',completion:undefined}],link),'retry');
 });
+
+test('fish search covers current group, sub-tank, fish, product and treatment bucket; no labels sent to server', () => {
+  const state = {
+    stock: [
+      { id:'f-1',siteId:'nanjing',subTankId:'n1',productId:'p',code:'XY-009',offTankTreatment:{bucketNo:'12'} },
+      { id:'other-site',siteId:'jiangyin',subTankId:'n1',productId:'p' },
+      { id:'sold',siteId:'nanjing',subTankId:'n1',sold:true,productId:'p' },
+      { id:'gone',siteId:'nanjing',subTankId:'n1',lost:true,productId:'p' },
+    ],
+    products:[{id:'p',name:'火焰仙'}], tankGroups:[{id:'g',siteId:'nanjing',name:'西区',subTanks:[{id:'n1',name:'A-23'}]}],
+  };
+  const options = helper.maintenanceTargetOptions(state,'nanjing','','fish');
+  assert.deepEqual(options.map(item=>item.key),['fish:f-1','fish:sold']);
+  assert.deepEqual(options[0].target,{targetType:'fish',stockItemId:'f-1',tankId:'g'});
+  for (const text of ['a-23','西区','治疗桶 12','火焰仙','xy-009']) assert.ok(options[0].search.includes(text));
+  state.tankGroups.push({id:'duplicate',siteId:'nanjing',name:'东区',subTanks:[{id:'n1'}]});
+  assert.deepEqual(helper.maintenanceTargetOptions(state,'nanjing','','fish'),[]);
+});

@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, Check, ChevronRight, Package, Plus, Search, Trash2 } from "lucide-react";
 import type { Product, PurchaseBatch } from "../store";
@@ -59,7 +60,7 @@ export function PurchaseBatchEditor({ batch, products, isAdmin, hasReceived, arr
   const fishBasedPacking = batch.receiving?.packingSchemaVersion === 1 && !confirmed;
   const unassignedCount = batchUnassignedFishCount(batch);
   const legacy = Boolean(batch.id && !batch.procurement);
-  const today = new Date().toLocaleDateString("en-CA");
+  const today = businessDate();
   const dirty = JSON.stringify([basic, procurement]) !== initial.current;
   const packing = purchasePackingProgress(procurement.lines, procurement.boxes);
   const preview = useMemo(() => {

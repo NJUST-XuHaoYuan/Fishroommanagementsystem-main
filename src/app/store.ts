@@ -617,6 +617,7 @@ export type InventoryAdjustmentAddition = {
 };
 
 export type InventoryAdjustmentDraft = {
+  version?: string;
   id: string;
   siteId: string;
   /** 精确记录待减少的库存，避免按数量自动选择错误个体。 */
@@ -643,6 +644,7 @@ export type StockChangeRequest = {
   adjustmentContext?: {
     kind: "inventory_adjustment";
     draftId?: string;
+    draftVersion?: string;
     siteId?: string;
     removeStockIds?: string[];
     additionStockIds?: string[];
@@ -1010,6 +1012,7 @@ export type ShipmentFulfillmentCorrectionHistory = {
 };
 
 export type Shipment = {
+  transferDispatch?: import("./utils/orderOutbound").OutboundTransferDispatch;
   id: string;
   siteId?: string;
   orderId: string;

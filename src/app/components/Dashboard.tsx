@@ -962,7 +962,7 @@ function buildDocxFromJpegs(images: Array<{ bytes: Uint8Array; width: number; he
     { path: "word/_rels/document.xml.rels", data: utf8Bytes(relsXml) },
     ...images.map((image, index) => ({ path: `word/media/fish-list-page-${index + 1}.jpg`, data: image.bytes })),
   ]);
-  return new Blob([zip], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+  return new Blob([new Uint8Array(zip)], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
 }
 
 export function Dashboard({ onOpenOrder, taskReading }: PersonalOrderProps) {
@@ -1119,7 +1119,6 @@ function AdminDashboard() {
       });
     return () => controller.abort();
   }, [dashboardSiteId, focusDetail, focusId, focusMode, focusRetry]);
-  const focusData: FocusData | null = null;
   // Dashboard data is served as compact aggregates. Do not reuse large arrays
   // left in the shared store after navigating from another page: doing so
   // would re-run the old D x N fallback calculations before the summary wins.
@@ -1452,16 +1451,16 @@ function AdminDashboard() {
 
   const focusSource = useMemo<FocusData>(() => {
     const source: FocusData = {
-      species: focusData?.species ?? dashboardSpecies,
-      products: focusData?.products ?? dashboardProducts,
-      tankGroups: focusData?.tankGroups ?? dashboardTankGroups,
-      stock: focusData?.stock ?? dashboardStock,
-      orders: focusData?.orders ?? dashboardOrders,
-      shipments: focusData?.shipments ?? dashboardShipments,
-      lossRecords: focusData?.lossRecords ?? dashboardLossRecords,
-      customers: focusData?.customers ?? dashboardCustomers,
-      personnel: focusData?.personnel ?? dashboardPersonnel,
-      inventoryProjection: focusData?.inventoryProjection ?? dashboardInventoryProjection,
+      species: dashboardSpecies,
+      products: dashboardProducts,
+      tankGroups: dashboardTankGroups,
+      stock: dashboardStock,
+      orders: dashboardOrders,
+      shipments: dashboardShipments,
+      lossRecords: dashboardLossRecords,
+      customers: dashboardCustomers,
+      personnel: dashboardPersonnel,
+      inventoryProjection: dashboardInventoryProjection,
     };
     const scope = normalizeSiteScope(dashboardSiteId);
     if (scope === ALL_SITE_ID) return source;
@@ -1488,7 +1487,6 @@ function AdminDashboard() {
     };
   }, [
     dashboardSiteId,
-    focusData,
     dashboardSpecies,
     dashboardProducts,
     dashboardTankGroups,

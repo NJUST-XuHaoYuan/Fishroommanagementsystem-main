@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useStore, Customer, CustomerType, uid } from "../store";
 import { DataTable } from "./common";
@@ -408,7 +409,7 @@ function CustomerList() {
   const service = useCustomerServiceOwners();
   const storedValue = useCustomerStoredValue();
   const [search, setSearch] = useState("");
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessDate();
   const permission = usePermission("customers");
   const orderPermission = usePermission("orders");
   const canManageMemberships = canManageMiniMemberships(state.user?.role, orderPermission.canCreate);

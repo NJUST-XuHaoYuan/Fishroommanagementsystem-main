@@ -220,7 +220,7 @@ function PageNavigator({
 }
 
 export function CatalogManagementView() {
-  const { state, saveStateTransform } = useStore();
+  const { state, activeSiteId, saveStateTransform } = useStore();
   const canEdit = state.user?.role === "admin";
   const draftSessionKey = canEdit ? state.user?.username ?? "" : "";
   const savedPolicy = useMemo(
@@ -806,7 +806,7 @@ export function CatalogManagementView() {
               key={draftSessionKey}
               policy={normalizedDraft}
               productRules={new Map(productSummaries.map(summary => [summary.product.id, summary]))}
-              initialSiteId={state.activeSiteId}
+              initialSiteId={activeSiteId}
               disabled={!canEdit || saving || remotePolicyChanged}
               onApplySelection={(ids, hidden) => save({ ids, hidden })}
             />

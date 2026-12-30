@@ -1,3 +1,4 @@
+import { businessDate } from "./business-calendar.mjs";
 export const PERSONNEL_EDUCATION_LEVELS = Object.freeze([
   "high_school_or_below",
   "college",
@@ -132,7 +133,7 @@ function normalizedBirthMonth(value) {
   const normalized = normalizedText(value, "出生年月", 7);
   if (!normalized) return "";
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(normalized)) throw new Error("出生年月格式不正确");
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  const currentMonth = businessDate().slice(0, 7);
   if (normalized < "1900-01" || normalized > currentMonth) throw new Error("出生年月不在有效范围内");
   return normalized;
 }

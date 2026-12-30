@@ -510,6 +510,42 @@ try {
   const start = await bootstrap();
   if (process.argv[3] === "--restart") {
     await restartChecks(start);
+  } else if (process.argv[3] === "--plans") {
+    const route = "maintenance-workbench?siteId=nanjing";
+    let snapshot = await call(null, route);
+    for (let batch = 0; batch < 3; batch++) {
+      snapshot = await call("plans-create-100", route, {
+        siteId: "nanjing", action: "create_plan", clientMutationId: randomUUID(), expectedRevision: snapshot.revision,
+        plan: { title: "隔离单鱼计划", type: "inspection", frequency: "daily" },
+        targets: rows(100, i => ({ targetType: "fish", stockItemId: "fish" + (3600 + 100 * batch + i) })),
+      });
+    }
+    for (let i = 0; i < rounds; i++) {
+      const current = await call("plans-read-300", route);
+      assert.equal(current.revision, snapshot.revision);
+      assert.equal(current.plans.length, 300);
+      assert.equal(current.tasks.length, 300);
+      assert.ok(current.tasks.every(task => task.status === "pending" && !task.targetUnavailable));
+    }
+  } else if (process.argv[3] === "--draft") {
+    const route = "stock/adjustment-draft";
+    let prior = null;
+    for (let i = 0; i < rounds; i++) {
+      const read = await call("draft-load", route);
+      assert.deepEqual(read.draft, prior);
+      const result = await call("draft-save", route, {
+        action: "save", expectedVersion: prior?.version ?? null,
+        draft: { id: prior?.id, siteId: "nanjing", activeSubTankId: "tank-n", removeStockIds: ["fish3600"],
+          notes: "盘库回归" + i, additions: [{ id: "qa", productId: "price-product", batchId: "batch-n", subTankId: "tank-n",
+            quantity: 1, status: "healthy", priceMode: "product", inDate: "2026-11-18" }] },
+      });
+      assert.equal(result.draft.notes, "盘库回归" + i);
+      assert.deepEqual(result.draft.removeStockIds, ["fish3600"]);
+      assert.equal(result.draft.additions.length, 1);
+      prior = result.draft;
+    }
+    await call("draft-discard", route, { action: "delete", expectedVersion: prior.version, draft: { id: prior.id } });
+    assert.equal((await call(null, route)).draft, null);
   } else if (process.argv[3] === "--cancel") {
     await checkCancellation();
   } else if (process.argv[3] === "--loss") {

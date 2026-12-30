@@ -47,7 +47,6 @@ export function Login() {
       };
       saveAuthSession(user, typeof result.token === "string" ? result.token : undefined, result.expiresAt);
       setState((s) => ({ ...s, user }));
-      toast.success(`欢迎，${user.username}`);
     } catch {
       toast.error("暂时无法登录，请检查网络后重试");
     } finally {

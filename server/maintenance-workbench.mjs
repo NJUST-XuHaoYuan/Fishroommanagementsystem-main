@@ -1,3 +1,5 @@
+import { stateProjection } from "./state-projection.mjs";
+import { fishExitReasons, indexMaintenanceStock, stopExitedFishWork } from "./maintenance-fish-exit.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { detachedHistory } from "./bio-storage.mjs";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
@@ -55,8 +57,7 @@ function location(state, input, siteId) {
   let tankId = string(input.tankId, "缸组", 120), stockItemId = string(input.stockItemId, "鱼只编号", 120);
   let fish;
   if (targetType === "fish") {
-    const matches = list(state.stock).filter(item => item.id === stockItemId);
-    fish = matches.length === 1 ? matches[0] : null;
+    fish = (state.maintenanceStock ?? indexMaintenanceStock(state.stock)).get(stockItemId);
     if (!fish || String(fish.siteId || "nanjing") !== siteId) fail("鱼只不存在或已移到其他场地", 409, "MAINTENANCE_TARGET_UNAVAILABLE");
     if (fish.lost) fail("该鱼已损耗，不能执行计划", 409, "MAINTENANCE_TARGET_UNAVAILABLE");
     if (isStockInTransfer(fish)) fail("该鱼正在移缸在途，签收入缸后才能执行", 409, "MAINTENANCE_TARGET_UNAVAILABLE");
@@ -91,7 +92,7 @@ function planDefinition(state, input, siteId, today, existing) {
   const weekdays = input.frequency === "weekly" ? input.weekdays : [];
   if (!Array.isArray(weekdays) || (input.frequency === "weekly" && !weekdays.length) || weekdays.some(day => !Number.isInteger(day) || day < 1 || day > 7)) fail("每周计划请选择有效星期");
   const { dueDate: ignored, ...definition } = taskDefinition(state, input, siteId, today);
-  return { ...definition, frequency: input.frequency, weekdays: [...new Set(weekdays)].sort(), startDate, enabled: input.enabled !== false };
+  return { ...definition, frequency: input.frequency, weekdays: [...new Set(weekdays)].sort(), startDate, enabled: input.enabled ?? existing?.enabled ?? true };
 }
 function targetsFor(body, definition) {
   if (body.targets === undefined) return [definition];
@@ -154,7 +155,7 @@ export function maintenanceTargetAvailability(target, state, siteId) {
     if (target.subTankId) throw new Error("旧任务按子缸安排，请编辑并重新选择缸组或鱼只");
     const current = location(state, target, siteId);
     const group = list(state.tankGroups).find(item => item.id === current.tankId);
-    const fish = current.stockItemId && list(state.stock).find(item => item.id === current.stockItemId);
+    const fish = current.stockItemId && (state.maintenanceStock ?? indexMaintenanceStock(state.stock)).get(current.stockItemId);
     const sub = fish && list(group?.subTanks).find(item => item.id === fish.subTankId);
     return { targetUnavailable: false, targetUnavailableReason: "", currentTankId: current.tankId, currentTankName: current.tankName,
       ...(fish?.offTankTreatment?.bucketNo ? { currentBucketNo: fish.offTankTreatment.bucketNo } : {}),
@@ -213,6 +214,7 @@ export function applyMaintenanceWorkbenchAction(stored, body, { state, siteId, a
     const matches = data.plans.filter(plan => plan.id === body.planId);
     if (matches.length !== 1) fail("重复计划不存在，请刷新后重试", 404);
     const plan = matches[0], before = clone(plan), definition = planDefinition(state, body.plan, siteId, today, plan);
+    if (definition.enabled || definition.stockItemId !== plan.stockItemId) delete plan.autoPauseReason;
     delete plan.subTankId; delete plan.subTankName; delete plan.stockItemId; delete plan.fishCode; delete plan.productName;
     Object.assign(plan, definition, { updatedAt: now, updatedBy: account.username, lastMaterializedDate: plan.lastMaterializedDate && plan.lastMaterializedDate > today ? plan.lastMaterializedDate : today });
     history(data, action, plan.title, account, now, { planId: plan.id, detail: "只修改后续计划，已生成任务保持原安排", before, after: clone(plan) });
@@ -223,7 +225,11 @@ export function applyMaintenanceWorkbenchAction(stored, body, { state, siteId, a
     const plan = matches[0];
     if (plan.enabled === body.enabled) return data;
     plan.enabled = body.enabled; plan.updatedAt = now; plan.updatedBy = account.username;
-    if (body.enabled) plan.lastMaterializedDate = previousDay(today);
+    if (body.enabled) {
+      if (plan.targetType === "fish") location(state, plan, siteId);
+      delete plan.autoPauseReason;
+      plan.lastMaterializedDate = previousDay(today);
+    }
     history(data, action, plan.title, account, now, { planId: plan.id, detail: body.enabled ? "启用计划" : "停用计划，保留已生成任务" });
   } else if (action === "add_handoff") {
     fields(body.handoff, ["content", "assignedTo", "followUpAt", "taskId"]);
@@ -314,17 +320,19 @@ export function createMaintenanceWorkbenchHandler({ pool, stateId, readBody, sen
       await schemaReady;
       client = await pool.connect();
       await client.query("BEGIN");
-      const state = (await client.query(`SELECT data->'personnel' AS personnel, data->'sites' AS sites,
-        data->'tankGroups' AS "tankGroups", data->'products' AS products,
+      const state = (await client.query(`SELECT personnel, sites, "tankGroups", products,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s->'id','siteId',s->'siteId','subTankId',s->'subTankId',
           'productId',s->'productId','code',s->'code','lost',s->'lost','tankTransfer',s->'tankTransfer','offTankTreatment',s->'offTankTreatment'))
-          FROM jsonb_array_elements(COALESCE(data->'stock','[]'::jsonb)) s),'[]'::jsonb) AS stock,
+          FROM jsonb_array_elements(fields.stock) s),'[]'::jsonb) AS stock,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('status',s->'status','itemStockIds',s->'itemStockIds'))
-          FROM jsonb_array_elements(COALESCE(data->'shipments','[]'::jsonb)) s),'[]'::jsonb) AS shipments,
+          FROM jsonb_array_elements(fields.shipments) s),'[]'::jsonb) AS shipments,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('status',o->'status','items',o->'items'))
-          FROM jsonb_array_elements(COALESCE(data->'orders','[]'::jsonb)) o WHERE o->>'status'='completed'),'[]'::jsonb) AS orders
-        FROM app_state WHERE id = $1 FOR SHARE`, [stateId])).rows[0];
+          FROM jsonb_array_elements(fields.orders) o WHERE o->>'status'='completed'),'[]'::jsonb) AS orders
+        ${stateProjection(["personnel", "sites", "tankGroups", "products", "stock", "shipments", "orders"])}
+        FOR SHARE OF app_state`, [stateId])).rows[0];
       if (!state) fail("系统数据暂不可用", 503);
+      // Per locked snapshot, never shared between users or requests.
+      state.maintenanceStock = indexMaintenanceStock(state.stock);
       state.maintenanceShippedIds = projectedShippedOutStockIds(state);
       refreshAuth(req, state); requireSite(req, state, siteId);
       const permissions = { canCreate: hasPermission(req.auth.account, "daily", "create"), canUpdate: hasPermission(req.auth.account, "daily", "update"), canDelete: hasPermission(req.auth.account, "daily", "delete") };
@@ -350,9 +358,14 @@ export function createMaintenanceWorkbenchHandler({ pool, stateId, readBody, sen
         }
       }
       if (req.method === "POST" && body.expectedRevision !== revision) fail("工作台已被更新，请刷新后核对再保存", 409, "MAINTENANCE_WORKBENCH_CONFLICT");
-      const now = nowInChina(), materialized = materializeMaintenancePlans(data, siteId, now);
+      const now = nowInChina();
+      // Reconcile existing plans before generating occurrences, including
+      // pre-upgrade losses and departures recorded via older clients.
+      const reconciled = stopExitedFishWork(data, siteId, fishExitReasons(state, siteId), now);
+      const materialized = materializeMaintenancePlans(reconciled, siteId, now);
+      let changed = materialized.changed || reconciled !== data;
+      let materializationPending = materialized.materializationPending;
       data = materialized.data;
-      let changed = materialized.changed, materializationPending = materialized.materializationPending;
       if (req.method === "POST") {
         let completionRecord;
         if (body.action === "complete_task") {

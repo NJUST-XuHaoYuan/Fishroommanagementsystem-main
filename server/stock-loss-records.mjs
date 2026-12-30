@@ -1,3 +1,4 @@
+import { stopFishWorkForMutation } from "./maintenance-fish-exit.mjs";
 import { soldFishConditionNotifications } from "./sold-fish-condition-notifications.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { stateProjection } from "./state-projection.mjs";
@@ -146,6 +147,7 @@ export function createStockLossService(deps) {
       await append(client, "lossRecords", lossRecordUpdates);
       await audit(client, operationLog);
     }
+    await stopFishWorkForMutation(client, stateId, lossRecordUpdates, "loss", nowLocal());
     return { ok: true, idempotent: false, ...sanitizeDelta({ ...state, stock: nextStock, batches: nextBatches, lossRecords: lossRecordUpdates, bioRecords: bioRecordUpdates },
       { stockUpdates, batchUpdates, bioRecordUpdates, lossRecordUpdates }, req.auth.account), operationLog };
   }

@@ -23,6 +23,7 @@ export type MaintenanceTask = {
   currentBucketNo?: string; currentTankId?: string; currentTankName?: string; currentSubTankId?: string; currentSubTankName?: string;
 };
 export type MaintenancePlan = Pick<MaintenanceTask, "id" | "siteId" | "title" | "type" | "targetType" | "stockItemId" | "fishCode" | "productName" | "tankId" | "tankName" | "subTankId" | "assignedTo" | "notes" | "dueTime" | "targetUnavailable" | "targetUnavailableReason" | "currentBucketNo" | "currentTankId" | "currentTankName" | "currentSubTankId" | "currentSubTankName"> & {
+  autoPauseReason?: string;
   enabled: boolean; frequency: "daily" | "weekly"; weekdays: number[]; startDate: string;
   createdAt: string; createdBy: string; createdByName?: string; updatedAt?: string; updatedBy?: string;
 };

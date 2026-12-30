@@ -250,7 +250,7 @@ test("confirming dispatch uses saved packing evidence and keeps dispatch and rec
   assert.match(deliver, /if \(shipmentFulfillmentState\(shipment\)\?\.pending\) return toast\.error/);
   assert.doesNotMatch(deliver, /if \(shipment\.fulfillmentCorrection\)/);
   const confirm = source.slice(source.indexOf("const confirmOutboundShipment ="), source.indexOf("const cancelShipment ="));
-  assert.match(confirm, /if \(shipmentFulfillmentState\(shipment\)\?\.shippingTimePending\) return toast\.error/);
+  assert.match(confirm, /if \(shipmentFulfillmentState\(shipment\)\?\.shippingTimePending\) return void toast\.error[\s\S]*?await postOrderApi\("shipments\/confirm"/);
   assert.doesNotMatch(confirm, /if \(shipmentFulfillmentState\(shipment\)\?\.pending\)/);
 });
 

@@ -329,3 +329,11 @@ test("PostgreSQL: malformed or forged requests roll back and remain scoped to th
   assert.equal((await s.request({ ...create, siteId: "jiangyin", expectedRevision: 0 })).status, 400);
   assert.equal((await s.request()).body.revision, 0); assert.equal((await s.request()).body.tasks.length, 0);
 });
+
+test("measurement requirements are guidance: one valid current reading completes a task even if its notes name other indicators", () => {
+  const pending = apply(emptyMaintenanceWorkbench(), { ...create, task: { ...task, notes: "测总氨、亚硝酸盐" } });
+  const completion = { kind: "waterQualityRecord", recordId: "water-1" };
+  const done = apply(pending, { action: "complete_task", taskId: pending.tasks[0].id, completion });
+  assert.deepEqual(done.tasks[0].completion.record.values, [{parameterId:"ph",value:8.1}]);
+  assert.equal(done.tasks[0].status, "completed");
+});

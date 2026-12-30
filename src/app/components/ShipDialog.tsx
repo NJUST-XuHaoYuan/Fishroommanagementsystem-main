@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { useState, useEffect } from "react";
 import { configuredShippingCarriers, Order, OrderItem, type StockTankTransfer, useStore } from "../store";
 import { Button } from "./ui/button";
@@ -16,9 +17,7 @@ import { outboundTransferConfirmationKey, outboundTransferSnapshotsMatch, select
 import { visibleSitesForUser } from "../utils/sites";
 
 function todayDateString(): string {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
+  return businessDate();
 }
 
 export type ShipFormData = {

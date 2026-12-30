@@ -1,3 +1,5 @@
+import { groupOrderShipments } from "../utils/orderShipments";
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { useCallback, useState, useMemo, useRef, useEffect } from "react";
 import {
   useStore, BioRecord, Order, OrderItem, OrderStatus, Shipment, ShipmentDamageReplacement, Product, StockItem,
@@ -554,9 +556,7 @@ function hasPaymentRecords(order: Order): boolean {
 }
 
 function todayDateString(): string {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
+  return businessDate();
 }
 
 function expectedBioRecord(record: BioRecord) {
@@ -4281,6 +4281,13 @@ function OrderDetailDialog({
 
   const [editMode, setEditMode] = useState(false);
   const [detailTab, setDetailTab] = useState("info");
+  // Load payment details only on the first visit. Once opened, keep the
+  // cashier mounted so changing tabs does not erase an unfinished receipt.
+  const [cashierContext, setCashierContext] = useState("");
+  useEffect(() => {
+    if (!open) setCashierContext("");
+    else if (detailTab === "cashier") setCashierContext(businessContextKey);
+  }, [open, detailTab, businessContextKey]);
   const mobileLayout = useIsMobile();
   const detailScroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -4613,7 +4620,7 @@ function OrderDetailDialog({
       return {
         ...form,
         source: nextSource,
-        customerId: form.customerId || (isPlatformOrderSource(nextSource) ? order.customerId : ""),
+        customerId: form.customerId || (isPlatformOrderSource(nextSource) ? order?.customerId || "" : ""),
         platformOrderNo: isPlatformOrderSource(nextSource) ? form.platformOrderNo : "",
         paymentMethodId: selectedPaymentMethod?.id ?? "",
         paymentChannel: selectedPaymentMethod?.channel ?? "",
@@ -4912,11 +4919,11 @@ function OrderDetailDialog({
     if (shipmentConfirmSaving) return;
     const session = captureNewCustomerSession();
     const requestContext = businessContextKey;
-    if (!session) return toast.error("登录已过期，请重新登录后操作");
-    if (["completed", "cancelled"].includes(order.status)) return toast.error("已完成或已取消订单不能再确认发货");
-    if (shipment.status !== "outbound") return toast.error("只有已出库的商品可以确认发货");
-    if (shipmentFulfillmentState(shipment)?.shippingTimePending) return toast.error("实际发货时间尚未核实，请管理员先在“更正发货与签收时间”中核对。");
-    if (shipment.shipMethod === "pickup" ? packingVideos.length < 1 : packingProof.length < 2) return toast.error(shipment.shipMethod === "pickup" ? "请至少上传 1 段打包前鱼只视频" : "请至少上传 2 张打包凭证");
+    if (!session) return void toast.error("登录已过期，请重新登录后操作");
+    if (["completed", "cancelled"].includes(order.status)) return void toast.error("已完成或已取消订单不能再确认发货");
+    if (shipment.status !== "outbound") return void toast.error("只有已出库的商品可以确认发货");
+    if (shipmentFulfillmentState(shipment)?.shippingTimePending) return void toast.error("实际发货时间尚未核实，请管理员先在“更正发货与签收时间”中核对。");
+    if (shipment.shipMethod === "pickup" ? packingVideos.length < 1 : packingProof.length < 2) return void toast.error(shipment.shipMethod === "pickup" ? "请至少上传 1 段打包前鱼只视频" : "请至少上传 2 张打包凭证");
     const pickup = shipment.shipMethod === "pickup";
     if (!confirmWrite(
       pickup ? "确认客户已取走这批鱼？" : "确认这批鱼已交给承运方？",
@@ -5590,11 +5597,11 @@ function OrderDetailDialog({
 </div></details>}
               </TabsContent>
               <TabsContent value="cashier" forceMount hidden={detailTab !== "cashier"} style={detailTab !== "cashier" ? { display: "none" } : undefined} className="m-0 space-y-5">
-                <OrderCashierPanel key={`cashier:${businessContextKey}`} active={open && detailTab === "cashier"} afterSalesAdjustment={afterSalesAdjustment} order={order} shipments={state.shipments} amountDue={amountDue} canUpdate={canUpdateBusiness} refundAvailable={canRegisterOrderRefund(order, hasActuallyShipped, canUpdateBusiness)} refundSaving={refundSaving} onRefund={() => setRefundOpen(true)}
+                {open && cashierContext === businessContextKey && <OrderCashierPanel key={`cashier:${businessContextKey}`} active={open && detailTab === "cashier"} afterSalesAdjustment={afterSalesAdjustment} order={order} shipments={state.shipments} amountDue={amountDue} canUpdate={canUpdateBusiness} refundAvailable={canRegisterOrderRefund(order, hasActuallyShipped, canUpdateBusiness)} refundSaving={refundSaving} onRefund={() => setRefundOpen(true)}
                   onApplied={(result, session) => applyOrderApiResult(setState, result, { session })}
                   onRecordActualFee={permission.canUpdate && orderShipments.some((shipment) => shipmentHasPendingActualShippingFee(order, shipment)) && !["completed", "cancelled"].includes(order.status) ? () => { setDetailTab("logistics"); openShipmentFee(orderShipments.find((shipment) => shipmentHasPendingActualShippingFee(order, shipment))!); } : undefined}>
                   {!editMode && feeContent}
-                </OrderCashierPanel>
+                </OrderCashierPanel>}
               </TabsContent>
               <TabsContent value="care" className="m-0 space-y-5">
                 <OrderCarePanel key={`care:${businessContextKey}`} order={order} canManage={canUpdateBusiness}
@@ -7487,7 +7494,8 @@ export function OrdersView({
   }, [loadPaymentClaims, state.orders]);
 
   const customers = state.customers ?? [];
-  const getCustomer = (customerId: string) => customers.find((c) => c.id === customerId);
+  const customerMap = useMemo(() => new Map(customers.map(c => [c.id, c])), [customers]);
+  const getCustomer = (customerId: string) => customerMap.get(customerId);
   const viewCustomer = viewCustomerId ? getCustomer(viewCustomerId) ?? null : null;
   const changeDateFrom = (value: string) => {
     if (value && value > today) {
@@ -7535,8 +7543,9 @@ export function OrdersView({
     () => state.orders.filter(order => !personalWorkspace || isCurrentUserContactOrder(order)).sort(compareOrdersByCreatedDesc),
     [state.orders, personalWorkspace, isCurrentUserContactOrder]
   );
-  const followupContext = JSON.stringify([activeSiteId, state.user?.username, state.user?.role, state.user?.visibleSiteIds, state.user?.account, captureNewCustomerSession()?.key,
-    orderList.filter(order => order.status === "completed").map(order => order.id).sort()]);
+  const shipmentsByOrder = useMemo(() => groupOrderShipments(state.shipments), [state.shipments]);
+  const followupContext = personalWorkspace ? JSON.stringify([activeSiteId, state.user?.username, state.user?.role, state.user?.visibleSiteIds, state.user?.account, captureNewCustomerSession()?.key,
+    orderList.filter(order => order.status === "completed").map(order => order.id).sort()]) : "";
   const followupContextRef = useRef(followupContext);
   followupContextRef.current = followupContext;
   const followupRequestKey = JSON.stringify([followupContext, followupAttempt]);
@@ -7563,10 +7572,10 @@ export function OrdersView({
   }, [personalWorkspace, followupContext, followupRequestKey, activeSiteId]);
   const pendingFollowupIds = useMemo(() => new Set((followups.rows || []).filter(row => row.followupCount === 0).map(row => row.orderId)), [followups.rows]);
   const salesTodoById = useMemo(() => new Map((personalWorkspace ? orderList : []).map(order => [order.id, {
-    remaining: salesCollectionRemaining(order, calcAmountDue(order, state.shipments)),
-    shipment: salesPendingShipment(order, state.shipments),
+    remaining: salesCollectionRemaining(order, calcAmountDue(order, shipmentsByOrder.get(order.id) ?? [])),
+    shipment: salesPendingShipment(order, shipmentsByOrder.get(order.id) ?? []),
     followup: order.status === "completed" && pendingFollowupIds.has(order.id),
-  }])), [orderList, personalWorkspace, state.shipments, pendingFollowupIds]);
+  }])), [orderList, personalWorkspace, shipmentsByOrder, pendingFollowupIds]);
   const salesTodoCounts = useMemo(() => ({
     collection: [...salesTodoById.values()].filter(value => value.remaining === null || value.remaining > 0).length,
     shipment: [...salesTodoById.values()].filter(value => value.shipment.pending).length,
@@ -7584,15 +7593,10 @@ export function OrdersView({
     fishDisplayCodes: string[];
   };
   const orderRows = useMemo<OrderListRow[]>(() => {
-    const customerMap = new Map(customers.map((customer) => [customer.id, customer]));
     const productMap = new Map(state.products.map((product) => [product.id, product]));
     const stockMap = new Map(state.stock.map((stock) => [stock.id, stock]));
     const batchMap = new Map(state.batches.map((batch) => [batch.id, batch]));
     const subTankMap = indexOrderTanks(state);
-    const shipmentsByOrder = new Map<string, Shipment[]>();
-    for (const shipment of state.shipments) {
-      shipmentsByOrder.set(shipment.orderId, [...(shipmentsByOrder.get(shipment.orderId) ?? []), shipment]);
-    }
 
     return orderList.map((order) => {
       const customer = customerMap.get(order.customerId);
@@ -7661,7 +7665,7 @@ export function OrdersView({
       ].filter(Boolean).join(" ");
       return { ...order, searchText, fishSearchCodes, fishDisplayCodes };
     });
-  }, [customers, orderList, state.batches, state.products, state.shipments, state.sites, state.stock, state.tankGroups]);
+  }, [customerMap, orderList, state.batches, state.products, shipmentsByOrder, state.sites, state.stock, state.tankGroups]);
 
 	  const filteredOrders = useMemo(() => {
 	    return orderRows.filter((o) => {
@@ -7670,12 +7674,12 @@ export function OrdersView({
           return salesTodo === "collection" ? todo?.remaining === null || Number(todo?.remaining) > 0 : salesTodo === "shipment" ? todo?.shipment.pending === true : todo?.followup === true;
         }
 	      if (!matchesWholesaleOrderFilter(o, wholesaleFilter)) return false;
-        if (shippingSettlementFilter !== "all" && (o.status === "cancelled" || shippingSettlementFilterStatus(o, state.shipments) !== shippingSettlementFilter)) return false;
+        if (shippingSettlementFilter !== "all" && (o.status === "cancelled" || shippingSettlementFilterStatus(o, shipmentsByOrder.get(o.id) ?? []) !== shippingSettlementFilter)) return false;
 	      if (!matchesPlannedShipmentRange(o, {
           from: quickShipDate || plannedShipFrom,
           to: quickShipDate || plannedShipTo,
         })) return false;
-	      if (pendingTrackingOnly && !hasPendingTrackingShipmentOrder(o, state.shipments)) return false;
+	      if (pendingTrackingOnly && !hasPendingTrackingShipmentOrder(o, shipmentsByOrder.get(o.id) ?? [])) return false;
 	      if (statusFilter === "active" && !isActiveOrder(o)) return false;
       if (statusFilter === "completed" && o.status !== "completed") return false;
       if (ownerScope === "mine" && !isCurrentUserContactOrder(o)) return false;
@@ -7683,7 +7687,7 @@ export function OrdersView({
       if (dateTo && o.date > dateTo) return false;
 	      return true;
 	    });
-	  }, [orderRows, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, state.shipments, statusFilter, wholesaleFilter, shippingSettlementFilter, ownerScope, isCurrentUserContactOrder, dateFrom, dateTo, personalWorkspace, salesTodo, salesTodoById]);
+	  }, [orderRows, quickShipDate, plannedShipFrom, plannedShipTo, pendingTrackingOnly, shipmentsByOrder, statusFilter, wholesaleFilter, shippingSettlementFilter, ownerScope, isCurrentUserContactOrder, dateFrom, dateTo, personalWorkspace, salesTodo, salesTodoById]);
 
   const matchingOrders = useMemo(() => {
     return rankOrderSearchRows(filteredOrders, mobileSearch);
@@ -7793,8 +7797,8 @@ export function OrdersView({
     [orderList, tomorrow]
   );
   const pendingTrackingCount = useMemo(
-    () => orderList.filter((order) => hasPendingTrackingShipmentOrder(order, state.shipments)).length,
-    [orderList, state.shipments]
+    () => orderList.filter((order) => hasPendingTrackingShipmentOrder(order, shipmentsByOrder.get(order.id) ?? [])).length,
+    [orderList, shipmentsByOrder]
   );
   const mobileProductById = useMemo(
     () => new Map(state.products.map((product) => [product.id, product])),
@@ -7807,13 +7811,13 @@ export function OrdersView({
     const names = order.items.map(item => mobileProductById.get(item.productId)?.name || item.productId);
     const pickup = isPickupOrderSource(order.source);
     return <MobileOrderCard key={order.id}
-      orderNo={order.orderNo} date={order.date} amount={calcAmountDue(order, state.shipments)}
+      orderNo={order.orderNo} date={order.date} amount={calcAmountDue(order, shipmentsByOrder.get(order.id) ?? [])}
       customer={customer?.name || (isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户")}
       source={orderSourceLabel(order.source)} owner={orderOwnerName(order, state.personnel ?? [])}
       products={names} codes={order.fishDisplayCodes}
       planned={pickup ? "到店自提" : order.plannedShipDate || order.items.map(item => item.plannedShipDate).filter(Boolean).sort()[0]}
       today={today} tomorrow={tomorrow} active={isActiveOrder(order)}
-      status={<OrderStatusTags order={order} shipments={state.shipments} />}
+      status={<OrderStatusTags order={order} shipments={shipmentsByOrder.get(order.id) ?? []} />}
       selecting={selectionMode} selected={selectedOrderIds.has(order.id)}
       onSelect={checked => toggleSelectedOrder(order.id, checked)}
       onOpen={tab => { setDetailInitialTab(tab); setViewOrder(order); }}
@@ -7827,8 +7831,8 @@ export function OrdersView({
     key={JSON.stringify([viewCustomer.id, activeSiteId, personalWorkspace, state.user?.username, state.user?.role, state.user?.account])}
     customer={viewCustomer}
     orders={orderList}
-    amountDue={order => calcAmountDue(order, state.shipments)}
-    renderStatus={order => <OrderStatusTags order={order} shipments={state.shipments} />}
+    amountDue={order => calcAmountDue(order, shipmentsByOrder.get(order.id) ?? [])}
+    renderStatus={order => <OrderStatusTags order={order} shipments={shipmentsByOrder.get(order.id) ?? []} />}
     onClose={() => setViewCustomerId(null)}
     onOpenOrder={order => { setViewCustomerId(null); setDetailInitialTab("info"); setViewOrder(order); }}
   />;
@@ -7840,7 +7844,7 @@ export function OrdersView({
         {salesTodo !== "followup" && followups.error && <p role="status" className="text-sm text-muted-foreground">回访待办暂时无法加载，请在「待回访」中重试；收款和发货待办仍可处理。</p>}
         <SalesWorkbenchOrderList tab={salesTodo} rows={matchingOrders.map(order => {
           const customer = getCustomer(order.customerId);
-          const names = [...new Set(order.items.map(item => state.products.find(product => product.id === item.productId)?.name).filter(Boolean))];
+          const names = [...new Set(order.items.map(item => mobileProductById.get(item.productId)?.name).filter(Boolean))];
           const todo = salesTodoById.get(order.id);
           return { id: order.id, orderNo: order.orderNo, customer: customer?.name || (isPlatformOrderSource(order.source) ? platformOrderDisplayName(order) : "未关联客户"),
             productSummary: `${names.slice(0, 3).join("、") || "商品记录"}${names.length > 3 ? "等" : ""} · ${order.items.length} 条`, date: order.date,
@@ -8086,13 +8090,13 @@ export function OrdersView({
             key: "shippingFee",
             title: <span className="block whitespace-nowrap text-right">订单应收</span>,
             render: (r) => (
-              <span className="block whitespace-nowrap text-right font-semibold tabular-nums">¥{calcAmountDue(r, state.shipments).toFixed(2)}</span>
+              <span className="block whitespace-nowrap text-right font-semibold tabular-nums">¥{calcAmountDue(r, shipmentsByOrder.get(r.id) ?? []).toFixed(2)}</span>
             ),
           },
           {
             key: "status",
             title: "状态",
-            render: (r) => <OrderStatusTags order={r} shipments={state.shipments} className="min-w-40 gap-y-1.5" />,
+            render: (r) => <OrderStatusTags order={r} shipments={shipmentsByOrder.get(r.id) ?? []} className="min-w-40 gap-y-1.5" />,
           },
         ]}
         actions={(row) => (

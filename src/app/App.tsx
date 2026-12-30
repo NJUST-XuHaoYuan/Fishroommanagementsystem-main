@@ -196,6 +196,11 @@ const SITE_SCOPED_KEYS = [
 
 function backfillSiteScopedData(data: any) {
   const next = { ...data };
+  // PostgreSQL projections return null for never-initialized lists. Keep
+  // legacy empty sites navigable without inserting the sample store rows.
+  for (const key of [...SITE_SCOPED_KEYS, "products", "personnel", "customers", "customerSources"]) {
+    if (next[key] == null) next[key] = [];
+  }
   next.sites = getSites(next);
   SITE_SCOPED_KEYS.forEach((key) => {
     if (!Array.isArray(next[key])) return;
@@ -876,8 +881,9 @@ function AdminApp() {
         const full = await fetch(url, { headers: authJsonHeaders(), signal: controller.signal });
         const fresh = await full.json();
         if (!requestIsCurrent()) return false;
-        if (!full.ok || !fresh.data || fresh.blocks) throw Object.assign(new Error("数据刷新失败"), { status: full.status });
-        responseData = fresh.data;
+        const snapshot = restoreSliceBlocks(fresh, null);
+        if (!full.ok || !snapshot || fresh.blocks) throw Object.assign(new Error("数据刷新失败"), { status: full.status });
+        responseData = snapshot;
         result.version = fresh.version;
         result.blocks = undefined;
       }

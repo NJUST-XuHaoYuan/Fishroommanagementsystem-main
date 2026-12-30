@@ -1,4 +1,4 @@
-import { Component, lazy, type ComponentType, type ReactNode } from "react";
+import { Component, lazy, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import type { ViewKey } from "./components/Layout";
 
 // Load the current view in parallel with its authorized data. Keep the app
@@ -34,9 +34,9 @@ export class ViewBoundary extends Component<{ children: ReactNode }, { failed: b
 }
 
 function viewModule<T extends ComponentType<any>>(load: () => Promise<T>) {
-  let pending: Promise<{ default: T }> | undefined;
+  let pending: Promise<{ default: ComponentType<ComponentProps<T>> }> | undefined;
   const preload = () => pending ??= load().then(component => ({ default: component }))
-    .catch(() => ({ default: UnavailableModule as T }));
+    .catch(() => ({ default: UnavailableModule }));
   return Object.assign(lazy(preload), { preload });
 }
 

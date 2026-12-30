@@ -5,6 +5,7 @@ import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, R
 import { useStore, type Order, type Shipment, type Store } from "../store";
 import { cashierEntryClaims, orderCashierEntries, orderCashierTotals, type CashierEntry } from "../utils/orderCashier";
 import type { PaymentProofClaim, PaymentProofDetail } from "../utils/orderPaymentProof";
+import { usePermission } from "../utils/permissions";
 import { orderBusinessContext } from "../utils/orderBusinessOwnership";
 import { captureNewCustomerSession } from "../utils/newCustomerEvidence";
 import type { NewCustomerSession } from "../utils/newCustomerEvidence";
@@ -37,11 +38,17 @@ export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjus
   children?: ReactNode;
 }) {
   const { state } = useStore();
+  const finance = usePermission("finance");
+  const orders = usePermission("orders");
+  // Proof details are narrower than the order and its settlement summary.
+  // The API independently rechecks the current owner and permissions.
+  const canReadProof = canUpdate || finance.canUpdate;
+  const canReadSettlement = finance.canUpdate || orders.canCreate || orders.canUpdate || orders.canDelete;
   const contextKey = orderBusinessContext(state.user, order, canUpdate, captureNewCustomerSession()?.key);
   const [proofState, setProofState] = useState<{ context: string; detail: PaymentProofDetail | null } | null>(null);
-  const proofDetail = proofState?.context === contextKey && proofState.detail?.orderId === order.id ? proofState.detail : null;
+  const proofDetail = canReadProof && proofState?.context === contextKey && proofState.detail?.orderId === order.id ? proofState.detail : null;
   const [shippingState, setShippingState] = useState<{ context: string; detail: ShippingSettlementDetail | null } | null>(null);
-  const shippingDetail = shippingState?.context === contextKey && shippingState.detail?.orderId === order.id ? shippingState.detail : null;
+  const shippingDetail = canReadSettlement && shippingState?.context === contextKey && shippingState.detail?.orderId === order.id ? shippingState.detail : null;
   const [refreshRequest, setRefreshRequest] = useState(0);
   const [openRequest, setOpenRequest] = useState<PaymentProofOpenRequest>();
   const [selectedId, setSelectedId] = useState("");
@@ -97,7 +104,10 @@ export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjus
     </dl>
 
     <div className="min-w-0">
-      <div className="order-cash-filters mb-2 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><h4 className="text-base font-semibold">收支记录 <span className="text-sm font-normal text-muted-foreground">{entries.length} 笔</span></h4><Button type="button" variant="ghost" size="sm" className="min-h-[44px] min-w-[44px]" aria-label="刷新收支记录与凭证" onClick={() => setRefreshRequest(current => current + 1)}><RefreshCw className="size-4" /><span className="sr-only">刷新</span></Button></div><div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1" role="group" aria-label="收支记录方向">{([["all", "全部"], ["in", "入账"], ["out", "出账"]] as const).map(([value, label]) => <Button key={value} type="button" size="sm" variant={direction === value ? "default" : "ghost"} className="min-h-9 px-4" aria-pressed={direction === value} onClick={() => { setDirection(value); setSelectedId(""); }}>{label}</Button>)}</div></div>
+      <div className="order-cash-filters mb-2 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><h4 className="text-base font-semibold">收支记录 <span className="text-sm font-normal text-muted-foreground">{entries.length} 笔</span></h4>{(canReadProof || (canReadSettlement && freight.enabled)) &&
+        <Button type="button" variant="ghost" size="sm" className="min-h-[44px] min-w-[44px]" aria-label={canReadProof ? "刷新收支记录与凭证" : "刷新运费结算"} onClick={refresh}>
+          <RefreshCw className="size-4" /><span className="sr-only">刷新</span>
+        </Button>}</div><div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1" role="group" aria-label="收支记录方向">{([["all", "全部"], ["in", "入账"], ["out", "出账"]] as const).map(([value, label]) => <Button key={value} type="button" size="sm" variant={direction === value ? "default" : "ghost"} className="min-h-9 px-4" aria-pressed={direction === value} onClick={() => { setDirection(value); setSelectedId(""); }}>{label}</Button>)}</div></div>
       {visibleEntries.length === 0 ? <p className="border-y py-6 text-center text-sm text-muted-foreground">{entries.length ? "暂无此类收支记录" : "尚无收支记录。"}</p> : <div className="divide-y border-y">
         {visibleEntries.map(entry => {
           const evidenceCount = cashierEntryEvidenceCount(entry, proofDetail?.claims, shippingDetail?.refunds, proofDetail !== null);
@@ -113,9 +123,9 @@ export function OrderCashierPanel({ order, shipments, amountDue, afterSalesAdjus
       </div>}
     </div>
 
-    <OrderPaymentProofPanel key={`cashier-proof:${contextKey}`} orderId={order.id} allowSubmit={canUpdate} onApplied={onApplied} openRequest={openRequest} presentation="cashier" onDetailChange={onDetailChange} refreshRequest={refreshRequest} />
+    {canReadProof && <OrderPaymentProofPanel key={`cashier-proof:${contextKey}`} orderId={order.id} allowSubmit={canUpdate} onApplied={onApplied} openRequest={openRequest} presentation="cashier" onDetailChange={onDetailChange} refreshRequest={refreshRequest} />}
 
-    <OrderShippingSettlementPanel key={`cashier-freight:${contextKey}`} order={order} shipments={shipments} canUpdate={canUpdate} onApplied={onApplied} onRecordActualFee={onRecordActualFee} refundOpenRequest={shippingRefundRequest} amountDue={amountDue} onDetailChange={onShippingDetailChange} refreshRequest={refreshRequest} />
+    {canReadSettlement && <OrderShippingSettlementPanel key={`cashier-freight:${contextKey}`} order={order} shipments={shipments} canUpdate={canUpdate} onApplied={onApplied} onRecordActualFee={onRecordActualFee} refundOpenRequest={shippingRefundRequest} amountDue={amountDue} onDetailChange={onShippingDetailChange} refreshRequest={refreshRequest} />}
 
     <Dialog open={refundChoiceOpen} onOpenChange={setRefundChoiceOpen}>
       <DialogContent className="sm:max-w-md">

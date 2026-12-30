@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { SearchableSelect } from "./SearchableSelect";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -28,6 +29,7 @@ import {
   uid,
   useStore,
 } from "../store";
+import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { authJsonHeaders } from "../utils/authSession";
 import { getInventoryOutStockIds, isVisibleInStockInventory, normalizeInventoryId } from "../utils/inventory";
 import { orderItemKeepsInventory } from "../utils/stockOrders";
@@ -218,12 +220,13 @@ function SearchPicker({
 }
 
 export function InventoryAdjustmentDialog() {
-  const { state, activeSiteId, setActiveSiteId, saveStockChange } = useStore();
+  const { state, activeSiteId, saveStockChange } = useStore();
   const permission = usePermission("stockIn");
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessDate();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [clearingDraft, setClearingDraft] = useState(false);
   const [draftState, setDraftState] = useState<"idle" | "dirty" | "saved" | "error">("idle");
   const [submitting, setSubmitting] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
@@ -245,7 +248,14 @@ export function InventoryAdjustmentDialog() {
   } | null>(null);
   const lastSavedSnapshotRef = useRef("");
   const latestSnapshotRef = useRef("");
-  const saveSequenceRef = useRef(0);
+  const draftSession = useRef<ReturnType<typeof captureNewCustomerSession>>(null);
+  const writing = useRef(false);
+  const failedSnapshot = useRef<string | null>(null);
+  const [saveError, setSaveError] = useState("");
+  const currentSession = () => isNewCustomerSessionCurrent(draftSession.current, state.user);
+  const draftVersion = draft?.version || draft?.updatedAt || draft?.id || null;
+  const reviewSnapshot = useRef("");
+  useEffect(() => () => { draftSession.current = null; }, []);
 
   const hiddenStockIds = useMemo(
     () => getInventoryOutStockIds(state),
@@ -289,7 +299,14 @@ export function InventoryAdjustmentDialog() {
     [hiddenStockIds, state.stock, workSiteId],
   );
   const visibleStockById = useMemo(() => new Map(visibleStock.map((item) => [item.id, item])), [visibleStock]);
+  const stockCountByTank = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of visibleStock) counts.set(item.subTankId, (counts.get(item.subTankId) ?? 0) + 1);
+    return counts;
+  }, [visibleStock]);
+  const selectedRemovalIds = useMemo(() => new Set(removeStockIds), [removeStockIds]);
   const outboundStockForTank = useMemo(() => {
+    if (!open || !selectedSubTankId) return [];
     const completedIds = new Set(state.orders.filter((order) => order.status === "completed").map((order) => order.id));
     const shipmentByStockId = new Map(state.shipments
       .filter((shipment) => ["outbound", "shipped"].includes(shipment.status) && !completedIds.has(shipment.orderId))
@@ -298,23 +315,25 @@ export function InventoryAdjustmentDialog() {
       item.subTankId === selectedSubTankId && !item.lost &&
       (!workSiteId || matchesSite(item, workSiteId)) && shipmentByStockId.has(normalizeInventoryId(item.id))
     ).map((item) => ({ item, shipment: shipmentByStockId.get(normalizeInventoryId(item.id))! }));
-  }, [selectedSubTankId, state.orders, state.shipments, state.stock, workSiteId]);
-  const pendingOrderCountByStockId = useMemo(() => {
-    const counts = new Map<string, number>();
-    state.orders.filter((order) => ["pending", "confirmed"].includes(order.status)).forEach((order) => {
-      order.items.forEach((item) => {
-        if (!item.stockItemId || !orderItemKeepsInventory(item)) return;
-        counts.set(item.stockItemId, (counts.get(item.stockItemId) ?? 0) + 1);
-      });
-    });
-    return counts;
+  }, [open, selectedSubTankId, state.orders, state.shipments, state.stock, workSiteId]);
+  const { pendingOrderCountByStockId, protectedStockIds } = useMemo(() => {
+    const pendingOrderCountByStockId = new Map<string, number>();
+    const protectedStockIds = new Set<string>();
+    for (const order of state.orders) {
+      if (order.status === "cancelled") continue;
+      const pending = order.status === "pending" || order.status === "confirmed";
+      for (const item of order.items) {
+        const id = item.stockItemId;
+        if (!id || !orderItemKeepsInventory(item)) continue;
+        if (pending) pendingOrderCountByStockId.set(id, (pendingOrderCountByStockId.get(id) ?? 0) + 1);
+        else protectedStockIds.add(id);
+      }
+    }
+    return { pendingOrderCountByStockId, protectedStockIds };
   }, [state.orders]);
 
   const stockLockedByShipment = (id: string) => hiddenStockIds.has(normalizeInventoryId(id));
-  const stockLockedByProtectedOrder = (id: string) => state.orders.some((order) =>
-    !["cancelled", "pending", "confirmed"].includes(order.status) &&
-    order.items.some((item) => item.stockItemId === id && orderItemKeepsInventory(item))
-  );
+  const stockLockedByProtectedOrder = (id: string) => protectedStockIds.has(id);
   const stockCannotRemove = (item: StockItem) =>
     stockLockedByShipment(item.id) || stockLockedByProtectedOrder(item.id);
   const stockLockReason = (item: StockItem) => stockLockedByShipment(item.id)
@@ -327,7 +346,7 @@ export function InventoryAdjustmentDialog() {
     const product = activeProducts[0];
     const batch = availableBatches[0];
     return {
-      id: uid("adjust-add"),
+      id: uid(),
       subTankId,
       productId: product?.id ?? "",
       batchId: batch?.id ?? "",
@@ -349,69 +368,81 @@ export function InventoryAdjustmentDialog() {
   latestSnapshotRef.current = draftSnapshotValue;
   const hasWork = removeStockIds.length > 0 || additions.length > 0 || notes.trim().length > 0;
 
-  const persistDraft = async (silent = false, expectedSnapshot = draftSnapshotValue) => {
-    if (!workSiteId) {
-      if (!silent) toast.error("请选择具体场地");
-      return false;
-    }
+  useEffect(() => {
+    if (!open || !draftReady || (!savingDraft && !submitting &&
+      ((!draft && !hasWork) || draftSnapshotValue === lastSavedSnapshotRef.current))) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [open, draftReady, savingDraft, submitting, draft, hasWork, draftSnapshotValue]);
+
+  // Only one write may be in flight. If edits arrive while saving, keep
+  // them dirty and save the latest copy against the returned draft version.
+  const persistDraft = async (silent = false) => {
+    if (writing.current || submitting || !workSiteId) return false;
     if (!hasWork && !draft) {
       if (!silent) toast.error("当前没有需要保存的盘库内容");
       return false;
     }
-    const sequence = ++saveSequenceRef.current;
+    if (!currentSession()) {
+      setSaveError("登录已变化，未保存。请保留输入并重新登录。");
+      setDraftState("error");
+      return false;
+    }
+    if (draft && lastSavedSnapshotRef.current === draftSnapshotValue) {
+      if (!silent) toast.success("盘库进度已保存");
+      return true;
+    }
+    writing.current = true;
     setSavingDraft(true);
     try {
       const response = await fetch("/api/stock/adjustment-draft", {
-        method: "POST",
-        headers: authJsonHeaders(),
-        body: JSON.stringify({
-          action: "save",
-          draft: {
-            id: draft?.id,
-            siteId: workSiteId,
-            removeStockIds,
-            additions,
-            activeSubTankId: selectedSubTankId,
-            notes,
-          },
-        }),
+        method: "POST", headers: authJsonHeaders(), signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ action: "save", expectedVersion: draftVersion, draft: {
+          id: draft?.id, siteId: workSiteId, removeStockIds, additions, activeSubTankId: selectedSubTankId, notes,
+        } }),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok || !result.ok) throw new Error(result.error || "盘库草稿保存失败");
-      if (sequence === saveSequenceRef.current) {
-        setDraft(result.draft);
-        lastSavedSnapshotRef.current = expectedSnapshot;
-        setDraftState(latestSnapshotRef.current === expectedSnapshot ? "saved" : "dirty");
-      }
-      if (!silent) toast.success("盘库进度已保存，下次打开会自动继续");
-      return true;
+      if (!currentSession()) throw new Error("登录已变化，请重新登录后核对草稿");
+      if (!response.ok || !result.ok || !result.draft?.version) throw new Error(result.error || "未确认保存结果，请重新打开核对");
+      setDraft(result.draft);
+      lastSavedSnapshotRef.current = draftSnapshotValue;
+      failedSnapshot.current = null;
+      setSaveError("");
+      const unchanged = latestSnapshotRef.current === draftSnapshotValue;
+      setDraftState(unchanged ? "saved" : "dirty");
+      if (!silent && unchanged) toast.success("盘库进度已保存，下次打开会自动继续");
+      return unchanged;
     } catch (error) {
-      if (sequence === saveSequenceRef.current) setDraftState("error");
-      if (!silent) toast.error(error instanceof Error ? error.message : "盘库草稿保存失败");
+      const message = error instanceof TypeError || error instanceof DOMException
+        ? "网络异常，未确认保存结果。请检查网络后核对草稿。" : error instanceof Error ? error.message : "盘库草稿保存失败";
+      failedSnapshot.current = draftSnapshotValue;
+      setSaveError(message);
+      setDraftState("error");
       return false;
     } finally {
-      if (sequence === saveSequenceRef.current) setSavingDraft(false);
+      writing.current = false;
+      setSavingDraft(false);
     }
   };
 
   useEffect(() => {
-    if (!open || !draftReady) return;
+    if (!open || !draftReady || savingDraft || submitting || submitPreview || duplicateRequest) return;
     if (draftSnapshotValue === lastSavedSnapshotRef.current) {
-      if (draft || hasWork) setDraftState("saved");
+      setDraftState(draft ? "saved" : "idle");
       return;
     }
+    if (!hasWork && !draft) { setDraftState("idle"); return; }
+    if (failedSnapshot.current === draftSnapshotValue) { setDraftState("error"); return; }
     setDraftState("dirty");
-    if (!hasWork && !draft) return;
-    const timer = window.setTimeout(() => {
-      void persistDraft(true, draftSnapshotValue);
-    }, 1200);
+    const timer = window.setTimeout(() => { void persistDraft(true); }, 1200);
     return () => window.clearTimeout(timer);
-  }, [draftSnapshotValue, draftReady, open]);
+  }, [draftSnapshotValue, draftReady, open, savingDraft, submitting, submitPreview, duplicateRequest, draft]);
 
   useEffect(() => {
     if (!open || !workSiteId || tankOptions.length === 0) return;
     if (!tankById.has(selectedSubTankId)) {
-      const firstTankId = tankOptions.find((tank) => visibleStock.some((item) => item.subTankId === tank.id))?.id ?? tankOptions[0].id;
+      const firstTankId = tankOptions.find((tank) => stockCountByTank.has(tank.id))?.id ?? tankOptions[0].id;
       setSelectedSubTankId(firstTankId);
       setAdditionForm((current) => current ? { ...current, subTankId: firstTankId } : defaultAddition(firstTankId));
     }
@@ -422,21 +453,24 @@ export function InventoryAdjustmentDialog() {
       });
       return next.length === current.length ? current : next;
     });
-  }, [open, tankById, tankOptions, visibleStockById, workSiteId]);
+  }, [open, tankById, tankOptions, visibleStockById, workSiteId, stockCountByTank, protectedStockIds]);
 
   const loadDraft = async () => {
+    if (!activeSiteId || activeSiteId === "all") return toast.error("请先选择要盘点的具体场地");
+    draftSession.current = captureNewCustomerSession();
+    if (!currentSession()) return toast.error("登录已变化，请刷新后重试");
     setLoading(true);
     setDraftReady(false);
     try {
-      const response = await fetch("/api/stock/adjustment-draft", { headers: authJsonHeaders() });
+      const response = await fetch(`/api/stock/adjustment-draft?siteId=${encodeURIComponent(activeSiteId)}`, { headers: authJsonHeaders(), cache: "no-store", signal: AbortSignal.timeout(20000) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || !result.ok) throw new Error(result.error || "盘库草稿加载失败");
+      if (!currentSession()) return;
+      failedSnapshot.current = null;
+      setSaveError("");
       const loaded = result.draft as InventoryAdjustmentDraft | null;
-      const selectedSiteId = loaded?.siteId || (activeSiteId === "all" ? "" : activeSiteId);
-      if (!selectedSiteId) {
-        toast.error("请先在右上角选择具体场地，再开始盘库");
-        return;
-      }
+      if (loaded && loaded.siteId !== activeSiteId) return toast.error("草稿场地与当前场地不一致，请刷新后核对");
+      const selectedSiteId = activeSiteId;
       const availableTanks = state.tankGroups
         .filter((group) => matchesSite(group, selectedSiteId))
         .flatMap((group) => group.subTanks);
@@ -447,11 +481,10 @@ export function InventoryAdjustmentDialog() {
       const loadedTankId = availableTanks.some((tank) => tank.id === loaded?.activeSubTankId)
         ? String(loaded?.activeSubTankId)
         : firstStockTank?.id ?? availableTanks[0]?.id ?? "";
-      const changingScopedSite = Boolean(loaded?.siteId && loaded.siteId !== activeSiteId && activeSiteId !== "all");
+      const stockById = new Map(state.stock.map(item => [item.id, item]));
       const exactRemovalIds = (Array.isArray(loaded?.removeStockIds) ? loaded.removeStockIds : [])
         .filter((id) => {
-          const item = state.stock.find((stockItem) => stockItem.id === id);
-          if (!item && changingScopedSite) return true;
+          const item = stockById.get(id);
           return item && matchesSite(item, selectedSiteId) &&
             isVisibleInStockInventory(item, hiddenStockIds) && !stockCannotRemove(item);
         });
@@ -462,7 +495,7 @@ export function InventoryAdjustmentDialog() {
         const product = state.products.find((item) => item.id === line.productId);
         const batch = state.batches.find((item) => item.id === line.batchId);
         return {
-          id: uid("adjust-add"),
+          id: uid(),
           subTankId: line.subTankId,
           productId: line.productId,
           batchId: line.batchId,
@@ -490,10 +523,6 @@ export function InventoryAdjustmentDialog() {
       setEditingAdditionId("");
       setStockQuery("");
       setMode(exactRemovalIds.length > 0 || permission.canDelete ? "remove" : "add");
-      if (loaded?.siteId && loaded.siteId !== activeSiteId) {
-        setActiveSiteId(loaded.siteId);
-        toast.info("已切换到草稿对应场地");
-      }
       const migratedSnapshot = adjustmentSnapshot(
         exactRemovalIds,
         migratedAdditions,
@@ -519,16 +548,24 @@ export function InventoryAdjustmentDialog() {
   };
 
   const discardDraft = async () => {
+    if (!draft || writing.current || submitting || !currentSession()) return;
+    if (!window.confirm("确认清除这份盘库草稿和当前未提交的修改？不会改变实际库存。")) return;
+    writing.current = true;
+    setClearingDraft(true);
     setSavingDraft(true);
     try {
       const response = await fetch("/api/stock/adjustment-draft", {
         method: "POST",
         headers: authJsonHeaders(),
-        body: JSON.stringify({ action: "delete" }),
+        signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ action: "delete", expectedVersion: draftVersion, draft: { id: draft.id, siteId: workSiteId } }),
       });
       const result = await response.json().catch(() => ({}));
+      if (!currentSession()) return;
       if (!response.ok || !result.ok) throw new Error(result.error || "草稿清除失败");
-      const firstTankId = tankOptions.find((tank) => visibleStock.some((item) => item.subTankId === tank.id))?.id ?? tankOptions[0]?.id ?? "";
+      failedSnapshot.current = null;
+      setSaveError("");
+      const firstTankId = tankOptions.find((tank) => stockCountByTank.has(tank.id))?.id ?? tankOptions[0]?.id ?? "";
       setDraft(null);
       setRemoveStockIds([]);
       setAdditions([]);
@@ -544,6 +581,8 @@ export function InventoryAdjustmentDialog() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "盘库草稿清除失败");
     } finally {
+      writing.current = false;
+      setClearingDraft(false);
       setSavingDraft(false);
     }
   };
@@ -630,7 +669,7 @@ export function InventoryAdjustmentDialog() {
   };
 
   const summary = useMemo<NormalizedAdjustment>(() => {
-    const lines: InventoryAdjustmentLine[] = [];
+    const totals = new Map<string, { add: number; remove: number }>();
     const lineMap = new Map<string, InventoryAdjustmentLine>();
     const appendLine = (
       subTankId: string,
@@ -639,37 +678,34 @@ export function InventoryAdjustmentDialog() {
       direction: "add" | "remove",
       quantity: number,
     ) => {
+      const tank = totals.get(subTankId) ?? { add: 0, remove: 0 };
+      tank[direction] += quantity;
+      totals.set(subTankId, tank);
       const key = [subTankId, productId, batchId, direction].join("\0");
       const current = lineMap.get(key);
       if (current) current.quantity += quantity;
-      else lineMap.set(key, { id: uid("adjust-line"), subTankId, productId, batchId, direction, quantity });
+      else lineMap.set(key, { id: uid(), subTankId, productId, batchId, direction, quantity });
     };
     removeStockIds.forEach((id) => {
       const item = visibleStockById.get(id);
       if (item) appendLine(item.subTankId, item.productId, item.batchId, "remove", 1);
     });
     additions.forEach((item) => appendLine(item.subTankId, item.productId, item.batchId, "add", item.quantity));
-    lines.push(...lineMap.values());
-    const touchedTankIds = new Set([
-      ...removeStockIds.map((id) => visibleStockById.get(id)?.subTankId ?? ""),
-      ...additions.map((item) => item.subTankId),
-    ].filter(Boolean));
-    const rows = [...touchedTankIds].map((subTankId) => ({
+    const rows = [...totals].map(([subTankId, counts]) => ({
       subTankId,
       tankLabel: tankById.get(subTankId)?.label ?? subTankId,
-      currentCount: visibleStock.filter((item) => item.subTankId === subTankId).length,
-      addCount: additions.filter((item) => item.subTankId === subTankId)
-        .reduce((sum, item) => sum + item.quantity, 0),
-      removeCount: removeStockIds.filter((id) => visibleStockById.get(id)?.subTankId === subTankId).length,
+      currentCount: stockCountByTank.get(subTankId) ?? 0,
+      addCount: counts.add,
+      removeCount: counts.remove,
     })).sort((left, right) => left.tankLabel.localeCompare(right.tankLabel, "zh-CN"));
     return {
-      lines,
+      lines: [...lineMap.values()],
       addCount: additions.reduce((sum, item) => sum + item.quantity, 0),
       removeCount: removeStockIds.length,
-      tankCount: touchedTankIds.size,
+      tankCount: totals.size,
       rows,
     };
-  }, [additions, removeStockIds, tankById, visibleStock, visibleStockById]);
+  }, [additions, removeStockIds, tankById, stockCountByTank, visibleStockById]);
 
   const validateAdjustment = () => {
     if (summary.addCount === 0 && summary.removeCount === 0) {
@@ -729,6 +765,7 @@ export function InventoryAdjustmentDialog() {
       adjustmentContext: {
         kind: "inventory_adjustment",
         draftId: draft?.id,
+        draftVersion: draftVersion ?? undefined,
         siteId: workSiteId,
         removeStockIds,
         additionStockIds: upsert.map((item) => item.id),
@@ -738,10 +775,20 @@ export function InventoryAdjustmentDialog() {
   };
 
   const performSubmit = async (payload: StockChangeRequest, confirmDuplicate = false) => {
-    if (submitting) return;
+    if (submitting || writing.current) return;
+    if (!currentSession() || !draft || !draftVersion || reviewSnapshot.current !== draftSnapshotValue ||
+        lastSavedSnapshotRef.current !== draftSnapshotValue || payload.adjustmentContext?.draftVersion !== draftVersion ||
+        !validateAdjustment()) {
+      setDuplicateRequest(null);
+      toast.error("盘库内容或登录已变化，请重新核对后提交");
+      return;
+    }
+    writing.current = true;
     setSubmitting(true);
-    const result = await saveStockChange({ ...payload, confirmDuplicate });
-    setSubmitting(false);
+    const result = await saveStockChange({ ...payload, confirmDuplicate }).finally(() => {
+      writing.current = false;
+      setSubmitting(false);
+    });
     if (result.duplicateConfirmationRequired) {
       setDuplicateRequest({
         payload,
@@ -776,7 +823,11 @@ export function InventoryAdjustmentDialog() {
         .toLocaleLowerCase("zh-CN").includes(term);
     });
     const grouped = new Map<string, StockItem[]>();
-    items.forEach((item) => grouped.set(item.productId, [...(grouped.get(item.productId) ?? []), item]));
+    for (const item of items) {
+      const group = grouped.get(item.productId);
+      if (group) group.push(item);
+      else grouped.set(item.productId, [item]);
+    }
     return [...grouped.entries()]
       .map(([productId, stockItems]) => ({ productId, stockItems }))
       .sort((left, right) => (productById.get(left.productId)?.name ?? "")
@@ -795,7 +846,7 @@ export function InventoryAdjustmentDialog() {
     description: [batch.arrivalDate, batch.supplier].filter(Boolean).join(" · "),
   })), [siteBatches]);
 
-  const renderSummary = () => (
+  const renderSummary = (notesId = "inventory-adjustment-notes") => (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b px-4 py-3">
         <div className="flex items-center justify-between gap-2">
@@ -884,9 +935,9 @@ export function InventoryAdjustmentDialog() {
         )}
 
         <div className="grid gap-1.5">
-          <Label htmlFor="inventory-adjustment-notes" className="text-xs">盘库说明</Label>
+          <Label htmlFor={notesId} className="text-xs">盘库说明</Label>
           <Textarea
-            id="inventory-adjustment-notes"
+            id={notesId}
             value={notes}
             onChange={(event) => setNotes(event.target.value)}
             maxLength={1000}
@@ -898,11 +949,19 @@ export function InventoryAdjustmentDialog() {
     </div>
   );
 
-  const closeWorkbench = () => {
+  const closeWorkbench = async () => {
+    if (writing.current || submitting) return;
     if (draftSnapshotValue !== lastSavedSnapshotRef.current && (hasWork || draft)) {
-      void persistDraft(true, draftSnapshotValue);
+      if (!await persistDraft(true)) return;
     }
     setOpen(false);
+  };
+
+  const reviewAdjustment = async () => {
+    if (writing.current || submitting || !validateAdjustment()) return;
+    if (!await persistDraft(true)) return;
+    reviewSnapshot.current = draftSnapshotValue;
+    setSubmitPreview(summary);
   };
 
   return (
@@ -912,36 +971,37 @@ export function InventoryAdjustmentDialog() {
         盘库调整
       </Button>
 
-      <Dialog open={open} onOpenChange={(nextOpen) => {
-        if (submitting || savingDraft) return;
-        if (!nextOpen && draftSnapshotValue !== lastSavedSnapshotRef.current && (hasWork || draft)) {
-          void persistDraft(true, draftSnapshotValue);
-        }
-        setOpen(nextOpen);
-      }}>
+      <Dialog open={open} onOpenChange={next => { if (!next) void closeWorkbench(); }}>
         <DialogContent className="fishroom-fullscreen-dialog h-[100dvh] max-h-[100dvh] gap-0 overflow-hidden rounded-none p-0 sm:h-[94dvh] sm:max-h-[94dvh] sm:max-w-[calc(100vw-2rem)] sm:rounded-lg xl:max-w-[94rem]">
           <DialogHeader className="shrink-0 gap-1 border-b px-4 py-3 pr-12 sm:px-5 sm:py-4 sm:pr-12">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <DialogTitle>盘库工作台</DialogTitle>
+              <Badge variant="secondary">{state.sites.find(site => site.id === workSiteId)?.name || workSiteId}</Badge>
               <span className="text-xs text-muted-foreground">
                 {draftState === "dirty" ? "有修改，正在自动保存" :
                   draftState === "saved" ? `已保存${draft?.updatedAt ? ` · ${formatDraftTime(draft.updatedAt)}` : ""}` :
-                    draftState === "error" ? "自动保存失败，请手动保存" : "尚未形成草稿"}
+                    draftState === "error" ? "未确认保存" : "尚未形成草稿"}
               </span>
             </div>
             <DialogDescription>直接对照当前在缸库存选择减少个体。补录前先核对已出库鱼是否仍在缸内或已经回缸，避免同一条鱼重复登记。</DialogDescription>
           </DialogHeader>
 
+          {draftState === "error" && <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-amber-50 px-4 py-2 text-sm text-amber-950">
+            <span>{saveError}</span>
+            <Button type="button" size="sm" variant="outline" disabled={savingDraft || submitting} onClick={() => {
+              if (window.confirm("放弃本页未保存的修改并关闭？服务器上的草稿将保留。")) setOpen(false);
+            }}>放弃本页修改并关闭</Button>
+          </div>}
           {draft && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-sky-50 px-4 py-2 text-xs text-sky-900 sm:px-5">
-              <span>已载入当前账号唯一盘库草稿</span>
-              <Button type="button" size="sm" variant="ghost" className="h-7 text-sky-800" onClick={() => void discardDraft()} disabled={savingDraft}>
+              <span>{draftState === "saved" ? "已保存我的" : "正在编辑我的"}{state.sites.find(site => site.id === workSiteId)?.name || workSiteId}盘库草稿</span>
+              <Button type="button" size="sm" variant="ghost" className="h-7 text-sky-800" onClick={() => void discardDraft()} disabled={savingDraft || submitting}>
                 <RotateCcw className="size-3.5" />清除草稿
               </Button>
             </div>
           )}
 
-          <div className="flex min-h-0 flex-1 flex-col">
+          <fieldset disabled={clearingDraft || submitting} className="flex min-h-0 min-w-0 flex-1 flex-col border-0 p-0">
             <div className="flex shrink-0 items-center gap-1 border-b bg-muted/30 p-2 sm:px-4">
               <Button type="button" size="sm" variant={mode === "remove" ? "default" : "ghost"} onClick={() => setMode("remove")} disabled={!permission.canDelete}>
                 <Minus className="size-4" />减少库存
@@ -964,7 +1024,7 @@ export function InventoryAdjustmentDialog() {
                       <div className="px-2 pb-1 text-xs font-semibold text-muted-foreground">{group.name}</div>
                       <div className="space-y-1">
                         {group.subTanks.map((tank) => {
-                          const count = visibleStock.filter((item) => item.subTankId === tank.id).length;
+                          const count = stockCountByTank.get(tank.id) ?? 0;
                           const selected = tank.id === selectedSubTankId;
                           return (
                             <button
@@ -1040,7 +1100,7 @@ export function InventoryAdjustmentDialog() {
                               </div>
                               <div className="grid grid-cols-3 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]">
                                 {stockItems.map((item) => {
-                                  const selected = removeStockIds.includes(item.id);
+                                  const selected = selectedRemovalIds.has(item.id);
                                   const locked = stockCannotRemove(item);
                                   const orderCount = pendingOrderCountByStockId.get(item.id) ?? 0;
                                   const batch = batchById.get(item.batchId);
@@ -1176,22 +1236,20 @@ export function InventoryAdjustmentDialog() {
                   </div>
                 )}
 
-                {mode === "review" && <div className="flex min-h-full flex-col xl:hidden">{renderSummary()}</div>}
+                {mode === "review" && <div className="flex min-h-full flex-col xl:hidden">{renderSummary("inventory-adjustment-notes-mobile")}</div>}
               </main>
 
               <aside className="hidden min-h-0 border-l bg-muted/10 xl:flex">{renderSummary()}</aside>
             </div>
-          </div>
+          </fieldset>
 
           <DialogFooter className="shrink-0 border-t bg-background px-3 py-3 sm:px-5">
-            <Button type="button" variant="outline" onClick={closeWorkbench} disabled={submitting}>关闭</Button>
+            <Button type="button" variant="outline" onClick={() => void closeWorkbench()} disabled={submitting || savingDraft}>关闭</Button>
             <Button type="button" variant="outline" onClick={() => void persistDraft(false)} disabled={submitting || savingDraft}>
               {savingDraft ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
               保存进度
             </Button>
-            <Button type="button" onClick={() => {
-              if (validateAdjustment()) setSubmitPreview(summary);
-            }} disabled={submitting || savingDraft || summary.addCount + summary.removeCount === 0}>
+            <Button type="button" onClick={() => void reviewAdjustment()} disabled={submitting || savingDraft || summary.addCount + summary.removeCount === 0}>
               <ClipboardCheck className="size-4" />统一提交
             </Button>
           </DialogFooter>

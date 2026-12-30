@@ -58,6 +58,7 @@ export function stockEstimatedSalePriceCents(stock = {}, product = null) {
  * Calculates the estimated selling value of healthy, unsold fish physically in stock.
  * The caller must pass stock/products/species after account and site scoping, together
  * with the trusted global inventory projection's out-of-stock identifiers.
+ * @param {{stock?: object[], products?: object[], species?: object[], outStockIds?: Iterable<string>}} options
  */
 export function healthyFishInventoryMetrics({
   stock = [],

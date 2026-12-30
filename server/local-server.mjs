@@ -1,3 +1,6 @@
+import { stopFishWorkForMutation } from "./maintenance-fish-exit.mjs";
+import { businessDate } from "./business-calendar.mjs";
+import { checkInventoryDraftVersion, readInventoryDraftState, versionInventoryDraft, writeInventoryDrafts } from "./inventory-draft-storage.mjs";
 import { detachedHistory, appendHistory, deleteHistory, updateHistory, historyRead, loadHistory, splitHistory, replaceHistory } from "./bio-storage.mjs";
 import { orderMutationResponse } from "./order-mutation-delta.mjs";
 import { clientErrorText, createRuntimeMetrics, diagnosticCode, metricPath } from "./runtime-metrics.mjs";
@@ -2096,7 +2099,7 @@ function normalizePickupShipmentsForState(state = {}) {
 }
 
 function todayInChina() {
-  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return businessDate();
 }
 
 function nowDatetimeInChina() {
@@ -4819,10 +4822,26 @@ function currentInventoryAdjustmentDrafts(state = {}) {
   return Array.isArray(state.inventoryAdjustmentDrafts) ? state.inventoryAdjustmentDrafts : [];
 }
 
-function inventoryAdjustmentDraftForUser(state = {}, username = "") {
+function inventoryAdjustmentDraftForUser(state, username, siteId = "") {
   const owner = String(username ?? "").trim();
-  return currentInventoryAdjustmentDrafts(state)
-    .find((draft) => String(draft?.createdBy ?? "") === owner) ?? null;
+  const matches = currentInventoryAdjustmentDrafts(state).filter(draft =>
+    draft?.createdBy === owner && (!siteId || draft.siteId === siteId));
+  // Old pages did not send a site. Never guess which of several drafts they meant.
+  if (matches.length > 1) throw httpError(409, "有多份盘库草稿，请刷新并选择当前场地后重试", "INVENTORY_ADJUSTMENT_DRAFT_CONFLICT");
+  return matches[0] ?? null;
+}
+
+function authorizedInventoryDraft(req, state, siteId) {
+  const account = refreshLockedMutationAuth(req, state);
+  if (!hasModulePermission(account, "stockIn", "create") && !hasModulePermission(account, "stockIn", "delete")) {
+    throw httpError(403, "当前账号没有盘库权限");
+  }
+  const draft = inventoryAdjustmentDraftForUser(state, authenticatedOperator(req), siteId);
+  const target = siteId || draft?.siteId;
+  if (target && !visibleSiteIdsForAccount(account, state).includes(target)) {
+    throw httpError(403, "无权访问该场地的盘库草稿，请核对当前场地");
+  }
+  return draft;
 }
 
 function normalizeInventoryAdjustmentDraft(state = {}, input = {}, req, existingDraft = null) {
@@ -4842,8 +4861,9 @@ function normalizeInventoryAdjustmentDraft(state = {}, input = {}, req, existing
     .flatMap((group) => (Array.isArray(group?.subTanks) ? group.subTanks : []))
     .map((tank) => String(tank?.id ?? "")).filter(Boolean));
   const hasExactDraftShape = Array.isArray(input?.removeStockIds) || Array.isArray(input?.additions);
+  if (!hasExactDraftShape && input?.lines?.length > 500) throw new Error("单张盘库草稿最多登记 500 组调整项");
   const legacyLines = !hasExactDraftShape
-    ? (Array.isArray(input?.lines) ? input.lines : []).slice(0, 500).map((line) => {
+    ? (Array.isArray(input?.lines) ? input.lines : []).map((line) => {
         const quantity = Number(line?.quantity ?? 0);
         const normalized = {
           id: String(line?.id || uid("adjust-line")),
@@ -4868,15 +4888,18 @@ function normalizeInventoryAdjustmentDraft(state = {}, input = {}, req, existing
   const removeStockIds = [...new Set(rawRemoveStockIds
     .map((id) => String(id ?? "").trim())
     .filter(Boolean))];
-  const stockById = new Map((Array.isArray(state.stock) ? state.stock : [])
-    .map((item) => [String(item?.id ?? ""), item]).filter(([id]) => Boolean(id)));
+  const stockById = new Map();
+  for (const item of state.stock ?? []) {
+    const id = String(item?.id ?? "");
+    if (id) stockById.set(id, stockById.has(id) ? null : item);
+  }
   for (const stockId of removeStockIds) {
     const item = stockById.get(stockId);
     if (!item || !matchesSite(item, siteId)) throw new Error("盘库草稿中的部分库存已不存在，请刷新后重试");
     if (item?.lost) throw new Error("已损耗库存不能加入盘库减少项");
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayInChina();
   const rawAdditions = Array.isArray(input?.additions) ? input.additions : [];
   if (rawAdditions.length > 500) throw new Error("单张盘库草稿最多登记 500 组增加项");
   const additions = rawAdditions.map((addition) => {
@@ -4901,7 +4924,7 @@ function normalizeInventoryAdjustmentDraft(state = {}, input = {}, req, existing
     if (!Number.isInteger(quantity) || quantity <= 0 || quantity > 1000) {
       throw new Error("盘库增加数量必须是 1 至 1000 的整数");
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized.inDate)) throw new Error("盘库增加项必须填写有效入库日期");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized.inDate) || !Number.isFinite(Date.parse(normalized.inDate)) || new Date(normalized.inDate).toISOString().slice(0, 10) !== normalized.inDate) throw new Error("盘库增加项必须填写有效入库日期");
     if (normalized.inDate > today) throw new Error("盘库增加项的入库日期不能晚于今天");
     const batchArrivalDate = String(batchById.get(normalized.batchId)?.arrivalDate ?? "");
     if (batchArrivalDate && normalized.inDate < batchArrivalDate) {
@@ -4942,20 +4965,19 @@ function normalizeInventoryAdjustmentDraft(state = {}, input = {}, req, existing
   };
 }
 
-function replaceInventoryAdjustmentDraft(state = {}, draft = {}) {
-  const owner = String(draft?.createdBy ?? "");
-  return [draft, ...currentInventoryAdjustmentDrafts(state)
-    .filter((item) => String(item?.createdBy ?? "") !== owner)]
-    .slice(0, 500);
+function replaceInventoryAdjustmentDraft(state, draft) {
+  const others = currentInventoryAdjustmentDrafts(state).filter(item =>
+    item?.createdBy !== draft.createdBy || item.siteId !== draft.siteId);
+  if (others.length >= 500 && others.length === currentInventoryAdjustmentDrafts(state).length) {
+    throw httpError(409, "盘库草稿数量已达上限，请联系管理员核对");
+  }
+  return [draft, ...others];
 }
 
-function clearInventoryAdjustmentDraft(state = {}, username = "", draftId = "") {
-  const owner = String(username ?? "").trim();
-  const expectedId = String(draftId ?? "").trim();
-  if (!owner || !expectedId) return currentInventoryAdjustmentDrafts(state);
-  return currentInventoryAdjustmentDrafts(state).filter((draft) =>
-    !(String(draft?.createdBy ?? "") === owner && String(draft?.id ?? "") === expectedId)
-  );
+function clearInventoryAdjustmentDraft(state, username, draftId, siteId) {
+  if (!username || !draftId || !siteId) return currentInventoryAdjustmentDrafts(state);
+  return currentInventoryAdjustmentDrafts(state).filter(draft =>
+    draft?.createdBy !== username || draft.id !== draftId || draft.siteId !== siteId);
 }
 
 function stockApprovalDetailsForRequest(state = {}, approvalRequest = {}) {
@@ -10791,48 +10813,45 @@ async function handleApi(req, res, url) {
     return;
   }
 
-  if (url.pathname === "/api/stock/adjustment-draft" && req.method === "GET") {
-    try {
-      const { rows } = await pool.query("SELECT data FROM app_state WHERE id = $1", [stateId]);
-      const state = rows[0]?.data ?? {};
-      sendJson(req, res, 200, {
-        ok: true,
-        draft: inventoryAdjustmentDraftForUser(state, authenticatedOperator(req)),
-      });
-    } catch (error) {
-      sendJson(req, res, 500, { ok: false, error: "盘库草稿加载失败" });
-    }
-    return;
-  }
-
-  if (url.pathname === "/api/stock/adjustment-draft" && req.method === "POST") {
+  if (url.pathname === "/api/stock/adjustment-draft" && (req.method === "GET" || req.method === "POST")) {
+    res.setHeader("Cache-Control", "no-store, private");
     let client;
     try {
+      if (req.method === "GET") {
+        const state = await readInventoryDraftState(pool, stateId);
+        sendJson(req, res, 200, { ok: true, draft: authorizedInventoryDraft(req, state, url.searchParams.get("siteId")?.trim()) });
+        return;
+      }
       const body = JSON.parse(await readBody(req) || "{}");
+      if (!body || Array.isArray(body) || typeof body !== "object" ||
+          ![undefined, "save", "delete"].includes(body.action)) throw httpError(400, "无效的盘库草稿操作");
+      const input = body.action === "delete" ? null : body.draft ?? body;
+      if (body.action !== "delete" && (!input || typeof input !== "object" || Array.isArray(input) ||
+          !String(input.siteId ?? "").trim() || ![input.additions, input.removeStockIds, input.lines].some(Array.isArray))) {
+        throw httpError(400, "缺少盘库场地或明细，请重新核对");
+      }
+      const draftSite = String(body.draft?.siteId ?? body.siteId ?? "").trim();
+      if (draftSite === ALL_SITE_ID || (body.siteId && body.draft?.siteId && body.siteId !== body.draft.siteId)) {
+        throw httpError(400, "请核对盘库草稿所属场地");
+      }
       client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
-      const state = rows[0]?.data ?? {};
-      const username = authenticatedOperator(req);
-      const existingDraft = inventoryAdjustmentDraftForUser(state, username);
-      let draft = null;
-      let inventoryAdjustmentDrafts;
-      if (body.action === "delete") {
-        inventoryAdjustmentDrafts = currentInventoryAdjustmentDrafts(state)
-          .filter((item) => String(item?.createdBy ?? "") !== username);
-      } else {
-        draft = normalizeInventoryAdjustmentDraft(state, body.draft ?? body, req, existingDraft);
-        inventoryAdjustmentDrafts = replaceInventoryAdjustmentDraft(state, draft);
-      }
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [
-        stateId,
-        JSON.stringify({ ...state, inventoryAdjustmentDrafts }),
-      ]);
+      const state = await readInventoryDraftState(client, stateId, { lock: true, input });
+      const existing = authorizedInventoryDraft(req, state, draftSite);
+      const legacy = !Object.hasOwn(body, "expectedVersion");
+      checkInventoryDraftVersion(existing, body.draft?.id ?? body.id, body.expectedVersion, { legacy });
+      const draft = input ? normalizeInventoryAdjustmentDraft(state, input, req, existing) : null;
+      const saved = draft && !legacy ? versionInventoryDraft(draft) : draft;
+      const drafts = saved ? replaceInventoryAdjustmentDraft(state, saved)
+        : clearInventoryAdjustmentDraft(state, authenticatedOperator(req), existing?.id, existing?.siteId);
+      if (saved || existing) await writeInventoryDrafts(client, stateId, drafts);
       await client.query("COMMIT");
-      sendJson(req, res, 200, { ok: true, draft });
+      sendJson(req, res, 200, { ok: true, draft: saved });
     } catch (error) {
       await client?.query("ROLLBACK").catch(() => undefined);
-      sendJson(req, res, 400, { ok: false, error: clientErrorText(error) || "盘库草稿保存失败" });
+      const status = error.statusCode || (req.method === "GET" ? 500 : 400);
+      sendJson(req, res, status, { ok: false, error: status >= 500 ? "盘库草稿加载失败" : clientErrorText(error),
+        ...(status === 409 ? { code: "INVENTORY_ADJUSTMENT_DRAFT_CONFLICT" } : {}) });
     } finally {
       client?.release();
     }
@@ -15793,6 +15812,10 @@ async function handleApi(req, res, url) {
       const nextState = treatmentLifecycle.state;
       const persisted = await commissionStateForMutation(client, state, nextState);
       const written = await saveFulfillmentEdit(client, stateId, persisted, rows[0].data);
+      const dispatched = new Set(selectedItemIds);
+      const exitedFish = (state.stock ?? []).filter(item => dispatched.has(item.id))
+        .map(item => ({ stockItemId: item.id, siteId: normalizeSiteId(item.siteId) }));
+      await stopFishWorkForMutation(client, stateId, exitedFish, "outbound", createdAt);
       await client.query("COMMIT");
       const visibleNextState = siteVisibilityFilteredState(persisted, req.auth?.account);
       sendOrderMutation(req, res, rows[0].data, visibleNextState, rows[0]?.version, written.rows[0]?.version, {
@@ -17125,8 +17148,23 @@ async function handleApi(req, res, url) {
 	        }
 	        const existingIds = new Set(stock.map((item) => String(item?.id ?? "").trim()).filter(Boolean));
 	        const rawUpsertIds = rawUpsert.map((item) => String(item?.id ?? "").trim()).filter(Boolean);
-	        if (adjustmentContext?.hasExactSelection) {
-	          if (!adjustmentContext.siteId || adjustmentContext.siteId === ALL_SITE_ID) {
+          const savedDraft = adjustmentContext
+            ? inventoryAdjustmentDraftForUser(state, operator, adjustmentContext.siteId) : null;
+          const draftVersion = adjustmentContext && rawChange.adjustmentContext.draftVersion;
+          if (adjustmentContext && (draftVersion !== undefined || savedDraft?.version)) {
+            if (!adjustmentContext.hasExactSelection || !savedDraft || !draftVersion ||
+                savedDraft.siteId !== adjustmentContext.siteId) {
+              throw httpError(409, "请重新核对已保存的盘库草稿后提交", "INVENTORY_ADJUSTMENT_DRAFT_CONFLICT");
+            }
+            checkInventoryDraftVersion(savedDraft, adjustmentContext.draftId, draftVersion);
+            // A removal-only submit must not discard other reviewed additions or removals.
+            if ((!rawUpsert.length && savedDraft.additions?.length) ||
+                stableJson([...rawDeleteIds].sort()) !== stableJson([...(savedDraft.removeStockIds ?? [])].sort())) {
+              throw httpError(409, "提交明细与盘库草稿不一致，请重新核对", "INVENTORY_ADJUSTMENT_DRAFT_CONFLICT");
+            }
+          }
+          if (adjustmentContext?.hasExactSelection) {
+            if (!adjustmentContext.siteId || adjustmentContext.siteId === ALL_SITE_ID) {
 	            throw new Error("盘库调整必须选择具体场地");
 	          }
 	          if (!visibleSiteIdsForAccount(req.auth?.account, state).includes(adjustmentContext.siteId)) {
@@ -17177,7 +17215,7 @@ async function handleApi(req, res, url) {
 	        });
 	        const hasUpdates = rawUpsertIds.some((id) => existingIds.has(id));
           if (hasCreates) {
-            const draft = adjustmentContext?.hasExactSelection && inventoryAdjustmentDraftForUser(state, operator);
+            const draft = adjustmentContext?.hasExactSelection && savedDraft;
             const draftMatches = draft && draft.id === adjustmentContext.draftId && draft.siteId === adjustmentContext.siteId;
             if (!draftMatches) throw httpError(409, "新增鱼只请先在采购批次登记采购清单，再从批次办理入缸或到货死亡", "BATCH_RECEIVING_REQUIRED");
             const sourceKey = item => stableJson([item.batchId,item.productId,item.subTankId,item.inDate,item.status]);
@@ -17308,7 +17346,7 @@ async function handleApi(req, res, url) {
 	            approvalRequests: nextRequests,
 		            notifications: ensured.notifications,
 		            inventoryAdjustmentDrafts: adjustmentContext?.draftId
-		              ? clearInventoryAdjustmentDraft(state, operator, adjustmentContext.draftId)
+		              ? clearInventoryAdjustmentDraft(state, operator, adjustmentContext.draftId, adjustmentContext.siteId)
 		              : currentInventoryAdjustmentDrafts(state),
 	            operationLogs: operationLog
 	              ? pushOperationLog(state.operationLogs, operationLog)
@@ -17359,7 +17397,7 @@ async function handleApi(req, res, url) {
 		            ...stockStatusChanges({ before: state.stock, after: mutation.stockUpdates,
 		              account: req.auth.account, source: "stock_mutation", changedAt: operationLog.time })],
 		          inventoryAdjustmentDrafts: adjustmentContext?.draftId
-		            ? clearInventoryAdjustmentDraft(state, operator, adjustmentContext.draftId)
+		            ? clearInventoryAdjustmentDraft(state, operator, adjustmentContext.draftId, adjustmentContext.siteId)
 		            : currentInventoryAdjustmentDrafts(state),
 	          operationLogs: pushOperationLog(state.operationLogs, operationLog),
 	        };

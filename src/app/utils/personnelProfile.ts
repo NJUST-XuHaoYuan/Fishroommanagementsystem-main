@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import type {
   PersonnelProfileAttachment,
   PersonnelProfileAttachmentKind,
@@ -229,7 +230,7 @@ export function validatePersonnelSelfProfile(profile: PersonnelSelfProfileForm):
   if (profile.birthMonth && !/^\d{4}-(0[1-9]|1[0-2])$/.test(profile.birthMonth)) {
     errors.birthMonth = "请选择正确的出生年月";
   } else if (profile.birthMonth) {
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = businessDate().slice(0, 7);
     if (profile.birthMonth < "1900-01") errors.birthMonth = "出生年月不能早于 1900 年 1 月";
     else if (profile.birthMonth > currentMonth) errors.birthMonth = "出生年月不能晚于当前月份";
   }

@@ -1,3 +1,4 @@
+import { businessDate } from "../../../server/business-calendar.mjs";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   PersonnelProfileAttachment,
@@ -890,7 +891,7 @@ export function PersonalCenterView() {
                     </div>
                     <div className="grid gap-2">
                       <Label htmlFor="profile-birthMonth">出生年月<RequiredMark /></Label>
-                      <Input id="profile-birthMonth" type="month" value={profile.birthMonth} disabled={profileLocked} min="1900-01" max={new Date().toISOString().slice(0, 7)} className="h-11" aria-required="true" aria-invalid={Boolean(currentErrors.birthMonth) || undefined} aria-describedby={currentErrors.birthMonth ? "profile-birthMonth-error" : undefined} onChange={(event) => updateProfileField("birthMonth", event.target.value)} />
+                      <Input id="profile-birthMonth" type="month" value={profile.birthMonth} disabled={profileLocked} min="1900-01" max={businessDate().slice(0, 7)} className="h-11" aria-required="true" aria-invalid={Boolean(currentErrors.birthMonth) || undefined} aria-describedby={currentErrors.birthMonth ? "profile-birthMonth-error" : undefined} onChange={(event) => updateProfileField("birthMonth", event.target.value)} />
                       <FieldError field="birthMonth" error={currentErrors.birthMonth} />
                     </div>
                     <div className="grid gap-2">
