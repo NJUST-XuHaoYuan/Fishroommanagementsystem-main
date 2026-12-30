@@ -4,6 +4,7 @@ import { useStore } from "../store";
 import { usePermission } from "../utils/permissions";
 import { matchesSite, siteName } from "../utils/sites";
 import { useMaintenancePlans } from "../utils/useMaintenancePlans";
+import { duplicateMaintenancePlans } from "../../../server/maintenance-plan-duplicates.mjs";
 import { FISH_PLAN_TYPES, GROUP_PLAN_TYPES, maintenanceOperationLabel, maintenanceTargetOptions, maintenanceTargetKey, maintenanceTypeAllowed, type PlanTarget } from "../utils/maintenancePlanTargets";
 import { MAINTENANCE_STATUS, isActiveMaintenanceTask, maintenanceDateTime, maintenancePlanSchedule, maintenanceToday, type MaintenancePlan, type MaintenanceTask, type MaintenanceType } from "../utils/maintenanceWorkbench";
 import { Button } from "./ui/button";
@@ -29,8 +30,11 @@ export function MaintenancePlansView() {
   const [batch, setBatch] = useState(""), [targetSearch, setTargetSearch] = useState(""), [formError, setFormError] = useState("");
   const [cancelTarget, setCancelTarget] = useState<MaintenanceTask | null>(null), [reason, setReason] = useState("");
   const [discard, setDiscard] = useState(false), [detail, setDetail] = useState<MaintenanceTask | null>(null);
+  const [duplicate, setDuplicate] = useState<null | {
+    draft: PlanDraft; revision: number; matches: { plan: MaintenancePlan; count: number }[];
+  }>(null);
   const baseline = useRef("");
-  useEffect(() => { setEditor(null); setCancelTarget(null); setDetail(null); setDiscard(false); setDraft(fresh()); }, [api.context]);
+  useEffect(() => { setEditor(null); setCancelTarget(null); setDetail(null); setDiscard(false); setDuplicate(null); setDraft(fresh()); }, [api.context]);
   const titleEdited = useRef(false);
   const [shown, setShown] = useState(100);
   const available = useMemo(() => editor
@@ -73,7 +77,9 @@ export function MaintenancePlansView() {
     if (stage === 2 && !maintenanceTypeAllowed(draft.targetType, draft.type)) return "请选择与维护对象对应的操作。";
     return "";
   };
-  const save = async () => {
+  const save = async (confirmed = false) => {
+    setDuplicate(null);
+    setFormError("");
     if (!draft.title.trim()) { setFormError("请填写计划名称。"); return; }
     if (!draft.date || !draft.time) { setFormError("请选择开始日期和执行时间。"); return; }
     if (draft.frequency === "weekly" && !draft.weekdays.length) { setFormError("请选择每周执行日。"); return; }
@@ -83,7 +89,17 @@ export function MaintenancePlansView() {
     const edit = editor?.kind !== "new";
     const action = edit ? editor?.kind === "plan" ? "update_plan" : "update_task" : repeating ? "create_plan" : "create_task";
     const field = repeating ? "plan" : "task";
-    const result = await api.mutate(action, edit ? { [editor!.kind === "plan" ? "planId" : "taskId"]: editor!.id, [field]: { ...body, ...draft.targets[0] } } : { [field]: body, targets: draft.targets });
+    const confirmDuplicate = confirmed && action === "create_plan" && duplicate?.draft === draft && duplicate.revision === data?.revision;
+    if (action === "create_plan" && data && !confirmDuplicate) {
+      const matches = duplicateMaintenancePlans(data.plans, draft.targets.map(target => ({ ...body, ...target, siteId: activeSiteId })));
+      if (matches.length) {
+        setDuplicate({ draft, revision: data.revision, matches });
+        return;
+      }
+    }
+    const result = await api.mutate(action, edit
+      ? { [editor!.kind === "plan" ? "planId" : "taskId"]: editor!.id, [field]: { ...body, ...draft.targets[0] } }
+      : { [field]: body, targets: draft.targets, ...(confirmDuplicate ? { confirmDuplicate: true } : {}) });
     if (result) { setEditor(null); setTab(repeating ? "plans" : "pending"); }
   };
   const taskRow = (task: MaintenanceTask) => <article className="mp-row" key={task.id}><div className="mp-row-main"><strong>{task.title}</strong><p>{targetText(task)} · {maintenanceOperationLabel(task.type, task.targetType || "group")}</p><small>{task.dueDate} {task.dueTime} · {person(task.assignedTo)} · {MAINTENANCE_STATUS[task.status]}</small>{task.targetUnavailable && isActiveMaintenanceTask(task) && <p className="mp-warning">{task.targetUnavailableReason}</p>}{(task.result || task.reason) && <p className="mp-result">{task.result || task.reason}</p>}</div><div className="mp-row-actions">{isActiveMaintenanceTask(task) ? <>{data?.permissions.canUpdate && <Button variant="outline" size="sm" onClick={() => begin(task, "task")}>调整本次</Button>}{data?.permissions.canDelete && <Button variant="ghost" size="sm" onClick={() => { setCancelTarget(task); setReason(""); api.setError(""); }}>取消任务</Button>}</> : <Button variant="outline" size="sm" onClick={() => setDetail(task)}>查看记录</Button>}</div></article>;
@@ -113,6 +129,28 @@ export function MaintenancePlansView() {
         </button>}
         {!choices.length && <p className="mp-empty">没有符合条件的在缸对象，请更换批次或搜索内容。</p>}</div></> : stage === 2 ? <><h3>这次做什么？</h3><div className="mp-operation-list">{(draft.targetType === "group" ? GROUP_PLAN_TYPES : FISH_PLAN_TYPES).map(type => <button key={type} aria-pressed={draft.type === type} onClick={() => { setDraft(current => ({ ...current, type: type as MaintenanceType, title: titleEdited.current && current.title.trim() ? current.title : maintenanceOperationLabel(type, current.targetType) })); setStage(3); setFormError(""); }}><span>{maintenanceOperationLabel(type, draft.targetType)}</span><ChevronRight /></button>)}</div><p className="mp-footnote">{draft.targetType === "group" ? "维护记录属于整个缸组；测水质与下药作用于共用水体。" : "单鱼计划跟随这条鱼；共用水体下药请另建缸组计划。"}报损不安排为计划。</p></> : <><p className="mp-chosen">{draft.targets.length} {draft.targetType === "group" ? "个缸组" : "条鱼"} · {maintenanceOperationLabel(draft.type, draft.targetType)}</p><label className="mp-field"><span>计划名称</span><Input value={draft.title} maxLength={120} onChange={event => { titleEdited.current = Boolean(event.target.value.trim()); setDraft(current => ({ ...current, title: event.target.value })); }} placeholder="例如：上午喂食" /></label><label className="mp-field"><span>执行频率</span><select disabled={editor?.kind !== "new"} value={draft.frequency} onChange={event => setDraft(current => ({ ...current, frequency: event.target.value as PlanDraft["frequency"] }))}><option value="once">单次</option><option value="daily">每日</option><option value="weekly">每周</option></select></label>{draft.frequency === "weekly" && <fieldset className="mp-weekdays"><legend>每周执行日</legend>{weekdays.map((day, i) => <button type="button" key={day} aria-pressed={draft.weekdays.includes(i + 1)} onClick={() => setDraft(current => ({ ...current, weekdays: current.weekdays.includes(i + 1) ? current.weekdays.filter(value => value !== i + 1) : [...current.weekdays, i + 1] }))}>{day}</button>)}</fieldset>}<div className="mp-two-fields"><label className="mp-field"><span>{draft.frequency === "once" ? "执行日期" : "开始日期"}</span><Input type="date" value={draft.date} onChange={event => setDraft(current => ({ ...current, date: event.target.value }))} /></label><label className="mp-field"><span>执行时间</span><Input type="time" value={draft.time} onChange={event => setDraft(current => ({ ...current, time: event.target.value }))} /></label></div><label className="mp-field"><span>执行人</span><select value={draft.assignedTo} onChange={event => setDraft(current => ({ ...current, assignedTo: event.target.value }))}><option value="">待指派（由有权限的人员执行）</option>{draft.assignedTo && !data?.assignees?.some(person => person.username === draft.assignedTo) && <option value={draft.assignedTo}>原执行人已停用，请重新选择</option>}{data?.assignees?.map(person => <option key={person.username} value={person.username}>{person.name}</option>)}</select></label><label className="mp-field"><span>操作要求 <small>选填</small></span><Textarea maxLength={2000} value={draft.notes} onChange={event => setDraft(current => ({ ...current, notes: event.target.value }))} placeholder="填写要做什么，完成后由执行人记录实际情况" /></label></>}
     </div><DialogFooter className="mp-editor-footer"><Button variant="outline" disabled={api.saving} onClick={() => stage === 1 ? requestClose() : setStage(stage - 1)}>{stage === 1 ? "取消" : <><ArrowLeft />上一步</>}</Button><Button disabled={api.saving} onClick={() => { const error = validateStage(); if (error) { setFormError(error); return; } if (stage < 3) { setFormError(""); setStage(stage + 1); } else void save(); }}>{api.saving ? "正在保存…" : stage < 3 ? "下一步" : editor?.kind === "new" ? `创建${draft.targets.length > 1 ? ` ${draft.targets.length} 个` : ""}计划` : "保存修改"}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={Boolean(duplicate)} onOpenChange={open => { if (!open) setDuplicate(null); }}>
+      <DialogContent className="mp-duplicate">
+        <DialogHeader>
+          <DialogTitle>已有相同计划</DialogTitle>
+          <DialogDescription>
+            {draft.targets.length > 1 && `所选 ${draft.targets.length} 个对象中，${duplicate?.matches.length} 个已有相同安排。`}
+            继续创建后，以下对象每次执行都会多一条待办。
+          </DialogDescription>
+        </DialogHeader>
+        <ul aria-label="已有计划">
+          {duplicate?.matches.map(({ plan, count }) => <li key={plan.id}>
+            <strong>{targetText(plan)}</strong>
+            <span>{plan.title}{count > 1 && ` 等 ${count} 份相同计划`}</span>
+            <span>{maintenanceOperationLabel(plan.type, plan.targetType || "group")} · {maintenancePlanSchedule(plan)} · {person(plan.assignedTo)}</span>
+          </li>)}
+        </ul>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setDuplicate(null)}>返回检查</Button>
+          <Button disabled={api.saving} onClick={() => void save(true)}>仍然创建{draft.targets.length > 1 ? ` ${draft.targets.length} 个计划` : ""}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog open={discard} onOpenChange={setDiscard}><DialogContent><DialogHeader><DialogTitle>放弃这次修改？</DialogTitle><DialogDescription>尚未保存的内容会丢失，已保存计划不受影响。</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setDiscard(false)}>继续填写</Button><Button onClick={() => { setDiscard(false); setEditor(null); }}>放弃修改</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={Boolean(cancelTarget)} onOpenChange={open => { if (!open && !api.saving) setCancelTarget(null); }}><DialogContent><DialogHeader><DialogTitle>取消这次任务</DialogTitle><DialogDescription>{cancelTarget?.title} · 只取消本次，不暂停后续计划。</DialogDescription></DialogHeader><label className="mp-field"><span>取消原因</span><Textarea value={reason} maxLength={2000} onChange={event => setReason(event.target.value)} /></label>{api.error && <p className="mp-error" role="alert">{api.error}</p>}<DialogFooter><Button variant="outline" disabled={api.saving} onClick={() => setCancelTarget(null)}>返回</Button><Button disabled={api.saving || !reason.trim()} onClick={async () => { if (await api.mutate("cancel_task", { taskId: cancelTarget!.id, reason: reason.trim() })) setCancelTarget(null); }}>确认取消</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={Boolean(detail)} onOpenChange={open => { if (!open) setDetail(null); }}><DialogContent><DialogHeader><DialogTitle>{detail?.title}</DialogTitle><DialogDescription>{detail && targetText(detail)}</DialogDescription></DialogHeader>{detail && <dl className="mp-record"><dt>结果</dt><dd>{detail.result || detail.reason || MAINTENANCE_STATUS[detail.status]}</dd><dt>{detail.status === "cancelled" ? "取消人" : "执行人"}</dt><dd>{detail.cancelledByName || detail.cancelledBy || detail.completedByName || detail.completedBy || person(detail.assignedTo)}</dd><dt>记录时间</dt><dd>{maintenanceDateTime(detail.completedAt || detail.cancelledAt)}</dd><dt>计划要求</dt><dd>{detail.notes || "未填写"}</dd></dl>}{detail?.completion && <div className="mp-evidence">{Array.isArray(detail.completion.record.values) && <dl className="mp-record">{detail.completion.record.values.map((value: any, index: number) => <div key={index}><dt>{value.parameterName}</dt><dd>{value.value} {value.unit}{value.testMethod ? ` · ${value.testMethod}` : ""}</dd></div>)}</dl>}<div className="flex flex-wrap gap-3">{(Array.isArray(detail.completion.record.photos) ? detail.completion.record.photos : []).filter((src): src is string => typeof src === "string").map((src, index) => <MediaPreviewTrigger key={src} src={src} title={`维护照片 ${index + 1}`} ariaLabel={`预览维护照片 ${index + 1}`}><ImageWithFallback src={src} alt={`维护照片 ${index + 1}`} className="size-20 rounded-md object-cover" /></MediaPreviewTrigger>)}{(Array.isArray(detail.completion.record.videos) ? detail.completion.record.videos : []).filter((src): src is string => typeof src === "string").map((src, index) => <MediaPreviewTrigger key={src} src={src} mediaType="video" title={`维护视频 ${index + 1}`} ariaLabel={`预览维护视频 ${index + 1}`} className="rounded-md border px-4 py-3">视频 {index + 1}</MediaPreviewTrigger>)}</div></div>}</DialogContent></Dialog>

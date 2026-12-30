@@ -6,7 +6,7 @@ const routes = new Set([
   "/api/orders/payment-proof/detail", "/api/orders/payment-proof/submit", "/api/orders/payment-proof/review",
   "/api/shipments/outbound", "/api/shipments/packing-proof", "/api/shipments/confirm", "/api/shipments/deliver",
   "/api/shipments/picking-slip.pdf", "/api/shipping-workbench", "/api/bio-records/save",
-  "/api/daily-logs/save", "/api/maintenance/save", "/api/media/upload", "/api/water-quality-records/save",
+  "/api/daily-logs/save", "/api/maintenance/save", "/api/maintenance-workbench", "/api/media/upload", "/api/water-quality-records/save",
   "/api/stock/adjustment-draft", "/api/stock/save", "/api/shipments/cancel-preview", "/api/shipments/cancel",
   "/api/stock/off-tank-treatment", "/api/stock-loss-records/reason", "/api/maintenance/treatment-buckets",
   "/api/schedule", "/api/notifications", "/api/notifications/read", "/api/notifications/detail", "/api/mini/login", "/api/mini/config",

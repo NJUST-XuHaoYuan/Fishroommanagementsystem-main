@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import pg from "pg";
+import { duplicateMaintenancePlans } from "./maintenance-plan-duplicates.mjs";
 import { applyMaintenanceWorkbenchAction, createMaintenanceWorkbenchHandler, emptyMaintenanceWorkbench, ensureMaintenanceWorkbenchSchema, materializeMaintenancePlans, maintenanceTargetAvailability } from "./maintenance-workbench.mjs";
 
 const now = "2026-11-26T09:30:00", siteId = "nanjing";
@@ -185,6 +186,32 @@ test("assigned tasks require assignee or admin and unassigned start claims only 
   }
 });
 
+test("recurring plans warn on the same work after a fish moves, even with a new title or later start", () => {
+  const plan = { title: "治疗", type: "treatment", stockItemId: "fish-1", frequency: "weekly", weekdays: [6, 1],
+    dueTime: "10:00", assignedTo: "staff", notes: "看摄食" };
+  const first = apply(emptyMaintenanceWorkbench(), { action: "create_plan", plan });
+  const state = fixture();
+  state.tankGroups[0].id = "new-tank";
+  const same = { action: "create_plan", plan: { ...plan, title: "跟踪", notes: " 看摄食 ", weekdays: [1, 6, 1], startDate: "2026-12-01" } };
+  assert.throws(() => apply(first, same, { state }), { statusCode: 409, code: "MAINTENANCE_DUPLICATE_PLAN" });
+  assert.throws(() => apply(first, { ...same, confirmDuplicate: "true" }), { statusCode: 400 });
+  assert.throws(() => apply(first, { ...create, confirmDuplicate: true }), { statusCode: 400 });
+  const second = apply(first, { ...same, confirmDuplicate: true }, { state });
+  assert.equal(second.plans.length, 2);
+  assert.equal(second.plans[0].tankId, "new-tank");
+  assert.equal(duplicateMaintenancePlans(second.plans, [first.plans[0]])[0].count, 2);
+  assert.match(second.history[0].detail, /已确认/);
+  for (const change of [{ type: "inspection" }, { weekdays: [1] }, { frequency: "daily" }, { assignedTo: "" },
+    { dueTime: "10:01" }, { notes: "跟踪体色" }, { enabled: false }]) {
+    assert.equal(apply(first, { ...same, plan: { ...plan, ...change } }).plans.length, 2);
+  }
+  for (const change of [{ enabled: false }, { stockItemId: "another" }, { siteId: "jiangyin" }, { subTankId: "legacy" }]) {
+    const old = { ...first.plans[0], ...change };
+    assert.equal(duplicateMaintenancePlans([old], [first.plans[0]]).length, 0);
+  }
+  assert.equal(apply(first, { action: "update_plan", planId: first.plans[0].id, plan }).plans.length, 1);
+});
+
 // Opt-in real PostgreSQL integration. The URL is restricted to a disposable local
 // database, so these tests cannot target a production or shared app database.
 const databaseUrl = process.env.MAINTENANCE_TEST_DATABASE_URL;
@@ -286,6 +313,33 @@ test("PostgreSQL: batch creation is atomic and response only contains scoped ena
   const created = await s.request(body); assert.equal(created.status, 200); assert.equal(created.body.tasks.length, 2);
   const fish = created.body.tasks.find(row => row.targetType === "fish"); assert.equal(fish.currentSubTankId, "sub-nj");
   assert.equal(fish.targetUnavailable, false); assert.deepEqual(await s.read(), s.state);
+});
+
+test("PostgreSQL: a partial batch match needs confirmation, respects revisions and replays only once", { skip: !databaseUrl }, async t => {
+  const s = await harness(t);
+  const initial = { siteId, expectedRevision: 0, action: "create_plan",
+    plan: { title: "日常观察", type: "inspection", frequency: "daily" }, targets: [{ targetType: "group", tankId: "tank-nj" }] };
+  const saved = await s.request(initial);
+  assert.equal(saved.status, 200);
+  const batch = { ...initial, expectedRevision: saved.body.revision, targets: [{ targetType: "fish", stockItemId: "fish-1" }, ...initial.targets] };
+  const warning = await s.request(batch);
+  assert.equal(warning.status, 409);
+  assert.equal(warning.body.code, "MAINTENANCE_DUPLICATE_PLAN");
+  const reread = await s.request();
+  assert.equal(reread.body.revision, saved.body.revision);
+  assert.deepEqual(reread.body.history, saved.body.history);
+  assert.equal(reread.body.plans.length, 1);
+  assert.equal(reread.body.tasks.length, 1);
+  const confirmed = { ...batch, confirmDuplicate: true, clientMutationId: "confirmed-maintenance-batch" };
+  const result = await s.request(confirmed);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.plans.length, 3);
+  assert.equal(result.body.tasks.length, 3);
+  assert.equal(result.body.history.filter(row => row.detail === "已确认另建相同计划").length, 1);
+  assert.equal((await s.request(confirmed)).body.replayed, true);
+  assert.equal((await s.request({ ...confirmed, clientMutationId: "stale-maintenance-batch" })).body.code, "MAINTENANCE_WORKBENCH_CONFLICT");
+  assert.equal((await s.request()).body.plans.length, 3);
+  assert.deepEqual(await s.read(), s.state);
 });
 
 test("PostgreSQL: concurrent materialization is idempotent and does not delete cancelled occurrences", { skip: !databaseUrl }, async t => {

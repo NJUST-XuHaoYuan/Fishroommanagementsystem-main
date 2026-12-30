@@ -1,5 +1,6 @@
 import { stateProjection } from "./state-projection.mjs";
 import { fishExitReasons, indexMaintenanceStock, stopExitedFishWork } from "./maintenance-fish-exit.mjs";
+import { duplicateMaintenancePlans } from "./maintenance-plan-duplicates.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { detachedHistory } from "./bio-storage.mjs";
 import { isPersonnelAccountEnabled } from "./personnel-rules.mjs";
@@ -194,7 +195,8 @@ export function materializeMaintenancePlans(stored, siteId, now) {
 }
 
 export function applyMaintenanceWorkbenchAction(stored, body, { state, siteId, account, now, completionRecord, createId = prefix => `${prefix}-${randomUUID()}` }) {
-  fields(body, ["siteId", "expectedRevision", "clientMutationId", "action", "task", "plan", "targets", "handoff", "taskId", "planId", "enabled", "completion", "reason"]);
+  fields(body, ["siteId", "expectedRevision", "clientMutationId", "action", "task", "plan", "targets", "handoff", "taskId", "planId", "enabled", "completion", "reason", "confirmDuplicate"]);
+  if (body.confirmDuplicate !== undefined && (body.action !== "create_plan" || typeof body.confirmDuplicate !== "boolean")) fail("重复计划确认选项无效");
   if (!actionPermission[body.action]) fail("不支持的工作台操作");
   if (body.targets !== undefined && !["create_task", "create_plan"].includes(body.action)) fail("只有新建计划或任务可以批量选择目标");
   const data = clone(stored), today = now.slice(0, 10), action = body.action;
@@ -206,9 +208,17 @@ export function applyMaintenanceWorkbenchAction(stored, body, { state, siteId, a
     }
   } else if (action === "create_plan") {
     fields(body.plan, [...taskFields.filter(key => key !== "dueDate"), "frequency", "weekdays", "startDate", "enabled"]);
-    for (const input of targetsFor(body, body.plan)) {
-      const plan = { ...planDefinition(state, input, siteId, today), id: createId("mwp"), siteId, ...actor(account, now) };
-      data.plans.unshift(plan); history(data, action, plan.title, account, now, { planId: plan.id, after: clone(plan) });
+    const candidates = targetsFor(body, body.plan).map(input => ({ ...planDefinition(state, input, siteId, today), siteId }));
+    const duplicates = duplicateMaintenancePlans(data.plans, candidates);
+    if (duplicates.length && !body.confirmDuplicate) {
+      fail("已有相同计划，请核对后再确认创建", 409, "MAINTENANCE_DUPLICATE_PLAN");
+    }
+    const duplicateTargets = new Set(duplicates.map(match => match.candidate));
+    for (const candidate of candidates) {
+      const plan = { ...candidate, id: createId("mwp"), ...actor(account, now) };
+      const confirmed = duplicateTargets.has(candidate);
+      data.plans.unshift(plan);
+      history(data, action, plan.title, account, now, { planId: plan.id, after: clone(plan), ...(confirmed ? { detail: "已确认另建相同计划" } : {}) });
     }
   } else if (action === "update_plan") {
     const matches = data.plans.filter(plan => plan.id === body.planId);

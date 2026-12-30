@@ -118,6 +118,10 @@ async function inventory(p) {
 
 async function maintenance(p) {
   await visit(p,"维护计划",true);
+  const writes = [];
+  p.on("request", req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/maintenance-workbench") writes.push(req.postDataJSON());
+  });
   await button(p,"新建计划").click();
   const dialog = p.getByRole("dialog");
   const click = name => button(dialog,name).click();
@@ -137,9 +141,39 @@ async function maintenance(p) {
   await dialog.locator("select").filter({has:p.locator('option[value="daily"]')}).selectOption("daily");
   await click("创建计划");
   await dialog.waitFor({state:"hidden"});
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].confirmDuplicate, undefined);
+  await button(p,"新建计划").click();
+  await click("单条鱼");
+  await dialog.getByLabel("搜索维护对象").fill("qa12");
+  await click(/QA120/); await click(/QA121/);
+  await click("下一步"); await click("治疗");
+  await title.fill("确认增加的巡查");
+  await dialog.locator("input[type=time]").fill("17:15");
+  await dialog.locator("select").filter({has:p.locator('option[value="daily"]')}).selectOption("daily");
+  await click("创建 2 个计划");
+  const warning = p.getByRole("dialog", {name:"已有相同计划"});
+  await warning.waitFor();
+  assert.equal(await warning.getByRole("listitem").count(), 1);
+  const matched = await warning.getByRole("listitem").innerText();
+  assert.match(matched, /QA120/);
+  assert.match(matched, /自定义任务/);
+  assert.match(matched, /每天 17:15/);
+  assert.ok(await warning.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await button(warning,"返回检查").click();
+  await warning.waitFor({state:"hidden"});
+  assert.equal(await title.inputValue(),"确认增加的巡查");
+  assert.equal(writes.length, 1);
+  await click("创建 2 个计划");
+  await button(warning,"仍然创建 2 个计划").click();
+  await dialog.first().waitFor({state:"hidden"});
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].confirmDuplicate, true);
+  assert.equal(writes[1].targets.length, 2);
   await p.getByRole("tab",{name:"待执行"}).click();
   await p.getByText("自定义任务",{exact:true}).first().waitFor();
-  console.log("PASS mobile search beyond first 100, title changes, live treatment bucket and recurring task");
+  assert.equal(await p.getByText("确认增加的巡查",{exact:true}).count(), 2);
+  console.log("PASS mobile search beyond first 100, title changes, live bucket, duplicate preview, cancel and batch confirmation");
 }
 
 async function cashier(p, uid, phone) {
