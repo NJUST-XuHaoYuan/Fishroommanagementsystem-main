@@ -477,9 +477,17 @@ async function checkCancellation() {
   assert.equal(await version(), original);
   const body = { shipmentId: first.shipmentId, reviewToken: first.reviewToken, confirmedPhysicalReturn: true,
     returnItems: first.items.map(({ stockItemId, subTankId }) => ({ stockItemId, subTankId })) };
-  const result = await call("cancel-confirm", "shipments/cancel", body);
-  assert.equal(result.shipments.length, 3200);
-  const order = result.orders.find(o => o.id === "order3200");
+  const result = await call("cancel-confirm", "shipments/cancel", body,
+    { "x-fishroom-order-reply": "changes-v1", "x-fishroom-order-base": String(original) });
+  for (const key of ["shipments", "orders", "stock", "bioRecords", "batches"]) assert.equal(result[key], undefined);
+  assert.deepEqual(result.orderDelta.shipments.removed, ["ship-cancel"]);
+  assert.equal(result.orderDelta.partial, undefined);
+  assert.equal(result.returnHistory.stockItemIds.length, 54);
+  const ids = new Set(first.items.map(item => item.stockItemId));
+  assert.equal(result.returnHistory.records.filter(row => row.sourceType === "shipmentCancellation").length, 54);
+  assert.ok(result.returnHistory.records.every(row => ids.has(row.stockItemId)));
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) < 1_000_000);
+  const order = result.orderDelta.orders.updates.find(row => row.record.id === "order3200").record;
   assert.equal(order.status, "pending");
   assert.equal(order.items.length, 54);
   assert.equal(order.orderItemHistory.at(-1).kind, "cancel_outbound");

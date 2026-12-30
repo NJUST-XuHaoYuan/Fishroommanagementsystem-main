@@ -1,5 +1,5 @@
 import type { Store, TankGroup } from "../store";
-import { getInventoryOutStockIds } from "./inventory.ts";
+import { getInventoryOutStockIds, isPhysicallyInTank } from "./inventory.ts";
 import { normalizeSiteId, siteName, visibleSitesForUser } from "./sites.ts";
 
 /** The order belongs to its selected site. Each fish can come from any site the operator can access. */
@@ -46,6 +46,39 @@ export function indexOrderTanks(state: Pick<Store, "tankGroups" | "sites">) {
       group, tank, groupLabel, name: `${groupLabel} / ${tank.name}`,
     }] as const);
   }));
+}
+
+// Build the picker once per inventory/selection change, not once per damaged
+// fish. Each row still sees its own selection, never a different row's fish.
+export function replacementInventory(
+  stock: Store["stock"], tanks: ReturnType<typeof indexOrderTanks>, outIds: Set<string>, selected: Set<string>,
+) {
+  type Count = { id: string; name: string; count: number };
+  const groups = new Map<string, Count & { tanks: Map<string, Count> }>();
+  const byTank = new Map<string, Store["stock"]>();
+  const reserved = new Map<string, { groupId: string; tankId: string }>();
+  for (const fish of stock) {
+    if (fish.sold || !isPhysicallyInTank(fish, outIds)) continue;
+    const ctx = tanks.get(fish.subTankId);
+    if (!ctx) continue;
+    const groupId = ctx.group.id, tankId = ctx.tank.id;
+    const group = groups.get(groupId) ?? { id:groupId, name:ctx.groupLabel, count:0, tanks:new Map<string,Count>() };
+    const tank = group.tanks.get(tankId) ?? { id:tankId, name:ctx.tank.name, count:0 };
+    if (selected.has(fish.id)) reserved.set(fish.id, { groupId, tankId });
+    else { group.count++; tank.count++; }
+    groups.set(groupId,group);
+    group.tanks.set(tankId,tank);
+    const rows = byTank.get(tankId) ?? [];
+    rows.push(fish);
+    byTank.set(tankId,rows);
+  }
+  const counts = (items: Iterable<Count>, own?: string) => Array.from(items, ({ id,name,count }) =>
+    ({ id,name,count:count + Number(id === own) })).filter(item => item.count > 0);
+  return {
+    groups: (own: string) => counts(groups.values(),reserved.get(own)?.groupId),
+    tanks: (groupId: string, own: string) => counts(groups.get(groupId)?.tanks.values() ?? [],reserved.get(own)?.tankId),
+    fish: (tankId: string, own: string) => (byTank.get(tankId) ?? []).filter(fish => !selected.has(fish.id) || fish.id === own),
+  };
 }
 
 /** Older text-only care records can have no photo array. */

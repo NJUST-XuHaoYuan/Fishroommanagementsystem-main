@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, ClipboardList, Download, Loader2, MapPin, PencilLine, RefreshCw, X } from "lucide-react";
 import { useStore } from "../store";
 import { authHeaders, authJsonHeaders } from "../utils/authSession";
+import { shipmentJson } from "../utils/shipmentRequest";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import {
   groupPickingItems, isPendingPickingPreview, isPickingEntryForShipment, pickingItemKey, pickingPrintRequest, pickingRecordedTime,
@@ -140,8 +141,7 @@ function PickingDialog({ shipmentId, orderId, onClose }: PickingDialogProps) {
     if (!capturedSession) { setError("登录已过期，请重新登录后查看出库单。"); return; }
     void (async () => {
       try {
-        const response = await fetch(`/api/shipments/picking-slip?${target}`, { headers: authHeaders(), cache: "no-store", signal: controller.signal });
-        const payload = await response.json().catch(() => ({}));
+        const { response, result: payload } = await shipmentJson(`/api/shipments/picking-slip?${target}`, { headers: authHeaders(), cache: "no-store", signal: controller.signal });
         if (!valid()) return;
         if (!response.ok || payload.ok !== true) throw new Error(response.status === 403 ? "当前账号无权查看这张出库单。" : payload.error || "出库单加载失败，请重试。");
         let items: ShipmentPickingEntry[] | undefined;

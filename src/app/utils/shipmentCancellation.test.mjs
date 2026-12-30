@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   emptyReturnDraft, originalTankChoice, reviewShipmentReturns, shipmentCancellationPayload,
-  shipmentCancelPreviewFromPayload, updateReturnDraft,
+  shipmentCancelPreviewFromPayload, updateReturnDraft, validCancellationReceipt, mergeReturnHistory,
 } from "./shipmentCancellation.ts";
 
 function preview(count = 4) {
@@ -18,6 +18,43 @@ const fill = (p, draft = emptyReturnDraft) => updateReturnDraft(draft, { type: "
 const choose = (draft, stockItemId, choice) => updateReturnDraft(draft, { type: "choose", stockItemId, choice });
 const merge = { mode: "merge", duplicateStockItemId: "extra", subTankId: "t4" };
 const other = { mode: "restore", duplicateStockItemId: "", subTankId: "t3" };
+
+test("a compact receipt matches exactly this batch, its merged duplicates and the affected history", () => {
+  const p = preview(2);
+  const body = shipmentCancellationPayload(p, choose(fill(p), "f0", merge).choices, true);
+  const receipt = {
+    ok: true, batchUpdates: [],
+    returnHistory: { stockItemIds: ["extra","f1","f0"], records: [{ stockItemId: "f0", text: "补录时的状态" }] },
+    orderDelta: { base: "22", version: "23", partial: true,
+      orders: { updates: [], removed: [] }, stock: { updates: [], removed: ["extra"] },
+      shipments: { updates: [], removed: [p.shipmentId] } },
+  };
+  assert.ok(validCancellationReceipt(receipt, p, body));
+  assert.deepEqual(mergeReturnHistory([{ stockItemId:"extra" },{ stockItemId:"f0" },{ stockItemId:"other" }],
+    receipt.returnHistory), [{ stockItemId:"other" }, ...receipt.returnHistory.records]);
+  for (const corrupt of [
+    r => { r.orderDelta.version = "22"; },
+    r => { r.orderDelta.stock.removed = []; },
+    r => { r.orderDelta.stock.removed.push("f1"); },
+    r => { r.orderDelta.shipments.removed = ["wrong"]; },
+    r => { r.orderDelta.shipments.removed.push("wrong"); },
+    r => { r.returnHistory.stockItemIds = ["f0","f0","f1"]; },
+    r => { r.returnHistory.records.push({ stockItemId:"other" }); },
+    r => { r.returnHistory.records.push({ stockItemId:"extra" }); },
+    r => { r.batchUpdates.push(null); },
+  ]) {
+    const invalid = structuredClone(receipt);
+    corrupt(invalid);
+    assert.equal(validCancellationReceipt(invalid, p, body),false,String(corrupt));
+  }
+  const legacy = {ok:true, orders:[], shipments:[{id:"unrelated"}], stock:[{id:"f0"},{id:"f1"}]};
+  assert.ok(validCancellationReceipt(legacy,p,body));
+  assert.ok(!validCancellationReceipt({...legacy, stock:[...legacy.stock,{id:"extra"}]},p,body));
+  p.items[1].restoreTransfer = true;
+  const direct = shipmentCancellationPayload(p,choose(fill(p), "f0", merge).choices,true);
+  receipt.orderDelta.stock.removed.push("f1");
+  assert.ok(validCancellationReceipt(receipt,p,direct));
+});
 
 test("54 unselected returns use their own original tanks and still require explicit confirmation", () => {
   const p = preview(54);

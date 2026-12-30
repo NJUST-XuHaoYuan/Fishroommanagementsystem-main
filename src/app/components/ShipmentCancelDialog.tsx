@@ -1,23 +1,18 @@
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AlertTriangle, Check, Crosshair, Loader2, RefreshCw, RotateCcw, Undo2 } from "lucide-react";
-import type { Store, User } from "../store";
+import type { User } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
+import { shipmentJson, ShipmentResultUnknown } from "../utils/shipmentRequest";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import {
   emptyReturnDraft, originalTankChoice, reviewShipmentReturns, shipmentCancellationPayload,
-  shipmentCancelPreviewFromPayload, updateReturnDraft,
+  shipmentCancelPreviewFromPayload, updateReturnDraft, validCancellationReceipt, type ShipmentCancelResult,
   type ShipmentCancelChoice, type ShipmentCancelItem, type ShipmentCancelPreview,
 } from "../utils/shipmentCancellation";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 
-export type ShipmentCancelResult = Partial<Pick<Store, "orders" | "shipments" | "stock" | "batches" | "bioRecords" | "publicCatalogPolicy" | "inventoryProjection">> & {
-  ok: true;
-  operationLog?: Store["operationLogs"][number];
-};
-
-const PREVIEW_TIMEOUT_MS = 15_000;
 const SESSION_CHANGED = "登录状态或权限已变化，请重新进入订单后操作。";
 const fishLabel = (item: Pick<ShipmentCancelItem, "fishCode" | "stockItemId">) =>
   item.fishCode && item.fishCode !== item.stockItemId ? `编号 ${item.fishCode}` : `库存 ID ${item.stockItemId}`;
@@ -100,19 +95,22 @@ const ReturnRow = memo(function ReturnRow({ item, index, choice, tanks, canResto
 
 type Props = {
   shipmentId: string;
+  orderVersion?: string;
   viewer: User;
   canUpdate: boolean;
   onClose: () => void;
   onApplied: (result: ShipmentCancelResult, session: NewCustomerSession) => void;
 };
 
-export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, onApplied }: Props) {
+export function ShipmentCancelDialog({ shipmentId, orderVersion, viewer, canUpdate, onClose, onApplied }: Props) {
   const [preview, setPreview] = useState<ShipmentCancelPreview | null>(null);
   const [{ choices, filledIds, confirmation }, dispatch] = useReducer(updateReturnDraft, emptyReturnDraft);
   const confirmed = confirmation === "confirmed";
   const [located, setLocated] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const locked = saving || unconfirmed;
   const [error, setError] = useState("");
   const busyRef = useRef(false);
   const mountedRef = useRef(false);
@@ -129,27 +127,17 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     const controller = new AbortController();
     controllerRef.current = controller;
     previewSessionRef.current = null;
-    setPreview(null); dispatch({ type: "reset" }); setLocated(null); setLoading(true); setError(message);
+    setPreview(null); dispatch({ type: "reset" }); setLocated(null); setLoading(true); setError(message); setUnconfirmed(false);
     const session = captureNewCustomerSession();
     const active = () => mountedRef.current && sequence === sequenceRef.current && !controller.signal.aborted;
     const authorized = () => propsRef.current.canUpdate && isNewCustomerSessionCurrent(session, propsRef.current.viewer);
     if (!authorized()) {
       setLoading(false); setError(SESSION_CHANGED); return;
     }
-    // The timeout covers both the response headers and a stalled body. Only
-    // the read-only preview may be retried. Ignore any late completion.
-    const timer = window.setTimeout(() => {
-      if (!active()) return;
-      controller.abort();
-      setError(authorized() ? "加载回缸核对信息超时，请检查网络后重新加载。" : SESSION_CHANGED);
-      setLoading(false);
-    }, PREVIEW_TIMEOUT_MS);
-    controller.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
     try {
-      const response = await fetch(`/api/shipments/cancel-preview?shipmentId=${encodeURIComponent(shipmentId)}`, {
+      const { response, result } = await shipmentJson(`/api/shipments/cancel-preview?shipmentId=${encodeURIComponent(shipmentId)}`, {
         headers: authJsonHeaders(), signal: controller.signal, cache: "no-store",
       });
-      const result = await response.json().catch(() => ({}));
       if (!active()) return;
       if (!authorized()) { setError(SESSION_CHANGED); return; }
       if (!response.ok || result.ok !== true) throw new Error(result.error || "回缸核对信息加载失败，请重试。");
@@ -160,7 +148,6 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     } catch (cause) {
       if (active()) setError(!authorized() ? SESSION_CHANGED : cause instanceof TypeError ? "网络连接失败，请重新加载核对信息。" : cause instanceof Error ? cause.message : "加载失败，请重试。");
     } finally {
-      window.clearTimeout(timer);
       if (active()) setLoading(false);
     }
   }, [shipmentId]);
@@ -186,7 +173,7 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     row?.scrollIntoView({ block: "center" });
   };
   const submit = async () => {
-    if (busyRef.current || loading || !preview || !propsRef.current.canUpdate) return;
+    if (busyRef.current || unconfirmed || loading || !preview || !propsRef.current.canUpdate) return;
     if (first || !confirmed) return;
     const session = captureNewCustomerSession();
     if (!isNewCustomerSessionCurrent(session, propsRef.current.viewer)) { setError("登录状态已变化，请重新登录后操作。"); return; }
@@ -194,25 +181,32 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     busyRef.current = true; setSaving(true); setError("");
     const current = () => mountedRef.current && isNewCustomerSessionCurrent(session, propsRef.current.viewer);
     try {
-      const response = await fetch("/api/shipments/cancel", {
-        method: "POST", headers: authJsonHeaders(), cache: "no-store",
-        body: JSON.stringify(shipmentCancellationPayload(preview, choices, confirmed)),
+      const submitted = shipmentCancellationPayload(preview, choices, confirmed);
+      const { response, result } = await shipmentJson("/api/shipments/cancel", {
+        method: "POST", headers: { ...authJsonHeaders(), "X-Fishroom-Order-Reply": "changes-v1",
+          ...(orderVersion ? { "X-Fishroom-Order-Base": orderVersion } : {}) }, cache: "no-store",
+        body: JSON.stringify(submitted),
       });
-      const result = await response.json().catch(() => ({}));
       if (!current()) return;
       if (!response.ok || result.ok !== true) {
         const message = result.error || "取消出库未成功，请刷新核对后重试。";
         if (response.status === 409) { await reload(`${message} 已重新加载，请逐条重新核对。`); return; }
         throw new Error(message);
       }
-      if (!Array.isArray(result.stock) || !Array.isArray(result.shipments) || !Array.isArray(result.orders)
-        || result.shipments.some((shipment: { id?: string }) => shipment.id === shipmentId)) {
-        throw new Error("服务器未返回完整的库存处理结果，请刷新核对，勿重复提交。");
+      if (!validCancellationReceipt(result, preview, submitted)) {
+        throw new ShipmentResultUnknown();
       }
       propsRef.current.onApplied(result, session!);
       propsRef.current.onClose();
     } catch (cause) {
-      if (current()) { setError(cause instanceof TypeError ? "网络连接失败，请刷新核对处理结果后再操作。" : cause instanceof Error ? cause.message : "操作失败，请重试。"); requestAnimationFrame(() => errorRef.current?.focus()); }
+      if (current()) {
+        if (cause instanceof ShipmentResultUnknown) {
+          setUnconfirmed(true);
+          dispatch({ type: "confirm", checked: false });
+        }
+        setError(cause instanceof Error ? cause.message : "请刷新核对库存处理结果。");
+        requestAnimationFrame(() => errorRef.current?.focus());
+      }
     } finally { busyRef.current = false; if (mountedRef.current) setSaving(false); }
   };
 
@@ -242,7 +236,7 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
           {!loading && <Button type="button" className="min-h-11" onClick={() => void reload()}><RefreshCw aria-hidden="true" />重新加载</Button>}
         </div>
       </div> : <>
-        {preview.items.length > 1 && (review.fillable.length > 0 || filledIds.length > 0) &&
+        {!unconfirmed && preview.items.length > 1 && (review.fillable.length > 0 || filledIds.length > 0) &&
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-2 text-sm sm:px-6">
             {filledIds.length ? <>
               <span>批量填入 {filledIds.length} 条，尚未提交</span>
@@ -265,7 +259,7 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
           {preview.items.map((item, index) => <ReturnRow key={item.stockItemId} item={item} index={index}
             choice={choices[item.stockItemId]} tanks={preview.tanks} canRestore={review.tanks.has(item.subTankId)}
             usedDuplicates={choices[item.stockItemId]?.mode === "merge" ? review.usedDuplicates : undefined}
-            issue={located === index && first?.index === index ? first.message : undefined} saving={saving} onChoose={choose} />)}
+            issue={located === index && first?.index === index ? first.message : undefined} saving={locked} onChoose={choose} />)}
         </div>
         <footer className="shrink-0 space-y-2 border-t bg-card px-4 pt-3 sm:px-6 sm:pb-4">
           {errorNotice}
@@ -283,7 +277,7 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
               </Button>
             </div> : <label htmlFor="shipment-cancel-confirmed"
               className={`flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 text-sm leading-5 ${confirmed ? "border-primary/30 bg-primary/5" : "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100"}`}>
-              <Checkbox id="shipment-cancel-confirmed" checked={confirmed} disabled={saving} className="size-5 border-current"
+              <Checkbox id="shipment-cancel-confirmed" checked={confirmed} disabled={locked} className="size-5 border-current"
                 onCheckedChange={checked => { dispatch({ type: "confirm", checked: checked === true }); setError(""); }} />
               <span>
                 {confirmation === "changed" && <strong className="block" role="status">去向已修改，请重新勾选确认</strong>}
@@ -293,7 +287,7 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
             </label>}
             <div className="flex items-center justify-end gap-2">
               <Button type="button" variant="outline" className="min-h-11" disabled={saving} onClick={() => { if (!busyRef.current) onClose(); }}>返回</Button>
-              <Button type="button" className="min-h-11 flex-1 md:flex-none" disabled={saving || !canUpdate || !!first || !confirmed} onClick={() => void submit()}>
+              <Button type="button" className="min-h-11 flex-1 md:flex-none" disabled={locked || !canUpdate || !!first || !confirmed} onClick={() => void submit()}>
                 {saving ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
                 {saving ? "正在处理…" : "确认取消出库"}
               </Button>

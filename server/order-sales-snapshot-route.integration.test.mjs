@@ -167,6 +167,55 @@ test("a receipt cannot be rewritten as a refund; separate actual refund captures
   assert.equal(refund.body.order.payments.at(-1).refundOccurredAt, "2026-11-19T12:00:00");
 });
 
+test("the same receipt cannot be processed twice, a refund cannot be replaced by a stale submission", async t => {
+  const s = await setup(t, state => {
+    state.orders[0].status = "shipped";
+    state.shipments = [{ id: "receipt", orderId: "proof-order", status: "shipped", siteId: "nanjing", shipMethod: "express",
+      shippedAt: "2026-11-18T10:00:00", itemStockIds: ["proof-fish"], packingProof: ["one", "two"], actualShippingFee: 0 }];
+  });
+  const path = "/api/shipments/damage";
+  const request = { shipmentId: "receipt", resolution: "refund", damagedItemStockIds: ["proof-fish"], refundAmount: 120 };
+  ok(await s.write(path, { ...request, expectedShipmentStatus: "shipped" }));
+  const after = await s.readPersistedState();
+  assert.equal(after.shipments[0].damageEvents.length, 1);
+  assert.equal(after.shipments[0].damageRefundAmount, 120);
+  assert.deepEqual(after.orders[0].payments, []);
+  for (const repeat of [
+    request, { ...request, refundAmount: 121, expectedShipmentStatus: "shipped" },
+    { shipmentId: "receipt", resolution: "reship", replacements: [{ originalStockItemId: "proof-fish", replacementStockItemId: "replacement-1" }] },
+  ]) {
+    const reply = await s.write(path, repeat);
+    assert.equal(reply.response.status, 409);
+    assert.deepEqual(await s.readPersistedState(), after);
+  }
+  denied(await s.write("/api/shipments/deliver", { shipmentId: "receipt" }));
+  assert.deepEqual(await s.readPersistedState(), after);
+});
+
+test("a replacement location must still match the tank selected in the damage dialog", async t => {
+  const s = await setup(t, state => {
+    state.orders[0].status = "shipped";
+    state.shipments = [{ id: "moved-replacement", orderId: "proof-order", status: "shipped", siteId: "nanjing",
+      shipMethod: "express", shippedAt: "2026-11-18T10:00:00", itemStockIds: ["proof-fish"] }];
+  });
+  const before = await s.readPersistedState();
+  const replacement = before.stock.find(row => row.id === "replacement-1");
+  const submit = expectedStockLocations => s.write("/api/shipments/damage", {
+    shipmentId:"moved-replacement", resolution:"reship", expectedShipmentStatus:"shipped", expectedStockLocations,
+    replacements:[{originalStockItemId:"proof-fish", replacementStockItemId:replacement.id}],
+  });
+  for (const locations of [{ [replacement.id]: { siteId:replacement.siteId, subTankId:"previous-tank" } }, {}]) {
+    const stale = await submit(locations);
+    assert.equal(stale.response.status,409);
+    assert.equal(stale.body.code,"SHIPMENT_STOCK_LOCATION_CONFLICT");
+    assert.deepEqual(await s.readPersistedState(),before);
+  }
+  ok(await submit({ [replacement.id]: { siteId:replacement.siteId, subTankId:replacement.subTankId } }));
+  const after = await s.readPersistedState();
+  assert.equal(after.stock.find(row => row.id === replacement.id).sold,true);
+  assert.equal(after.orders[0].items[0].stockItemId,replacement.id);
+});
+
 test("each real reship appends effective replacement prices, keeps old events and rejects a duplicate original fish", async t => {
   const s = await setup(t, state => {
     state.orders[0].status = "shipped"; state.orders[0].items.push({ stockItemId: "second-original", productId: "price-product", price: 200 });
@@ -178,6 +227,11 @@ test("each real reship appends effective replacement prices, keeps old events an
   });
   const reship = (originalStockItemId, replacementStockItemId) => s.write("/api/shipments/damage", { shipmentId: "sales-shipment", resolution: "reship", replacements: [{ originalStockItemId, replacementStockItemId }] });
   ok(await reship("proof-fish", "replacement-1"));
+  const first = await s.readPersistedState();
+  const stale = await s.write("/api/shipments/damage", { shipmentId: "sales-shipment", expectedShipmentStatus: "shipped",
+    resolution: "refund", damagedItemStockIds: ["second-original"], refundAmount: 75 });
+  assert.equal(stale.response.status, 409);
+  assert.deepEqual(await s.readPersistedState(), first);
   ok(await reship("second-original", "replacement-2"));
   const state = await s.readPersistedState(); const shipment = state.shipments[0];
   assert.deepEqual(shipment.damageEvents.map(event => event.replacementSaleAmount), [100, 155]);

@@ -5,6 +5,8 @@ import { crossSiteFulfillmentFixture, FULFILLMENT_TEST_PASSWORD } from "./test-s
 import { stockTransferFixture } from "./test-support/stock-transfer-fixture.mjs";
 import { buildStockMutationExpectation } from "./stock-mutation-relationships.mjs";
 import { projectedShippedOutStockIds } from "./shipment-inventory-integrity.mjs";
+import { mergeOrderDelta } from "../src/app/utils/orderMutationDelta.ts";
+import { mergeReturnHistory, validCancellationReceipt } from "../src/app/utils/shipmentCancellation.ts";
 
 const ok = (r) => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const rejected = (r) => assert.ok(r.response.status >= 400 && r.response.status < 500, JSON.stringify(r.body));
@@ -53,6 +55,54 @@ async function setup(t, customize = () => {}, transfer = false) {
   };
   return { ...s, tokens, post, preview, saveStock, outbound, cancellation, addDuplicate };
 }
+
+test("compact cancellation of one batch preserves other batches, per-fish history and site visibility even with an old browser baseline", async t => {
+  const s = await setup(t, state => {
+    const fish = state.stock[0];
+    state.stock.push({ ...fish, id: "other-batch" }, { ...fish, id: "hidden-fish", siteId: "jiangyin", subTankId: "tank-j" });
+    state.orders[0].items.push({ ...state.orders[0].items[0], stockItemId: "other-batch" });
+    state.bioRecords = ["other-batch", "moved-fish", "hidden-fish"].map((stockItemId, i) =>
+      ({ id: `r${i}`, stockItemId, siteId: i === 2 ? "jiangyin" : "nanjing", text: "记录-" + stockItemId }));
+  });
+  const first = await s.outbound({ selectedItemIds: ["other-batch"] });
+  const shipmentId = await s.outbound();
+  await s.addDuplicate("counted", { status: "feeding", subTankId: "cancel-return-tank" });
+  ok(await s.post("/api/bio-records/save", { action: "create", stockItemId: "counted", record: {
+    id: "history-added", date: "2026-11-18T08:00:00", text: "盘库补录期间的养护", photos: [], videos: [],
+  } }));
+  const token = s.tokens.editor;
+  const read = async () => (await s.request("/api/state/slice?keys=orders,stock,shipments,batches", { token })).body.data;
+  const before = await read();
+  const preview = await s.preview(shipmentId, "editor"); ok(preview);
+  const body = s.cancellation(shipmentId, preview.body, [
+    { stockItemId: "moved-fish", subTankId: "cancel-return-tank", duplicateStockItemId: "counted" },
+  ]);
+  const response = await fetch(s.baseUrl + "/api/shipments/cancel", {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
+      "X-Fishroom-Order-Base": "0", "X-Fishroom-Order-Reply": "changes-v1" }, body: JSON.stringify(body),
+  });
+  const reply = await response.json();
+  assert.equal(response.status, 200, reply.error);
+  assert.ok(validCancellationReceipt(reply, preview.body, body));
+  assert.equal(reply.orderDelta.partial, true);
+  assert.deepEqual(reply.orderDelta.stock.removed, ["counted"]);
+  assert.deepEqual(reply.orderDelta.shipments.removed, [shipmentId]);
+  assert.equal(reply.bioRecords, undefined);
+  assert.ok(!JSON.stringify(reply).includes("hidden-fish"));
+  assert.ok(!JSON.stringify(reply).includes("记录-other-batch"));
+  const after = await read();
+  const applied = mergeOrderDelta(before, reply.orderDelta);
+  for (const key of ["shipments", "stock", "orders"]) assert.deepEqual(applied[key], after[key]);
+  assert.deepEqual(applied.shipments.map(shipment => shipment.id), [first]);
+  assert.equal(applied.orders[0].status, "shipped");
+  assert.deepEqual(reply.inventoryProjection.outStockIds, ["other-batch"]);
+  assert.deepEqual(reply.batchUpdates, after.batches.filter(row => row.id === "batch-n"));
+  const history = mergeReturnHistory([{ id: "old", stockItemId: "counted" }, { id: "keep", stockItemId: "other-batch" }], reply.returnHistory);
+  assert.equal(history[0].id, "keep");
+  assert.ok(history.slice(1).every(row => row.stockItemId === "moved-fish"));
+  assert.ok(history.some(row => row.mergedFromStockItemId === "counted"));
+  assert.ok(history.some(row => row.sourceType === "shipmentCancellation"));
+});
 
 test("stocktake duplicate is merged on cancellation by the ordinary order owner, preserving identity, count, maintenance and audit", async (t) => {
   const s = await setup(t); const shipmentId = await s.outbound();

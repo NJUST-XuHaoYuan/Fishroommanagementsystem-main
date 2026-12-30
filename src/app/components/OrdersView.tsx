@@ -71,7 +71,7 @@ import {
   CircleDollarSign, UploadCloud,
 } from "lucide-react";
 import { ShipDialog, ShipFormData } from "./ShipDialog";
-import { currentTankLocationLabel, orderOutboundItems, stockLocationSnapshot } from "../utils/orderOutbound";
+import { currentTankLocationLabel, orderOutboundItems, stockLocationSnapshot, type ExpectedStockLocations, type StockLocationSnapshot } from "../utils/orderOutbound";
 import { getInventoryOutStockIds, isPhysicallyInTank } from "../utils/inventory";
 import { canRegisterMaintenanceLoss, requireMaintenanceLossPermissions, usePermission } from "../utils/permissions";
 import { confirmWrite } from "../utils/writeConfirm";
@@ -81,7 +81,7 @@ import { MediaVideo } from "./MediaVideo";
 import { authJsonHeaders } from "../utils/authSession";
 import { normalizeSiteId, siteName, visibleSitesForUser } from "../utils/sites";
 import { mergeOrderDelta, orderSnapshotVersion, protectOrderReply, rememberOrderVersion, type OrderMutationDelta } from "../utils/orderMutationDelta";
-import { indexOrderTanks, latestOrderStockPhotos, orderGroupLabel } from "../utils/orderInventory";
+import { indexOrderTanks, latestOrderStockPhotos, orderGroupLabel, replacementInventory } from "../utils/orderInventory";
 import { orderFishSearchCodes, rankOrderSearchRows } from "../utils/orderSearch";
 import { paymentClaimsForOrderScope } from "../utils/personalOrderWorkspace";
 import { canManageOrderBusiness, isMyOrder, orderBusinessContext } from "../utils/orderBusinessOwnership";
@@ -130,6 +130,8 @@ import {
 import { ShipmentProofDialog, shipmentPackingProofs } from "./ShipmentProofDialog";
 import { ShipmentPickingSlipDialog } from "./ShipmentPickingSlipDialog";
 import { ShipmentCancelDialog } from "./ShipmentCancelDialog";
+import { assertShipmentReceipt, shipmentJson, ShipmentResultUnknown } from "../utils/shipmentRequest";
+import { mergeReturnHistory, type ShipmentReturnHistory } from "../utils/shipmentCancellation";
 import { ShipmentFulfillmentCorrectionDialog, ShipmentFulfillmentRecord } from "./ShipmentFulfillmentCorrectionDialog";
 import { fulfillmentCorrectionCanApply, shipmentFulfillmentState } from "../utils/shipmentFulfillmentCorrection";
 import {
@@ -279,19 +281,24 @@ async function postOrderApi(path: string, body: Record<string, unknown>, snapsho
   const base = orderSnapshotVersion(snapshot);
   const session = snapshot ? captureNewCustomerSession() : null;
   if (snapshot && !isNewCustomerSessionCurrent(session, snapshot.user)) throw new Error("登录状态已变化，请重新登录");
-  const response = await fetch(`/api/${path}`, {
+  const options: RequestInit = {
     method: "POST",
     headers: { ...authJsonHeaders(), ...(base ? { "X-Fishroom-Order-Base": base } : {}),
       ...(snapshot ? { "X-Fishroom-Order-Reply": "changes-v1" } : {}) },
     body: JSON.stringify(body),
-  });
-  const result = await response.json().catch(() => ({}));
+  };
+  const shipmentRequest = path.startsWith("shipments/");
+  const { response, result } = shipmentRequest
+    ? await shipmentJson(`/api/${path}`, options)
+    : await fetch(`/api/${path}`, options).then(async response => ({ response, result: await response.json().catch(() => ({})) }));
   if (result.notification || result.order?.ownerAssignment || result.code === "CREDIT_SALE_CONFIRMATION_REQUIRED") {
     window.dispatchEvent(new CustomEvent("fishroom:notifications-refresh"));
   }
   if (!response.ok || !result.ok) {
+    if (shipmentRequest && response.status === 409) window.dispatchEvent(new Event("fishroom:orders-reconcile"));
     throw new OrderApiError(result.error || `HTTP ${response.status}`, result, response.status);
   }
+  if (shipmentRequest) assertShipmentReceipt(path, body, result.shipment);
   if (session) result.orderRequestSession = session;
   return result;
 }
@@ -322,6 +329,8 @@ function applyOrderApiResult(
     orderDelta?: OrderMutationDelta;
     orderReplyVersion?: string;
     orderRequestSession?: NewCustomerSession;
+    returnHistory?: ShipmentReturnHistory;
+    batchUpdates?: Store["batches"];
     orders?: Store["orders"];
     shipments?: Store["shipments"];
     order?: Store["orders"][number];
@@ -351,13 +360,16 @@ function applyOrderApiResult(
     if (delta && !changed) return current;
     const orders = changed?.orders ?? (Array.isArray(result.orders) ? result.orders : current.orders);
     const shipments = changed?.shipments ?? (Array.isArray(result.shipments) ? result.shipments : current.shipments);
+    const updatedBatches = new Map(result.batchUpdates?.map(batch => [batch.id, batch]));
     const next = protectOrderReply(current, {
       ...current,
       orders: retainNewerOwnerAssignments(current.orders, retainNewerWholesaleOrderTags(current.orders, changed ? orders : mergeApiRecord(orders, result.order))),
       shipments: changed ? shipments : mergeApiRecord(shipments, result.shipment),
       stock: changed?.stock ?? (Array.isArray(result.stock) ? result.stock : current.stock),
-      batches: Array.isArray(result.batches) ? result.batches : current.batches,
-      bioRecords: Array.isArray(result.bioRecords) ? result.bioRecords : current.bioRecords,
+      batches: updatedBatches.size ? current.batches.map(batch => updatedBatches.get(batch.id) ?? batch)
+        : Array.isArray(result.batches) ? result.batches : current.batches,
+      bioRecords: result.returnHistory ? mergeReturnHistory(current.bioRecords, result.returnHistory)
+        : Array.isArray(result.bioRecords) ? result.bioRecords : current.bioRecords,
       publicCatalogPolicy: result.publicCatalogPolicy ?? current.publicCatalogPolicy,
       inventoryProjection: result.inventoryProjection ?? current.inventoryProjection,
       operationLogs: mergeOperationLog(current, result.operationLog),
@@ -369,6 +381,7 @@ function applyOrderApiResult(
   });
   if (result.orderDelta?.partial) window.dispatchEvent(new Event("fishroom:orders-reconcile"));
   if (Array.isArray(result.stock) || result.orderDelta?.stock.updates.length || result.orderDelta?.stock.removed.length) notifyStockTransfersChanged();
+  else if (result.returnHistory) notifyStockTransfersChanged();
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -2360,7 +2373,7 @@ export function ShipmentActionDialog({
           <p className="text-sm leading-6 text-muted-foreground">客户收货后，按实际情况选择；仍在运输途中时无需操作。</p>
           <Button type="button" className="h-auto min-h-14 justify-start gap-3 whitespace-normal px-4 py-3 text-left"
             onClick={() => onDelivered(shipment)} disabled={actionLocked || Boolean(shipmentFulfillmentState(shipment)?.pending)}>
-            <CheckCircle className="size-5 shrink-0" aria-hidden="true" /><span><span className="block font-medium">客户已正常收货</span><span className="mt-1 block text-xs font-normal opacity-90">确认后，将这批鱼标记为已签收</span></span>
+            <CheckCircle className="size-5 shrink-0" aria-hidden="true" /><span><span className="block font-medium">客户已正常收货</span><span className="mt-1 block text-xs font-normal opacity-90">{saving ? "正在确认签收…" : "确认后，将这批鱼标记为已签收"}</span></span>
           </Button>
           {onDamage && <Button type="button" variant="outline" className="h-auto min-h-14 justify-start gap-3 whitespace-normal px-4 py-3 text-left"
             onClick={() => onDamage(shipment)} disabled={actionLocked}>
@@ -2391,12 +2404,18 @@ function ReportDamageDialog({
   const [reshipNotes, setReshipNotes] = useState("物流报损，安排补发");
   const [proof, setProof] = useState<string[]>([]);
   const [proofUploading, setProofUploading] = useState(false);
-  const [replacementByOriginal, setReplacementByOriginal] = useState<Record<string, string>>({});
+  const [replacementByOriginal, setReplacementByOriginal] = useState<Record<string, { id: string; location: StockLocationSnapshot }>>({});
   const [replacementGroupByOriginal, setReplacementGroupByOriginal] = useState<Record<string, string>>({});
   const [replacementSubTankByOriginal, setReplacementSubTankByOriginal] = useState<Record<string, string>>({});
+  const saveLock = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [needsRefresh, setNeedsRefresh] = useState(false);
 
   useEffect(() => {
     if (open) {
+      setNeedsRefresh(false);
+      setSubmitError("");
       const shippedIds = new Set(shipment?.itemStockIds ?? []);
       const shipmentItems = (order?.items ?? []).filter((item) => shippedIds.has(item.stockItemId));
       setResolution(null);
@@ -2413,10 +2432,20 @@ function ReportDamageDialog({
     }
   }, [open, shipment?.id, order?.id]);
 
-  const replacementPhotos = useMemo(() => latestOrderStockPhotos(state.bioRecords), [state.bioRecords]);
+  const replacementPhotos = useMemo(() => latestOrderStockPhotos(open ? state.bioRecords : []), [open, state.bioRecords]);
+  const selectedReplacementIds = useMemo(() => new Set(Object.values(replacementByOriginal).map(row => row.id)), [replacementByOriginal]);
+  const replacementTanks = useMemo(() => indexOrderTanks(state), [state.tankGroups, state.sites]);
+  const productIndex = useMemo(() => new Map((open ? state.products : []).map(item => [item.id, item])), [open, state.products]);
+  const stockIndex = useMemo(() => new Map((open ? state.stock : []).map(item => [item.id, item])), [open, state.stock]);
+  const shippedOutStockIds = useMemo(() => open ? getInventoryOutStockIds(state) : new Set<string>(),
+    [open, state.shipments, state.orders, state.inventoryProjection]);
+  const candidates = useMemo(() => replacementInventory(open && resolution === "reship" ? state.stock : [],
+    replacementTanks, shippedOutStockIds, selectedReplacementIds),
+    [open, resolution, state.stock, replacementTanks, shippedOutStockIds, selectedReplacementIds]);
   if (!shipment || !order) return null;
 
-  const damagedItems = order.items.filter((item) => (shipment.itemStockIds ?? []).includes(item.stockItemId));
+  const shipmentIds = new Set(shipment.itemStockIds ?? []);
+  const damagedItems = order.items.filter((item) => !item.inventoryRemovedAt && shipmentIds.has(item.stockItemId));
   const damagedItemIdSet = new Set(damagedItemIds);
   const selectedDamagedItems = damagedItems.filter((item) => damagedItemIdSet.has(item.stockItemId));
   const selectedRefundSubtotal = selectedDamagedItems.reduce((sum, item) => sum + item.price, 0);
@@ -2425,14 +2454,24 @@ function ReportDamageDialog({
     0
   );
   const maxRefundForSelection = selectedRefundSubtotal;
-  const selectedReplacementIds = new Set(Object.values(replacementByOriginal).filter(Boolean));
-  const reshipSelectionComplete = selectedDamagedItems.length > 0 && selectedDamagedItems.every(
-    (item) => Boolean(replacementByOriginal[item.stockItemId])
-  );
+  const ordinal = new Map(damagedItems.map((item, index) => [item.stockItemId, index + 1]));
+  const missingReplacement = selectedDamagedItems.find(item => !replacementByOriginal[item.stockItemId]);
+  const invalidRefund = selectedDamagedItems.find(item => {
+    const value = refundAmountByStockId[item.stockItemId] ?? 0;
+    return !Number.isFinite(value) || value < 0 || value > item.price + 0.005 || value !== Number(value.toFixed(2));
+  });
+  const emptyRefund = !invalidRefund && selectedRefundAmount <= 0;
+  const refundIssue = invalidRefund ?? (emptyRefund ? selectedDamagedItems.find(item => item.price > 0) ?? selectedDamagedItems[0] : undefined);
+  const issue = resolution === "reship" ? missingReplacement : resolution === "refund" ? refundIssue : undefined;
+  const issueIndex = issue && ordinal.get(issue.stockItemId);
+  const locateIssue = () => {
+    const target = document.getElementById(`damage-detail-${issueIndex}`);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  };
 
-  const getProduct = (id: string) => state.products.find((product) => product.id === id);
-  const getStockItem = (id: string) => state.stock.find((stock) => stock.id === id);
-  const shippedOutStockIds = getInventoryOutStockIds(state);
+  const getProduct = (id: string) => productIndex.get(id);
+  const getStockItem = (id: string) => stockIndex.get(id);
   const productSummary = (product?: Product) =>
     [
       product?.size ? `规格 ${product.size}` : "",
@@ -2440,7 +2479,6 @@ function ReportDamageDialog({
       product?.defaultPrice != null ? `默认售价 ¥${Number(product.defaultPrice).toFixed(2)}` : "",
       product?.notes ? `备注 ${product.notes}` : "",
     ].filter(Boolean).join(" · ");
-  const replacementTanks = indexOrderTanks(state);
   const tankContext = (subTankId: string) => replacementTanks.get(subTankId);
   const tankName = (subTankId?: string) => subTankId ? tankContext(subTankId)?.name ?? "—" : "—";
   const replacementOptionLabel = (stock: StockItem) => {
@@ -2458,34 +2496,6 @@ function ReportDamageDialog({
   };
   const getReplacementIcon = (stock: StockItem) =>
     replacementPhotos.get(stock.id)?.url ?? getProduct(stock.productId)?.imageUrl ?? "";
-  const availableReplacementOptions = (item: OrderItem, subTankId?: string) =>
-    state.stock.filter((stock) =>
-      !stock.sold &&
-      isPhysicallyInTank(stock, shippedOutStockIds) &&
-      !!tankContext(stock.subTankId) &&
-      (!subTankId || stock.subTankId === subTankId) &&
-      (!selectedReplacementIds.has(stock.id) || replacementByOriginal[item.stockItemId] === stock.id)
-    );
-  const availableReplacementGroups = (item: OrderItem) => {
-    const map = new Map<string, { name: string; count: number }>();
-    for (const stock of availableReplacementOptions(item)) {
-      const ctx = tankContext(stock.subTankId);
-      if (!ctx) continue;
-      const current = map.get(ctx.group.id);
-      map.set(ctx.group.id, { name: ctx.groupLabel, count: (current?.count ?? 0) + 1 });
-    }
-    return [...map.entries()].map(([id, info]) => ({ id, ...info }));
-  };
-  const availableReplacementTanks = (item: OrderItem, groupId: string) => {
-    const map = new Map<string, { name: string; count: number }>();
-    for (const stock of availableReplacementOptions(item)) {
-      const ctx = tankContext(stock.subTankId);
-      if (!ctx || ctx.group.id !== groupId) continue;
-      const current = map.get(stock.subTankId);
-      map.set(stock.subTankId, { name: ctx.tank.name, count: (current?.count ?? 0) + 1 });
-    }
-    return [...map.entries()].map(([id, info]) => ({ id, ...info }));
-  };
 
   const setDamagedItemChecked = (stockItemId: string, checked: boolean) => {
     const targetItem = damagedItems.find((item) => item.stockItemId === stockItemId);
@@ -2528,19 +2538,13 @@ function ReportDamageDialog({
   };
 
   const submit = async () => {
+    if (saveLock.current || needsRefresh || proofUploading) return;
     if (selectedDamagedItems.length === 0) return toast.error("请先选择本次报损的鱼");
     if (!resolution) return toast.error("请选择退款或补发处理方式");
+    if (issue) return locateIssue();
     let result: DamageResult;
     if (resolution === "refund") {
       if (!selectedRefundAmount || selectedRefundAmount <= 0) return toast.error("请输入有效待退款金额");
-      const invalidRefundItem = selectedDamagedItems.find((item) => {
-        const itemAmount = refundAmountByStockId[item.stockItemId] ?? 0;
-        return itemAmount < 0 || itemAmount > item.price + 0.005;
-      });
-      if (invalidRefundItem) {
-        const product = getProduct(invalidRefundItem.productId);
-        return toast.error(`${product?.name ?? invalidRefundItem.productId} 的待退款金额不能超过售价 ¥${invalidRefundItem.price.toFixed(2)}`);
-      }
       if (selectedRefundAmount > maxRefundForSelection + 0.005)
         return toast.error(`退款金额不能超过已选商品可退金额 ¥${maxRefundForSelection.toFixed(2)}`);
       const refundItemText = selectedDamagedItems.map((item) => {
@@ -2559,7 +2563,7 @@ function ReportDamageDialog({
     } else {
       const replacements = selectedDamagedItems.map((item) => ({
         originalStockItemId: item.stockItemId,
-        replacementStockItemId: replacementByOriginal[item.stockItemId] ?? "",
+        replacementStockItemId: replacementByOriginal[item.stockItemId]?.id ?? "",
       }));
       if (replacements.some((item) => !item.replacementStockItemId))
         return toast.error("请选择补发库存鱼");
@@ -2573,24 +2577,40 @@ function ReportDamageDialog({
         resolution: "reship",
         notes: reshipNotes.trim() || "物流报损，安排补发",
         replacements,
+        expectedStockLocations: Object.fromEntries(replacements.map(({ originalStockItemId, replacementStockItemId }) =>
+          [replacementStockItemId, replacementByOriginal[originalStockItemId].location])),
       };
     }
-    if (proofUploading) { toast.error("请等待凭证上传完成"); return; }
-    const ok = await onSubmit(shipment, result);
-    if (ok !== false) onOpenChange(false);
+    saveLock.current = true;
+    setSubmitting(true);
+    setSubmitError("");
+    try {
+      const ok = await onSubmit(shipment, result);
+      if (ok) onOpenChange(false);
+    } catch (error) {
+      if (error instanceof ShipmentResultUnknown || (error instanceof OrderApiError && error.status === 409)) setNeedsRefresh(true);
+      setSubmitError(error instanceof TypeError ? "连接中断，请刷新订单核对处理记录，勿重复提交。"
+        : error instanceof Error ? error.message : "请刷新订单核对处理记录。");
+    } finally {
+      saveLock.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => { if (!saveLock.current && !proofUploading) onOpenChange(next); }}>
       <DialogContent data-order-operation=""
         aria-describedby={undefined}
+        aria-busy={submitting || proofUploading}
+        onPointerDownOutside={event => { if (selectedDamagedItems.length || saveLock.current || proofUploading) event.preventDefault(); }}
         className="order-damage-dialog max-w-none sm:max-w-none max-h-[90vh] flex flex-col"
         style={{ width: "min(94vw, 1180px)", maxWidth: "min(94vw, 1180px)" }}
       >
         <DialogHeader>
           <DialogTitle>物流报损处理</DialogTitle>
         </DialogHeader>
-        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4 py-1 pr-1">
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto py-1 pr-1">
+        <fieldset disabled={submitting || needsRefresh} className="min-w-0 flex flex-col gap-4">
           <div className="rounded-lg border border-red-100 bg-red-50/60 p-3 text-sm text-red-800">
             先选择本次实际报损的鱼，再选择退款或补发。未勾选的鱼保持原发货记录，不受本次操作影响。
           </div>
@@ -2637,7 +2657,7 @@ function ReportDamageDialog({
                           <span className="shrink-0 text-xs font-medium">¥{item.price.toFixed(2)}</span>
                         </div>
                         <div className="mt-0.5 truncate text-xs font-medium text-foreground">
-                          鱼只编号：{stock?.code || "无编号"}
+                          第 {ordinal.get(item.stockItemId)} 条 · {stock?.code ? `鱼号 ${stock.code}` : `库存尾号 ${item.stockItemId.slice(-8)}`}
                         </div>
                         <div className="truncate text-xs text-muted-foreground">
                           {tankName(stock?.subTankId)}{productSummary(product) ? ` · ${productSummary(product)}` : ""}
@@ -2697,7 +2717,7 @@ function ReportDamageDialog({
                     return (
                       <div key={item.stockItemId} className="grid gap-2 px-3 py-2.5 hover:bg-muted/40 sm:grid-cols-[minmax(0,1fr)_88px_132px] sm:items-start sm:gap-3">
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium">{product?.name ?? item.productId} · {stock?.code || "无编号"}</div>
+                          <div className="break-words text-sm font-medium">第 {ordinal.get(item.stockItemId)} 条 · {product?.name ?? item.productId} · {stock?.code || item.stockItemId.slice(-8)}</div>
                           <div className="text-xs text-muted-foreground">
                             {tankName(stock?.subTankId)}
                             {product?.size ? ` · ${product.size}` : ""}
@@ -2712,6 +2732,9 @@ function ReportDamageDialog({
                           <div className="text-right text-xs text-muted-foreground">本次退款</div>
                           <Input
                             type="number" amount
+                            id={`damage-detail-${ordinal.get(item.stockItemId)}`}
+                            aria-label={`第 ${ordinal.get(item.stockItemId)} 条退款金额`}
+                            aria-invalid={refundIssue === item}
                             min={0}
                             max={item.price}
                             step={0.01}
@@ -2767,20 +2790,21 @@ function ReportDamageDialog({
                 {selectedDamagedItems.map((item) => {
                   const product = getProduct(item.productId);
                   const originalStock = getStockItem(item.stockItemId);
-                  const groupOptions = availableReplacementGroups(item);
+                  const selected = replacementByOriginal[item.stockItemId]?.id ?? "";
+                  const groupOptions = candidates.groups(selected);
                   const selectedGroupId = replacementGroupByOriginal[item.stockItemId] ?? "";
-                  const tankOptions = selectedGroupId ? availableReplacementTanks(item, selectedGroupId) : [];
+                  const tankOptions = selectedGroupId ? candidates.tanks(selectedGroupId, selected) : [];
                   const selectedTankId = replacementSubTankByOriginal[item.stockItemId] ?? "";
-                  const options = selectedTankId ? availableReplacementOptions(item, selectedTankId) : [];
-                  const selected = replacementByOriginal[item.stockItemId] ?? "";
+                  const options = selectedTankId ? candidates.fish(selectedTankId, selected) : [];
                   return (
-                    <div key={item.stockItemId} className="grid gap-3 p-3">
+                    <div key={item.stockItemId} id={`damage-detail-${ordinal.get(item.stockItemId)}`} tabIndex={-1}
+                      className="grid gap-3 p-3 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary">
                       <div className="sticky top-0 z-10 rounded-lg border border-red-200 bg-red-50 p-3 shadow-sm">
                         <div className="mb-1 text-[11px] font-semibold text-red-700">当前补发对应的报损鱼</div>
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             <div className="break-words text-sm font-semibold text-red-800">
-                              {product?.name ?? item.productId} · 鱼只编号 {originalStock?.code || "无编号"}
+                              第 {ordinal.get(item.stockItemId)} 条 · {product?.name ?? item.productId} · {originalStock?.code || item.stockItemId.slice(-8)}
                             </div>
                             <div className="break-words text-xs text-muted-foreground">
                               {tankName(originalStock?.subTankId)}
@@ -2889,9 +2913,11 @@ function ReportDamageDialog({
                                     <button
                                       key={stock.id}
                                       type="button"
-                                      onClick={() =>
-                                        setReplacementByOriginal((current) => ({ ...current, [item.stockItemId]: stock.id }))
-                                      }
+                                      onClick={() => {
+                                        const location = stockLocationSnapshot(stock, state.tankGroups);
+                                        if (!location) return;
+                                        setReplacementByOriginal(current => ({ ...current, [item.stockItemId]: { id:stock.id, location } }));
+                                      }}
                                       title={replacementOptionLabel(stock)}
                                       className={`flex min-w-0 items-center gap-2 rounded-lg border p-2 text-left transition-colors ${
                                         isSelected
@@ -2912,7 +2938,7 @@ function ReportDamageDialog({
                                       <div className="min-w-0 flex-1">
                                         <div className="truncate text-sm font-medium">
                                           {optionProduct?.name ?? "未知商品"}
-                                          {stock.code ? ` · ${stock.code}` : ""}
+                                          {stock.code ? ` · ${stock.code}` : ` · 库存尾号 ${stock.id.slice(-8)}`}
                                         </div>
                                         <div className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
                                           {[
@@ -2943,7 +2969,7 @@ function ReportDamageDialog({
                 <div className="grid gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
                   <div className="text-xs font-semibold text-emerald-800">本次补发关系</div>
                   {selectedDamagedItems.map((item) => {
-                    const replacementStockItemId = replacementByOriginal[item.stockItemId];
+                    const replacementStockItemId = replacementByOriginal[item.stockItemId]?.id;
                     if (!replacementStockItemId) return null;
                     const originalStock = getStockItem(item.stockItemId);
                     const originalProduct = getProduct(item.productId);
@@ -2982,16 +3008,27 @@ function ReportDamageDialog({
               </TabsContent>
             </Tabs>
           </div>
+        </fieldset>
         </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
+        {submitError && <p role="alert" className="text-sm text-destructive">{submitError}</p>}
+        <DialogFooter className="shrink-0 items-center">
+          {resolution && selectedDamagedItems.length > 0 && <div className="order-damage-progress mr-auto text-sm" aria-live="polite">
+            {issue ? <button type="button" onClick={locateIssue} disabled={submitting}
+              className="min-h-11 text-left font-medium text-destructive underline underline-offset-4">
+              {resolution === "reship" ? `已配 ${selectedReplacementIds.size}/${selectedDamagedItems.length} 条，去选第 ${issueIndex} 条补发鱼`
+                : emptyRefund ? (maxRefundForSelection > 0 ? `退款合计须大于 0，去改第 ${issueIndex} 条` : "所选鱼售价为 0，请核对商品")
+                : `去改第 ${issueIndex} 条退款金额（0 至 ¥${issue.price.toFixed(2)}，最多两位小数）`}
+            </button> : resolution === "reship" ? `已配齐 ${selectedDamagedItems.length} 条补发鱼`
+              : `已选 ${selectedDamagedItems.length} 条 · 应收调减 ¥${selectedRefundAmount.toFixed(2)}`}
+          </div>}
+          <Button variant="outline" disabled={submitting || proofUploading} onClick={() => onOpenChange(false)}>取消</Button>
           <Button
             variant="destructive"
             onClick={submit}
-            disabled={proofUploading || !resolution || selectedDamagedItems.length === 0 || (resolution === "reship" && !reshipSelectionComplete)}
+            disabled={submitting || needsRefresh || proofUploading || !resolution || selectedDamagedItems.length === 0 || !!issue}
           >
             <XCircle className="size-4 mr-1" />
-            {!resolution ? "请先选择处理方式" : resolution === "refund" ? "确认报损退款" : "确认报损补发"}
+            {submitting ? "正在提交…" : proofUploading ? "正在上传凭证…" : !resolution ? "请先选择处理方式" : resolution === "refund" ? "确认报损退款" : "确认报损补发"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -4248,7 +4285,7 @@ type ReshipReplacement = {
 
 type DamageResult =
   | { resolution: "refund"; refundAmount: number; damagedItemStockIds: string[]; notes: string; proof: string[] }
-  | { resolution: "reship"; notes: string; replacements: ReshipReplacement[] };
+  | { resolution: "reship"; notes: string; replacements: ReshipReplacement[]; expectedStockLocations: ExpectedStockLocations };
 
 function OrderDetailDialog({
   order, open, onOpenChange, allStock, allTankGroups, initialTab = "info", showCompletionChecks, onFollowupSaved,
@@ -4358,6 +4395,7 @@ function OrderDetailDialog({
   useEffect(() => { setCancelShipmentTarget(null); }, [cancelShipmentContextKey]);
   useEffect(() => { setFulfillmentCorrectionTarget(null); }, [cancelShipmentContextKey, open]);
   const [shipmentConfirmSaving, setShipmentConfirmSaving] = useState(false);
+  const deliveryLock = useRef(false);
   const shipmentFeeRequestSequence = useRef(0);
   const shipmentListRef = useRef(state.shipments);
   const [damageShipment, setDamageShipment] = useState<Shipment | null>(null);
@@ -4849,19 +4887,33 @@ function OrderDetailDialog({
   };
 
   const markShipmentDelivered = async (shipment: Shipment) => {
-    if (!order) return;
+    if (!order || deliveryLock.current || shipmentConfirmSaving) return;
     if (!permission.requirePermission("update")) return;
+    const session = captureNewCustomerSession();
+    const requestContext = businessContextKey;
+    if (!session) return void toast.error("登录已过期，请重新登录后操作");
     if (["completed", "cancelled"].includes(order.status)) return toast.error("已完成或已取消订单不能修改签收状态");
     if (shipmentFulfillmentState(shipment)?.pending) return toast.error("此单实际履约信息尚未核实，请由管理员在“更正发货与签收时间”中核对后再确认收货。");
     if (!confirmWrite("确认客户已正常收到这批鱼？", "将本次发货标记为已签收。")) return;
     shipmentFeeRequestSequence.current += 1;
+    deliveryLock.current = true;
+    setShipmentConfirmSaving(true);
     try {
       const result = await postOrderApi("shipments/deliver", { shipmentId: shipment.id }, state);
-      applyOrderApiResult(setState, result);
-      setShipmentAction(null);
+      if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return;
+      applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
+      setShipmentAction(current => current?.id === shipment.id ? null : current);
       toast.success("已确认收货");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存失败，请重试");
+      if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) {
+        if (error instanceof ShipmentResultUnknown || (error instanceof OrderApiError && error.status === 409)) {
+          setShipmentAction(current => current?.id === shipment.id ? null : current);
+        }
+        toast.error(error instanceof TypeError ? "连接中断，请刷新核对签收结果。" : error instanceof Error ? error.message : "请刷新核对签收结果。");
+      }
+    } finally {
+      deliveryLock.current = false;
+      if (businessContextRef.current === requestContext) setShipmentConfirmSaving(false);
     }
   };
 
@@ -4916,7 +4968,7 @@ function OrderDetailDialog({
   const confirmOutboundShipment = async (shipment: Shipment, packingProof: string[], packingVideos: string[]) => {
     if (!order) return;
     if (!permission.requirePermission("update")) return;
-    if (shipmentConfirmSaving) return;
+    if (deliveryLock.current || shipmentConfirmSaving) return;
     const session = captureNewCustomerSession();
     const requestContext = businessContextKey;
     if (!session) return void toast.error("登录已过期，请重新登录后操作");
@@ -4930,6 +4982,7 @@ function OrderDetailDialog({
       pickup ? "将保存打包前视频，并将本次出库记为已自提。" : "将保存打包照片，并将本次出库记为已发货。"
     )) return;
     shipmentFeeRequestSequence.current += 1;
+    deliveryLock.current = true;
     setShipmentConfirmSaving(true);
     try {
       const result = await postOrderApi("shipments/confirm", {
@@ -4942,8 +4995,12 @@ function OrderDetailDialog({
       setShipmentAction(null);
       toast.success(shipment.shipMethod === "pickup" ? "已上传凭证并确认自提完成" : "已上传凭证并确认发货");
     } catch (error) {
-      if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
+      if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) {
+        if (error instanceof ShipmentResultUnknown) setShipmentAction(null);
+        toast.error(error instanceof Error ? error.message : "保存失败，请重试");
+      }
     } finally {
+      deliveryLock.current = false;
       if (businessContextRef.current === requestContext) setShipmentConfirmSaving(false);
     }
   };
@@ -4962,22 +5019,20 @@ function OrderDetailDialog({
   const reportShipmentDamage = async (shipment: Shipment, result: DamageResult) => {
     if (!order) return false;
     if (!requireBusinessUpdate()) return false;
+    const session = captureNewCustomerSession();
+    const requestContext = businessContextKey;
+    if (!session) throw new Error("登录已过期，请重新登录后操作");
     if (shipment.shipMethod === "pickup") { toast.error("上门自取订单不可报损"); return false; }
     if (!confirmWrite("确认提交本次报损处理？", result.resolution === "refund" ? "将记录发货报损并调减应收。实际退钱需在收银台另行登记。" : "将发货单报损并选择库存鱼补发。")) return false;
-    try {
-      const response = await postOrderApi("shipments/damage", {
-        shipmentId: shipment.id,
-        ...result,
-      }, state);
-      applyOrderApiResult(setState, response);
-      setShipmentAction(null);
-      setDamageShipment(null);
-      toast.success(result.resolution === "refund" ? "报损及应收调整已登记，实际退钱请到收银台登记" : "已报损，已选择库存鱼进入待发货");
-      return true;
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "保存失败，请重试");
-      return false;
-    }
+    const response = await postOrderApi("shipments/damage", {
+      shipmentId: shipment.id,
+      expectedShipmentStatus: shipment.status,
+      ...result,
+    }, state);
+    if (!isNewCustomerSessionCurrent(session) || businessContextRef.current !== requestContext) return false;
+    applyOrderApiResult(setState, response, { session, shouldApply: () => businessContextRef.current === requestContext });
+    toast.success(result.resolution === "refund" ? "报损及应收调整已登记，实际退钱请到收银台登记" : "已报损，已选择库存鱼进入待发货");
+    return true;
   };
 
   const handleShipFromDetail = async (data: ShipFormData) => {
@@ -5028,7 +5083,10 @@ function OrderDetailDialog({
       applyOrderApiResult(setState, result, { session, shouldApply: () => businessContextRef.current === requestContext });
       if (result.shipment?.id && result.shipment.orderId === order.id) setPickingTarget({ orderId: order.id });
     } catch (error) {
-      if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) toast.error(error instanceof Error ? error.message : "保存失败，请重试");
+      if (isNewCustomerSessionCurrent(session) && businessContextRef.current === requestContext) {
+        if (error instanceof ShipmentResultUnknown) setShipDialogOpen(false);
+        toast.error(error instanceof Error ? error.message : "保存失败，请重试");
+      }
       return false;
     }
     setShipDialogOpen(false);
@@ -5858,6 +5916,7 @@ function OrderDetailDialog({
       {cancelShipmentTarget && <ShipmentCancelDialog
         key={`${cancelShipmentContextKey}:${cancelShipmentTarget.id}`}
         shipmentId={cancelShipmentTarget.id}
+        orderVersion={orderSnapshotVersion(state)}
         viewer={state.user}
         canUpdate={canUpdateBusiness}
         onClose={() => setCancelShipmentTarget(null)}
@@ -5882,6 +5941,7 @@ function OrderDetailDialog({
       />}
 
       <ReportDamageDialog
+        key={`${businessContextKey}:${damageShipment?.id}`}
         shipment={damageShipment}
         order={order}
         open={!!damageShipment}

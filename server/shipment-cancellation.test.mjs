@@ -36,6 +36,26 @@ function fixture(count = 2) {
   return { state, ids, preview, submit };
 }
 
+test("merging a counted fish takes its current illness and feeding together, including explicit false and legacy unknown", () => {
+  for (const [condition, expected] of [
+    [{ status: "sick", diseaseNote: "补录时观察", feeding: true, feedingType: "颗粒" }, ["sick", "补录时观察", true, "颗粒"]],
+    [{ status: "healthy", feeding: false }, ["healthy", "", false, ""]],
+    [{ status: "sick" }, ["sick", "", null, ""]],
+    [{ status: "feeding" }, ["feeding", "", true, ""]],
+  ]) {
+    const { state, preview, submit } = fixture(1);
+    Object.assign(state.stock[0], { status: "sick", diseaseNote: "原鱼旧备注", feeding: true, feedingType: "旧类型" });
+    Object.assign(state.stock.find(item => item.id === "c"), condition);
+    const { stock, auditItems } = submit(preview().reviewToken);
+    const returned = stock.find(item => item.id === "original0");
+    assert.deepEqual([returned.status, returned.diseaseNote, returned.feeding, returned.feedingType], expected);
+    assert.equal(returned.sold, true);
+    assert.equal(auditItems[0].originalBefore.diseaseNote, "原鱼旧备注");
+    assert.equal(auditItems[0].duplicateBefore.diseaseNote, condition.diseaseNote);
+    assert.ok(!stock.some(item => item.id === "c"));
+  }
+});
+
 test("54-fish shipment checks history and nested draft references a bounded number of times", () => {
   const { state, ids, preview } = fixture(54);
   let historyReads = 0, draftReads = 0;

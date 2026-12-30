@@ -1,3 +1,24 @@
+import type { Store } from "../store";
+import type { OrderMutationDelta } from "./orderMutationDelta";
+
+export type ShipmentReturnHistory = { stockItemIds: string[]; records: Store["bioRecords"] };
+
+// Some legacy history rows have no unique record id. A returned fish's
+// authorized history replaces only that fish and any merged-away entries.
+export function mergeReturnHistory(current: Store["bioRecords"], history: ShipmentReturnHistory) {
+  const affected = new Set(history.stockItemIds);
+  return [...current.filter(row => !affected.has(String(row.stockItemId ?? "").trim())), ...history.records];
+}
+
+export type ShipmentCancelResult = Partial<Pick<Store, "orders" | "shipments" | "stock" | "batches" | "bioRecords" | "publicCatalogPolicy" | "inventoryProjection">> & {
+  ok: true;
+  operationLog?: Store["operationLogs"][number];
+  orderDelta?: OrderMutationDelta;
+  orderReplyVersion?: string;
+  returnHistory?: ShipmentReturnHistory;
+  batchUpdates?: Store["batches"];
+};
+
 export type ShipmentCancelCandidate = {
   stockItemId: string;
   fishCode: string;
@@ -127,6 +148,36 @@ export function shipmentCancellationPayload(
   if (first) throw new Error(`第 ${first.index + 1} 条，${first.message}。`);
   if (!confirmed) throw new Error("请勾选确认已逐条核对实物和补录记录。");
   return { shipmentId: preview.shipmentId, reviewToken: preview.reviewToken, confirmedPhysicalReturn: true, returnItems };
+}
+
+export function validCancellationReceipt(result: ShipmentCancelResult, preview: ShipmentCancelPreview,
+  submitted: ReturnType<typeof shipmentCancellationPayload>) {
+  if (result?.ok !== true || preview.shipmentId !== submitted.shipmentId) return false;
+  const originals = new Set(preview.items.map(item => item.stockItemId));
+  const merged = new Set(submitted.returnItems.flatMap(item => item.duplicateStockItemId ? [item.duplicateStockItemId] : []));
+  const delta = result.orderDelta;
+  const history = result.returnHistory;
+  if (history || delta) {
+    const ids = new Set([...originals, ...merged]);
+    if (!Array.isArray(history?.stockItemIds) || ids.size !== history.stockItemIds.length ||
+        !history.stockItemIds.every(id => ids.delete(id)) || !Array.isArray(history.records) ||
+        !Array.isArray(result.batchUpdates) || !result.batchUpdates.every(row => row?.id)) return false;
+    if (!history.records.every(row => originals.has(String(row?.stockItemId ?? "").trim()))) return false;
+  }
+  if (!delta) return Array.isArray(result.stock) && Array.isArray(result.orders) &&
+    result.stock.every(row => row && !merged.has(row.id)) && Array.isArray(result.shipments) &&
+    result.shipments.every(row => row && row.id !== submitted.shipmentId);
+  // Restoring an in-transit fish can return it to another site's visibility.
+  const transfers = new Set(preview.items.filter(item => item.restoreTransfer).map(item => item.stockItemId));
+  return /^\d+$/.test(delta.base) && /^\d+$/.test(delta.version) &&
+    BigInt(delta.version) > BigInt(delta.base) &&
+    [delta.orders, delta.stock, delta.shipments].every(change =>
+      Array.isArray(change?.removed) && Array.isArray(change.updates) &&
+      change.updates.every(update => update?.record?.id && Number.isInteger(update.position) && update.position >= 0)) &&
+    !delta.stock.updates.some(row => merged.has(row.record.id)) &&
+    delta.stock.removed.every(id => merged.delete(id) || transfers.delete(id)) && merged.size === 0 &&
+    delta.shipments.removed.length === 1 && delta.shipments.removed[0] === submitted.shipmentId &&
+    !delta.shipments.updates.some(row => row.record.id === submitted.shipmentId);
 }
 
 export function shipmentCancelPreviewFromPayload(payload: unknown, shipmentId: string): ShipmentCancelPreview | null {

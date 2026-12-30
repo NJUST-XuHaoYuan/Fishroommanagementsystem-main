@@ -71,7 +71,7 @@ const DialogContent = React.forwardRef<
   const startDrag: React.PointerEventHandler<React.ElementRef<typeof DialogPrimitive.Content>> = (event) => {
     onPointerDown?.(event);
     if (event.defaultPrevented || event.button !== 0) return;
-    if (typeof window === "undefined" || !window.matchMedia("(min-width: 640px)").matches) return;
+    if (typeof window === "undefined" || window.matchMedia("(max-width: 640px)").matches) return;
 
     const node = contentRef.current;
     if (!node) return;

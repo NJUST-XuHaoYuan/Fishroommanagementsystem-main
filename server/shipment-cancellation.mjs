@@ -3,6 +3,7 @@ import { projectedShippedOutStockIds } from "./shipment-inventory-integrity.mjs"
 import { isStockInTransfer } from "./stock-transfer-rules.mjs";
 import { restoreCancelledTransferDispatch } from "./stock-transfer-dispatch.mjs";
 import { hasOffTankTreatment } from "./off-tank-treatment.mjs";
+import { stockFeeding, stockFeedingType, stockDiseaseNote } from "./stock-condition.mjs";
 
 const list = (value) => Array.isArray(value) ? value : [];
 const text = (value) => String(value ?? "").trim();
@@ -210,7 +211,11 @@ export function applyShipmentCancellationReturns(state, shipment, order, body, o
       deleted.add(duplicateId);
     }
     const after = { ...original, siteId: tank.siteId, subTankId: tank.id,
-      ...(duplicate ? { status: duplicate.status,
+      // The counted fish represents the latest observation. Mixing its enum
+      // with the original's independent appetite and illness fields can show
+      // a fish as still eating or display notes about an earlier illness.
+      ...(duplicate ? { status: duplicate.status, feeding: stockFeeding(duplicate),
+        feedingType: stockFeedingType(duplicate), diseaseNote: stockDiseaseNote(duplicate),
         notes: [...new Set([text(original.notes), text(duplicate.notes)].filter(Boolean))].join("\n"),
         ...(list(original.photos).length || list(duplicate.photos).length
           ? { photos: [...new Set([...list(original.photos), ...list(duplicate.photos)])] } : {}),

@@ -74,6 +74,10 @@ body {
 
   [data-slot="dialog-content"],
   [data-slot="alert-dialog-content"] {
+    /* At 640px the desktop centering utilities also apply. Anchor the sheet
+       as a whole, including when a dragged desktop window becomes narrow. */
+    top: auto !important;
+    translate: none !important;
     left: 0 !important;
     right: 0 !important;
     bottom: var(--fishroom-viewport-bottom-gap, 0px) !important;

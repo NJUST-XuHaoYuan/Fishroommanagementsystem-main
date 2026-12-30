@@ -16042,6 +16042,9 @@ async function handleApi(req, res, url) {
       assertFulfillmentCorrectionAllowsProgress(shipment);
       if (order.status === "completed") throw new Error("已完成订单不能再确认签收");
       if (order.status === "cancelled") throw new Error("已取消订单不能再确认签收");
+      if (shipment.status === "damaged") {
+        throw httpError(409, "这批鱼已登记报损，请刷新查看处理记录，不能再确认正常签收。", "SHIPMENT_RECEIPT_CHANGED");
+      }
       if (shipment.status === "delivered") {
         await client?.query("ROLLBACK");
         const visibleState = siteVisibilityFilteredState(state, req.auth?.account);
@@ -16130,6 +16133,15 @@ async function handleApi(req, res, url) {
       }
       if (order.status === "completed") throw new Error("已完成订单不能再报损");
       if (order.status === "cancelled") throw new Error("已取消订单不能再报损");
+      // A shipment has a single receivable adjustment. Replacing it with a
+      // later refund or reship would silently change what the cashier sees.
+      // Keep the existing ability to record separate replacement fish.
+      if (shipment.status === "damaged" && shipment.damageResolution === "refund") {
+        throw httpError(409, "这批鱼已登记报损退款，请刷新查看处理记录，勿重复提交。", "SHIPMENT_REFUND_RECORDED");
+      }
+      if (body.expectedShipmentStatus !== undefined && body.expectedShipmentStatus !== shipment.status) {
+        throw httpError(409, "这批鱼的收货状态已变化，请刷新核对后再处理。", "SHIPMENT_RECEIPT_CHANGED");
+      }
 
       const shippedItemIds = (Array.isArray(shipment.itemStockIds) ? shipment.itemStockIds : [])
         .map((id) => String(id ?? "").trim())
@@ -16155,6 +16167,9 @@ async function handleApi(req, res, url) {
         if (damagedItemStockIds.some((id) => !shippedItemIdSet.has(id))) {
           throw new Error("报损商品不属于当前发货单，请刷新后重试");
         }
+        if (damagedItemStockIds.some(id => !orderItems.some(item => String(item.stockItemId) === id && !item.inventoryRemovedAt))) {
+          throw httpError(409, "所选鱼已补发或已从订单移除，请刷新核对。", "SHIPMENT_RECEIPT_CHANGED");
+        }
         const refundAmount = normalizeMoney(body.refundAmount, "Damage refund amount");
         if (refundAmount <= 0.005) throw new Error("请输入有效待退款金额");
         const selectedSubtotal = orderItems
@@ -16174,7 +16189,8 @@ async function handleApi(req, res, url) {
         nextOrder = { ...nextOrder, status: "damaged" };
       } else {
         const replacements = normalizeDamageReplacementSelection(body.replacements, shippedItemIds);
-        if (replacements.some(replacement => !orderItems.some(item => String(item?.stockItemId ?? "") === replacement.originalStockItemId))) {
+        if (replacements.some(replacement => !orderItems.some(item =>
+          String(item?.stockItemId ?? "") === replacement.originalStockItemId && !item.inventoryRemovedAt))) {
           throw new Error("原鱼已办理补发或不在当前订单中，请刷新后重试，不能重复补发");
         }
         const replacementMap = new Map(replacements.map((item) => [
@@ -16191,7 +16207,10 @@ async function handleApi(req, res, url) {
           if (stockItem.lost) throw new Error("已损耗商品不能补发");
           if (blockedShipmentIds.has(replacementStockItemId)) throw new Error("补发库存已经出库或发货，请刷新后重试");
           if (!isPhysicallyInTank(stockItem, shippedIds)) throw new Error("补发库存已不在缸内，不能补发");
-          resolveOrderFulfillmentStock(state, replacementStockItemId, { visibleSiteIds: visibleSiteIdsForAccount(req.auth.account, state) });
+          resolveOrderFulfillmentStock(state, replacementStockItemId, {
+            visibleSiteIds: visibleSiteIdsForAccount(req.auth.account, state),
+            expectedLocation: expectedOrderFulfillmentLocation(body, replacementStockItemId),
+          });
         }
         const damageReplacements = snapshotDamageReplacements({
           replacements: [...replacementMap.entries()].map(([originalStockItemId, replacementStockItemId]) => ({
@@ -16358,7 +16377,7 @@ async function handleApi(req, res, url) {
       const operator = authenticatedOperator(req);
       client = await pool.connect();
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT data FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+      const { rows } = await client.query("SELECT data, revision::text AS version FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
       const state = normalizePickupShipmentsForState(rows[0]?.data ?? {});
       await loadHistory(client, stateId, state);
       refreshLockedOrderMutationAuth(req, state);
@@ -16449,23 +16468,40 @@ async function handleApi(req, res, url) {
         shipmentCancellationAudits: [...(Array.isArray(state.shipmentCancellationAudits) ? state.shipmentCancellationAudits : []), cancellationAudit],
         operationLogs: pushOperationLog(state.operationLogs, operationLog),
       };
-      await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1", [stateId, JSON.stringify(await splitHistory(client, stateId, state, await commissionStateForMutation(client, state, nextState)))]);
+      const persisted = await commissionStateForMutation(client, state, nextState);
+      const written = await client.query("UPDATE app_state SET data = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING revision::text AS version",
+        [stateId, JSON.stringify(await splitHistory(client, stateId, state, persisted))]);
       await client.query("COMMIT");
-      const visibleNextState = siteVisibilityFilteredState(nextState, req.auth?.account);
-      sendJson(req, res, 200, {
+      // Only the explicitly negotiated reply is compact. History is loaded per
+      // fish in the UI, and legacy record IDs are not necessarily unique. Replace
+      // just the affected fish's history (including any merged-away IDs).
+      const compact = req.headers["x-fishroom-order-reply"] === "changes-v1";
+      const historyIds = new Set(cancellationAudit.items.flatMap(item =>
+        [item.stockItemId, item.duplicateStockItemId].filter(Boolean)));
+      const visibleNextState = siteVisibilityFilteredState(compact ? {
+        ...persisted, bioRecords: persisted.bioRecords.filter(record => historyIds.has(String(record.stockItemId ?? "").trim())),
+      } : persisted, req.auth?.account);
+      const payload = {
         ok: true,
         orders: visibleNextState.orders,
         shipments: visibleNextState.shipments,
         stock: visibleNextState.stock,
-        batches: visibleNextState.batches,
-        bioRecords: visibleNextState.bioRecords,
+        ...(compact ? {
+          returnHistory: { stockItemIds: [...historyIds], records: visibleNextState.bioRecords },
+          batchUpdates: visibleNextState.batches.filter(batch => mergedBatchIds.has(String(batch.id))),
+        } : { batches: visibleNextState.batches, bioRecords: visibleNextState.bioRecords }),
         ...(cancellation.publicCatalogPolicy ? { publicCatalogPolicy: req.auth.account.accessRole === "admin"
           ? cancellation.publicCatalogPolicy
           : { ...cancellation.publicCatalogPolicy, hiddenStockIds: cancellation.publicCatalogPolicy.hiddenStockIds.filter((id) =>
             visibleNextState.stock.some((item) => String(item.id) === String(id))) } } : {}),
         inventoryProjection: visibleNextState.inventoryProjection,
         operationLog,
-      });
+      };
+      if (compact) {
+        sendOrderMutation(req, res, { ...state, bioRecords: [] }, visibleNextState, rows[0].version, written.rows[0].version, payload);
+      } else {
+        sendJson(req, res, 200, payload);
+      }
     } catch (error) {
       await client?.query("ROLLBACK").catch(() => undefined);
       sendJson(req, res, error?.statusCode || 400, {

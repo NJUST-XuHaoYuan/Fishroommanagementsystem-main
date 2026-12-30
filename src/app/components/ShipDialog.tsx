@@ -1,5 +1,5 @@
 import { businessDate } from "../../../server/business-calendar.mjs";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { configuredShippingCarriers, Order, OrderItem, type StockTankTransfer, useStore } from "../store";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -82,6 +82,7 @@ export function ShipDialog({
   const [notes, setNotes] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
+  const saveLock = useRef(false);
   const [locationSnapshots, setLocationSnapshots] = useState<ExpectedStockLocations>({});
   const [transferSnapshots, setTransferSnapshots] = useState<OutboundTransferSnapshots>({});
   const [dispatchSiteId, setDispatchSiteId] = useState("");
@@ -128,6 +129,19 @@ export function ShipDialog({
     .map((stockItemId) => ({ stockItemId, transferId: transferSnapshots[stockItemId] }));
   const transferConfirmationKey = outboundTransferConfirmationKey([...selectedIds], transferSnapshots, dispatchSiteId);
   const transferConfirmed = confirmedTransferKey === transferConfirmationKey;
+  const nextField = selectedIds.size === 0 ? { id: "outbound-items", label: "去选商品" }
+    : selectedTransferItems.length && !dispatchSites.some(site => site.id === dispatchSiteId)
+      ? { id: "transfer-dispatch-site", label: "去选发货场地" }
+    : selectedTransferItems.length && !transferConfirmed ? { id: "confirm-transfer-dispatch", label: "去核对在途鱼" }
+    : shipMethod === "express" && !carrier.trim() ? { id: "outbound-carrier", label: "去选快递公司" }
+    : !shipDate || shipDate < order.date || shipDate > todayStr ? { id: "outbound-date", label: "去填出库日期" }
+    : null;
+
+  const locate = (id: string) => {
+    const target = document.getElementById(id);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  };
 
   const toggleItem = (id: string) => {
     setConfirmedTransferKey("");
@@ -144,7 +158,7 @@ export function ShipDialog({
   };
 
   const confirm = async () => {
-    if (saving) return;
+    if (saving || saveLock.current) return;
     if (!shipDate) return toast.error("请填写出库日期");
     if (shipDate < order.date) return toast.error("出库日期不能早于下单日期");
     if (shipDate > todayStr) return toast.error("出库日期不能晚于今天");
@@ -166,6 +180,7 @@ export function ShipDialog({
       ? selectExpectedStockLocations(normalSelectedIds, locationSnapshots)
       : undefined;
     if (expectedStockLocations === null) return toast.error("库存位置暂不可用，请关闭出库窗口并刷新后重试");
+    saveLock.current = true;
     setSaving(true);
     try {
       const ok = await onShip({
@@ -182,12 +197,13 @@ export function ShipDialog({
       });
       if (ok !== false) onOpenChange(false);
     } finally {
+      saveLock.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={(nextOpen) => { if (!saving) onOpenChange(nextOpen); }}>
+    <Dialog open={open} onOpenChange={(nextOpen) => { if (!saveLock.current) onOpenChange(nextOpen); }}>
       <DialogContent
         aria-describedby={undefined}
         data-order-operation=""
@@ -215,6 +231,7 @@ export function ShipDialog({
                 本次出库商品（{selectedIds.size}/{itemMetas.length}）
               </span>
               <button
+                id="outbound-items"
                 type="button"
                 onClick={toggleAll}
                 disabled={saving}
@@ -247,7 +264,7 @@ export function ShipDialog({
                       <div className="text-sm font-medium break-words">
                         {item.productName}{item.size && <span className="ml-1.5 text-xs text-muted-foreground">{item.size}</span>}
                       </div>
-                      <div className="text-xs font-medium text-primary">{item.code ? "鱼号 " + item.code : "库存 " + item.stockItemId}</div>
+                      <div className="break-all text-xs font-medium text-primary">{item.code ? "鱼号 " + item.code : "库存 " + item.stockItemId}</div>
                       <div className="text-xs text-muted-foreground">{item.tankName}</div>
                       {item.inTransfer && <div className="text-xs font-medium text-amber-700">移缸在途 · 需确认直接出库</div>}
                     </div>
@@ -304,9 +321,9 @@ export function ShipDialog({
           {shipMethod === "express" && (
             <div className="grid gap-3">
               <div className="grid gap-1.5">
-                <Label className="text-sm">快递公司<span className="text-red-500 ml-0.5">*</span></Label>
-                <Select value={carrier} onValueChange={setCarrier}>
-                  <SelectTrigger>
+                <Label htmlFor="outbound-carrier" className="text-sm">快递公司<span className="text-red-500 ml-0.5">*</span></Label>
+                <Select value={carrier} onValueChange={setCarrier} disabled={saving}>
+                  <SelectTrigger id="outbound-carrier">
                     <SelectValue placeholder="请选择快递公司" />
                   </SelectTrigger>
                   <SelectContent>
@@ -322,8 +339,10 @@ export function ShipDialog({
           {/* Outbound date: carrier charges are not known at this stage. */}
           <div className="grid gap-3">
             <div className="grid gap-1.5">
-              <Label className="text-sm">出库日期<span className="text-red-500 ml-0.5">*</span></Label>
+              <Label htmlFor="outbound-date" className="text-sm">出库日期<span className="text-red-500 ml-0.5">*</span></Label>
               <Input
+                id="outbound-date"
+                disabled={saving}
                 type="date"
                 value={shipDate}
                 min={order.date}
@@ -365,7 +384,7 @@ export function ShipDialog({
           {/* Notes */}
           <div className="grid gap-1.5">
             <Label htmlFor="outbound-shipment-notes" className="text-sm">本批备注（随出库记录保存）</Label>
-            <Textarea id="outbound-shipment-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)}
+            <Textarea id="outbound-shipment-notes" rows={2} value={notes} disabled={saving} onChange={(e) => setNotes(e.target.value)}
               placeholder="本批共同要求。单条鱼的临时备注可在生成出库单后填写。" />
           </div>
         </div>
@@ -373,10 +392,12 @@ export function ShipDialog({
         <DialogFooter className="border-t pt-3 shrink-0">
           {selectedIds.size !== itemMetas.length && <span className="mo-dispatch-count self-center text-sm font-medium text-primary" role="status">已选 {selectedIds.size}/{itemMetas.length}</span>}
           <Button className="min-h-11" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>取消</Button>
-          <Button className="min-h-11" onClick={confirm} disabled={saving || (selectedTransferItems.length > 0 && (!transferConfirmed || !dispatchSites.some((site) => site.id === dispatchSiteId)))}>
+          {nextField && !saving ? <Button type="button" className="min-h-11" aria-controls={nextField.id} onClick={() => locate(nextField.id)}>
+            {nextField.label}
+          </Button> : <Button type="button" className="min-h-11" onClick={confirm} disabled={saving}>
             <PackageCheck className="size-4 mr-1" />
             {saving ? "保存中..." : "生成出库单"}
-          </Button>
+          </Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

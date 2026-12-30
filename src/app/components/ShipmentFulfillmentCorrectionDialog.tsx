@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, History, RefreshCw } from "lucide-react";
 import type { Shipment, Store, User } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
+import { shipmentJson, ShipmentResultUnknown } from "../utils/shipmentRequest";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import {
   fulfillmentCorrectionDraft, fulfillmentCorrectionPayload, fulfillmentCorrectionPreviewFromPayload, shipmentFulfillmentState,
@@ -105,8 +106,7 @@ export function ShipmentFulfillmentCorrectionDialog({ shipmentId, viewer, onClos
     const current = () => mounted.current && currentSequence === sequence.current && isNewCustomerSessionCurrent(session, propsRef.current.viewer);
     if (!session || propsRef.current.viewer?.role !== "admin" || !isNewCustomerSessionCurrent(session, propsRef.current.viewer)) { setLoading(false); setError("仅管理员可以更正发货与签收时间，请重新登录后操作。"); return; }
     try {
-      const response = await fetch(`/api/shipments/fulfillment-correction?shipmentId=${encodeURIComponent(shipmentId)}`, { headers: authJsonHeaders(), signal: requestController.signal, cache: "no-store" });
-      const payload = await response.json().catch(() => ({}));
+      const { response, result: payload } = await shipmentJson(`/api/shipments/fulfillment-correction?shipmentId=${encodeURIComponent(shipmentId)}`, { headers: authJsonHeaders(), signal: requestController.signal, cache: "no-store" });
       if (!current()) return;
       if (!response.ok || payload.ok !== true) throw new Error(payload.error || "履约核对信息加载失败，请重试。");
       const next = fulfillmentCorrectionPreviewFromPayload(payload, shipmentId);
@@ -134,8 +134,7 @@ export function ShipmentFulfillmentCorrectionDialog({ shipmentId, viewer, onClos
     busy.current = true; setSaving(true); setError("");
     const current = () => mounted.current && isNewCustomerSessionCurrent(session, propsRef.current.viewer);
     try {
-      const response = await fetch("/api/shipments/fulfillment-correction", { method: "POST", headers: authJsonHeaders(), cache: "no-store", body: JSON.stringify(body) });
-      const payload = await response.json().catch(() => ({}));
+      const { response, result: payload } = await shipmentJson("/api/shipments/fulfillment-correction", { method: "POST", headers: authJsonHeaders(), cache: "no-store", body: JSON.stringify(body) });
       if (!current()) return;
       if (!response.ok || payload.ok !== true) {
         if (response.status === 409) setStale(true);
@@ -143,8 +142,12 @@ export function ShipmentFulfillmentCorrectionDialog({ shipmentId, viewer, onClos
       }
       if (payload.shipment?.id !== shipmentId || payload.shipment?.orderId !== preview.order.id || !payload.shipment?.fulfillmentCorrection || Number(payload.shipment.fulfillmentCorrection.version) <= preview.expectedVersion) { setStale(true); throw new Error("服务器未返回完整更正结果，请重新加载确认保存状态。"); }
       propsRef.current.onApplied(payload, session); propsRef.current.onClose();
-    } catch (cause) { if (current()) fail(cause instanceof TypeError ? "网络连接失败，请重试。" : cause instanceof Error ? cause.message : "保存失败，请重试。"); }
-    finally { busy.current = false; if (current()) setSaving(false); }
+    } catch (cause) {
+      if (current()) {
+        if (cause instanceof ShipmentResultUnknown) setStale(true);
+        fail(cause instanceof Error ? cause.message : "请重新加载核对保存状态。");
+      }
+    } finally { busy.current = false; if (mounted.current) setSaving(false); }
   };
 
   return <Dialog open onOpenChange={next => { if (!next && !busy.current) onClose(); }}>

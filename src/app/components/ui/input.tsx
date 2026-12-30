@@ -62,6 +62,13 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
       else if (ref) ref.current = input;
     }, [ref]);
     const protectAmount = amount && type === "number";
+    // Numeric forms often send Number("") and render zero as an empty field.
+    // Keep the typed representation while it agrees with the controlled
+    // value, otherwise entering 0.03 one key at a time can become 3.
+    const [amountDraft, setAmountDraft] = React.useState<string>();
+    const editAmount = protectAmount && props.value != null && !!props.onChange && !props.readOnly && !props.disabled;
+    const drafting = editAmount && amountDraft !== undefined &&
+      (typeof props.value === "number" || props.value === "") && Number(amountDraft) === Number(props.value);
 
     React.useEffect(() => {
       const input = inputRef.current;
@@ -115,6 +122,15 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
           className,
         )}
         {...props}
+        value={drafting ? amountDraft : props.value}
+        onChange={editAmount ? event => {
+          setAmountDraft(event.currentTarget.value);
+          props.onChange?.(event);
+        } : props.onChange}
+        onBlur={protectAmount ? event => {
+          setAmountDraft(undefined);
+          props.onBlur?.(event);
+        } : props.onBlur}
       />
     );
   }

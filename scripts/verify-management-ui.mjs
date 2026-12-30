@@ -39,6 +39,15 @@ function seed(state) {
     items:outgoing.map(fish => ({ stockItemId:fish.id, productId:fish.productId, price:100 })) });
   state.shipments.push({ id:"out-batch", orderId:"out-order", siteId:"nanjing", status:"outbound",
     shipMethod:"express", itemStockIds:outgoing.map(fish => fish.id), carrier:"顺丰" });
+  for (const [id, count] of [["damage",54], ["deliver",2], ["race",2], ["double",2]]) {
+    const fish = outgoing.slice(0,count).map((row,i) => ({ ...row, id:id+"-"+i }));
+    state.stock.push(...fish);
+    state.orders.push({ ...state.orders[1], id, orderNo:"QA-"+id.toUpperCase(), status:"shipped",
+      items:fish.map(item => ({ stockItemId:item.id, productId:item.productId, price:100 })) });
+    state.shipments.push({ id:"batch-"+id, orderId:id, siteId:"nanjing", status:"shipped",
+      shippedAt:date+"T07:00:00+08:00", shipDate:date, trackingNo:"QA-"+id,
+      shipMethod:"express", itemStockIds:fish.map(item => item.id), carrier:"顺丰" });
+  }
   delete state.logs;
   state.lossRecords = []; state.operationLogs = [];
   state.notifications = [{ id:"proof-notice", type:"payment_proof", status:"completed", notificationRole:"requester",
@@ -241,18 +250,38 @@ async function maintenance(p) {
   console.log("PASS mobile search beyond first 100, title changes, live bucket, duplicate preview, cancel and batch confirmation");
 }
 
+async function openLogistics(p, phone, orderNo) {
+  await visit(p,"订单管理",phone);
+  await p.getByPlaceholder(/单号.*鱼/).first().fill(orderNo);
+  await p.getByText("QA-000",{exact:true}).first().waitFor({state:"hidden"});
+  await p.getByText(orderNo,{exact:true}).first().waitFor();
+  await p.getByText("详情",{exact:true}).first().click();
+  await p.getByRole("tab",{name:/物流/}).first().click();
+}
+
 async function cancelOutbound(p, uid, phone) {
   const path = "/api/shipments/cancel";
   const posts = [];
   p.on("request", req => {
     if (req.method() === "POST" && new URL(req.url()).pathname === path) posts.push(req.postDataJSON());
   });
-  await visit(p,"订单管理",phone);
-  await p.getByPlaceholder(/单号.*鱼/).first().fill("QA-RETURN");
-  await p.getByText("QA-000",{exact:true}).first().waitFor({state:"hidden"});
-  await p.getByText("QA-RETURN",{exact:true}).first().waitFor();
-  await p.getByText("详情",{exact:true}).first().click();
-  await p.getByRole("tab",{name:/物流/}).first().click();
+  await openLogistics(p, phone, "QA-RETURN");
+  const original = p.viewportSize();
+  await button(p,/待发货出库单/).click();
+  const slip = p.locator(".shipment-picking-dialog");
+  await button(slip,"下载 PDF 出库单").waitFor();
+  for (const width of [639,640,641]) {
+    await p.setViewportSize({ width, height:390 });
+    await slip.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await Promise.all(el.getAnimations().map(a => a.finished.catch(() => {})));
+    });
+    const box = await slip.boundingBox();
+    assert.ok(box && box.x >= -1 && box.x + box.width <= width + 1, JSON.stringify({ width,box }));
+  }
+  await p.setViewportSize(original);
+  await p.keyboard.press("Escape");
+  await slip.waitFor({state:"hidden"});
   await p.getByText("更多操作",{exact:true}).first().click();
   await button(p,"取消出库").click();
   const dialog = p.getByRole("dialog",{name:/取消出库.*回缸核对/});
@@ -290,7 +319,12 @@ async function cancelOutbound(p, uid, phone) {
     await check.check();
     const saved = p.waitForResponse(r => new URL(r.url()).pathname === path);
     await submit.click();
-    assert.equal((await saved).status(),200);
+    const response = await saved;
+    assert.equal(response.status(),200);
+    const reply = await response.json();
+    assert.deepEqual(reply.orderDelta.shipments.removed, ["out-batch"]);
+    assert.equal(reply.returnHistory.stockItemIds.length,54);
+    assert.equal(reply.bioRecords,undefined);
     assert.equal(posts.length,1);
     assert.equal(posts[0].confirmedPhysicalReturn,true);
     assert.equal(posts[0].returnItems.length,54);
@@ -298,6 +332,103 @@ async function cancelOutbound(p, uid, phone) {
   }
   await dialog.waitFor({state:"hidden"});
   console.log("PASS outbound owner, 54 returns, locate, edit, undo and confirmation",uid,phone?"mobile":"desktop");
+}
+
+async function receipt(p, uid, phone) {
+  const mode = phone ? "damage" : "deliver";
+  const path = "/api/shipments/"+mode;
+  const posts = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await p.route("**"+path, async route => {
+    posts.push(route.request().postDataJSON());
+    await gate;
+    await route.continue();
+  });
+  await openLogistics(p, phone, "QA-"+mode.toUpperCase());
+  await button(p,"登记收货结果").click();
+  let dialog = p.getByRole("dialog",{name:"登记收货结果"});
+  let submit = button(dialog,/客户已正常收货/);
+  if (mode === "damage") {
+    await button(dialog,/收到的鱼有损耗/).click();
+    dialog = p.getByRole("dialog",{name:"物流报损处理"});
+    await dialog.getByRole("checkbox").first().check();
+    await dialog.getByRole("checkbox").last().check();
+    await dialog.getByRole("tab",{name:"退款处理"}).click();
+    submit = button(dialog,"确认报损退款");
+    const amount = dialog.getByRole("spinbutton",{name:"第 54 条退款金额"});
+    await amount.fill("119");
+    await button(dialog,/去改第 54/).click();
+    assert.ok(await submit.isDisabled());
+    assert.ok(await amount.evaluate(el => document.activeElement === el));
+    await amount.fill("");
+    await amount.pressSequentially("0.03");
+    assert.equal(await amount.inputValue(),"0.03");
+    await amount.blur();
+    assert.equal(await amount.inputValue(),"0.03");
+    await amount.fill("0.004");
+    assert.ok(await submit.isDisabled());
+    await amount.fill("");
+    const first = dialog.getByRole("spinbutton",{name:"第 1 条退款金额"});
+    await first.fill("");
+    assert.ok(await submit.isDisabled());
+    await button(dialog,/退款合计须大于 0/).click();
+    await first.pressSequentially("0.03");
+    await amount.fill("98.25");
+    await dialog.getByRole("tab",{name:"补发处理"}).click();
+    await button(dialog,/去选第 1 条补发鱼/).click();
+    await dialog.getByRole("tab",{name:"退款处理"}).click();
+    assert.equal(await amount.inputValue(),"98.25");
+  }
+  assert.equal(posts.length,0);
+  p.once("dialog",d => d.accept());
+  const saved = p.waitForResponse(r => new URL(r.url()).pathname === path);
+  try {
+    await submit.click();
+    const busy = button(dialog,/正在确认签收|正在提交/);
+    await busy.waitFor();
+    assert.ok(await busy.isDisabled());
+    await busy.evaluate(el => el.click());
+    await p.keyboard.press("Escape");
+    assert.ok(await busy.isVisible());
+  } finally { release(); }
+  const response = await saved;
+  assert.equal(response.status(),200);
+  await dialog.waitFor({state:"hidden"});
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].shipmentId,"batch-"+mode);
+  const { shipment } = await response.json();
+  assert.equal(shipment.status,phone ? "damaged" : "delivered");
+  if (phone) {
+    assert.equal(shipment.damageEvents.length,1);
+    assert.equal(shipment.damageRefundAmount,98.28);
+    assert.deepEqual(shipment.damageItemStockIds,["damage-0","damage-53"]);
+  }
+  console.log("PASS slow receipt submission, prevents duplicate requests",uid,mode);
+}
+
+async function competingReceipts(app) {
+  const [admin, owner] = await Promise.all([app.login(0),app.login(1)]);
+  const refund = (token,id,refundAmount) => app.request("/api/shipments/damage",token,{
+    shipmentId:"batch-"+id, resolution:"refund", expectedShipmentStatus:"shipped",
+    damagedItemStockIds:[id+"-0"], refundAmount,
+  });
+  const results = await Promise.all([
+    app.request("/api/shipments/deliver",admin,{shipmentId:"batch-race"}), refund(owner,"race",34),
+    refund(admin,"double",41), refund(owner,"double",58),
+  ]);
+  for (const i of [0,2]) assert.deepEqual(results.slice(i,i+2).map(r=>r.status).sort(),[200,409]);
+  const { shipments, orders } = (await app.pool.query("SELECT data FROM app_state WHERE id='main'")).rows[0].data;
+  const race = shipments.find(s => s.id === "batch-race");
+  assert.equal(race.status,results[0].status === 200 ? "delivered" : "damaged");
+  assert.equal(race.damageEvents?.length ?? 0,results[0].status === 200 ? 0 : 1);
+  const double = shipments.find(s => s.id === "batch-double");
+  assert.equal(double.damageEvents.length,1);
+  assert.equal(double.damageRefundAmount,results[2].status === 200 ? 41 : 58);
+  for (const id of ["race","double","damage","deliver"]) {
+    assert.equal(orders.find(o => o.id === id).payments.length,0);
+  }
+  console.log("PASS concurrent owner and admin PostgreSQL receipts, one committed result per batch");
 }
 
 async function cashier(p, uid, phone) {
@@ -361,6 +492,9 @@ try {
   for (const uid of [0,1,2,3]) await run(uid,uid===1 || uid===3,cashier);
   await run(1,true,cancelOutbound);
   await run(1,false,cancelOutbound);
+  await run(1,true,receipt);
+  await run(1,false,receipt);
+  await competingReceipts(app);
 } finally {
   await Promise.allSettled([desktop?.close(),useWebKit && mobile?.close()]);
   try { await frontend?.close(); } finally { await cleanup?.(); }

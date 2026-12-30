@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { getInventoryOutStockIds, isPhysicallyInTank } from "./inventory.ts";
-import { indexOrderTanks, latestOrderStockPhotos, orderInventoryForUser } from "./orderInventory.ts";
+import { indexOrderTanks, latestOrderStockPhotos, orderInventoryForUser, replacementInventory } from "./orderInventory.ts";
 
 function fixture(visibleSiteIds = ["nanjing", "jiangyin"]) {
   const sites = ["nanjing", "jiangyin", "beijing"];
@@ -27,6 +27,19 @@ function fixture(visibleSiteIds = ["nanjing", "jiangyin"]) {
     inventoryProjection: { outStockIds: ["projected", "hidden"], outDateByStockId: { sent: "2026-11-01", hidden: "2026-11-01" } },
   };
 }
+
+test("replacement counts include the current row's fish and exclude unavailable stock and other rows", () => {
+  const inventory = orderInventoryForUser(fixture());
+  inventory.stock.push({ id:"third", subTankId:"jiangyin" });
+  const index = replacementInventory(inventory.stock, indexOrderTanks(inventory),
+    getInventoryOutStockIds(inventory), new Set(["nj","jy"]));
+  assert.deepEqual(index.groups(""), [{id:"jiangyin",name:"江阴 · A",count:1}]);
+  assert.deepEqual(index.groups("nj").map(g=>[g.id,g.count]), [["nanjing",1],["jiangyin",1]]);
+  assert.deepEqual(index.tanks("jiangyin","jy"), [{id:"jiangyin",name:"1",count:2}]);
+  assert.deepEqual(index.fish("jiangyin","jy").map(f=>f.id), ["jy","third"]);
+  assert.deepEqual(index.fish("jiangyin","nj").map(f=>f.id), ["third"]);
+  assert.deepEqual(index.fish("beijing",""), []);
+});
 
 test("order inventory distinguishes same-name tanks across sites without merging unrelated orders or shipments", () => {
   const inventory = orderInventoryForUser(fixture());
@@ -63,7 +76,9 @@ test("desktop and mobile orders use the same cross-site inventory and changing t
   assert.match(picker, /orderGroupLabel\(state, g\)/);
   assert.doesNotMatch(picker, /set(?:Group|SubTank)Id\([^\n]*setPicked\(new Set\(\)\)/);
   assert.match(picker, /new Set\(\[\.\.\.current, \.\.\.availableItems\.map/);
-  assert.match(view, /map\.set\(ctx\.group\.id, \{ name: ctx\.groupLabel/);
+  assert.match(view, /const candidates = useMemo\(\(\) => replacementInventory\(/);
+  assert.match(view, /const groupOptions = candidates\.groups\(selected\)/);
+  assert.match(view, /expectedStockLocations: Object\.fromEntries\(replacements\.map/);
 });
 
 test("missing or empty legacy photos never interrupt selection or hide a previous usable photo", () => {
