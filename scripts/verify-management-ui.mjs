@@ -33,6 +33,12 @@ function seed(state) {
   }));
   state.shipments = [{ id:"shipped",orderId:"order0",siteId:"nanjing",status:"delivered",shipMethod:"express",
     itemStockIds:["fish0"],carrier:"顺丰",shipDate:date }];
+  const outgoing = Array.from({ length:54 }, (_, i) => ({ ...state.stock[0], id:"out-"+i, code:"", sold:true }));
+  state.stock.push(...outgoing);
+  state.orders.push({ ...state.orders[1], id:"out-order", orderNo:"QA-RETURN", status:"shipped",
+    items:outgoing.map(fish => ({ stockItemId:fish.id, productId:fish.productId, price:100 })) });
+  state.shipments.push({ id:"out-batch", orderId:"out-order", siteId:"nanjing", status:"outbound",
+    shipMethod:"express", itemStockIds:outgoing.map(fish => fish.id), carrier:"顺丰" });
   delete state.logs;
   state.lossRecords = []; state.operationLogs = [];
   state.notifications = [{ id:"proof-notice", type:"payment_proof", status:"completed", notificationRole:"requester",
@@ -235,6 +241,65 @@ async function maintenance(p) {
   console.log("PASS mobile search beyond first 100, title changes, live bucket, duplicate preview, cancel and batch confirmation");
 }
 
+async function cancelOutbound(p, uid, phone) {
+  const path = "/api/shipments/cancel";
+  const posts = [];
+  p.on("request", req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === path) posts.push(req.postDataJSON());
+  });
+  await visit(p,"订单管理",phone);
+  await p.getByPlaceholder(/单号.*鱼/).first().fill("QA-RETURN");
+  await p.getByText("QA-000",{exact:true}).first().waitFor({state:"hidden"});
+  await p.getByText("QA-RETURN",{exact:true}).first().waitFor();
+  await p.getByText("详情",{exact:true}).first().click();
+  await p.getByRole("tab",{name:/物流/}).first().click();
+  await p.getByText("更多操作",{exact:true}).first().click();
+  await button(p,"取消出库").click();
+  const dialog = p.getByRole("dialog",{name:/取消出库.*回缸核对/});
+  const submit = button(dialog,"确认取消出库");
+  const fill = button(dialog,"未选项填回原缸");
+  const check = dialog.getByRole("checkbox");
+  const last = dialog.locator("fieldset").last();
+  await fill.waitFor();
+  assert.equal(await dialog.locator("fieldset").count(),54);
+  await button(last,"合并补录").click();
+  await fill.click();
+  assert.ok(await submit.isDisabled());
+  await button(dialog,"定位第 54 条").click();
+  assert.ok(await last.locator("select").evaluate(el => document.activeElement === el));
+  await button(last,"回原缸").click();
+  assert.ok(await submit.isDisabled());
+  assert.equal(await check.isChecked(),false);
+  await check.check();
+  assert.ok(await submit.isEnabled());
+  await button(last,"合并补录").click();
+  await button(last,"回原缸").click();
+  await dialog.getByText(/去向已修改/).waitFor();
+  assert.equal(await check.isChecked(),false);
+  await button(dialog,"撤销填入").click();
+  await dialog.getByText("已填 1 / 54 条").waitFor();
+  await fill.click();
+  await dialog.getByText("已填 54 / 54 条").waitFor();
+  assert.equal(await dialog.locator("option").count(),0);
+  assert.ok(await dialog.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1));
+  assert.ok(await check.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  assert.equal(posts.length,0);
+  if (phone) {
+    await button(dialog,"返回").click();
+  } else {
+    await check.check();
+    const saved = p.waitForResponse(r => new URL(r.url()).pathname === path);
+    await submit.click();
+    assert.equal((await saved).status(),200);
+    assert.equal(posts.length,1);
+    assert.equal(posts[0].confirmedPhysicalReturn,true);
+    assert.equal(posts[0].returnItems.length,54);
+    assert.ok(posts[0].returnItems.every(row => row.subTankId === "tank-n" && !row.duplicateStockItemId));
+  }
+  await dialog.waitFor({state:"hidden"});
+  console.log("PASS outbound owner, 54 returns, locate, edit, undo and confirmation",uid,phone?"mobile":"desktop");
+}
+
 async function cashier(p, uid, phone) {
   const proofs = [];
   p.on("request", request => {
@@ -294,6 +359,8 @@ try {
   await run(0,false,inventory);
   await run(0,true,maintenance);
   for (const uid of [0,1,2,3]) await run(uid,uid===1 || uid===3,cashier);
+  await run(1,true,cancelOutbound);
+  await run(1,false,cancelOutbound);
 } finally {
   await Promise.allSettled([desktop?.close(),useWebKit && mobile?.close()]);
   try { await frontend?.close(); } finally { await cleanup?.(); }

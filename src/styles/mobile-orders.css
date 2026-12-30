@@ -349,9 +349,23 @@
   .new-order-stepper { flex: 1; max-width: 390px; }
   .new-order-dialog footer { padding-block: 5px; }
 }
+/* Keep the review list scrollable between the actions on short touch screens. */
+@media (max-width: 767px), (pointer: coarse) {
+  .shipment-return-dialog button:not([role="checkbox"]), .shipment-return-dialog select { min-height: 44px; }
+  .shipment-return-dialog select { height: 44px; font-size: 16px; }
+}
+@media (max-height: 520px) {
+  .shipment-return-dialog > [data-slot="dialog-header"] {
+    flex-flow: row wrap; align-items: center; padding-block: 7px; gap: 4px 10px;
+  }
+  .shipment-return-dialog > button[aria-label="关闭弹窗"] { top: 0; }
+  .shipment-return-dialog > [role="region"] { min-height: 84px; }
+  .shipment-return-dialog > footer { padding-block: 5px; }
+}
 @media (width: 640px) {
   /* The app aligns these sheets to the bottom while sm: translates to center. */
-  [data-order-operation], [data-slot="dialog-content"].new-order-dialog, [data-slot="dialog-content"].order-detail-dialog {
+  [data-order-operation], [data-slot="dialog-content"].new-order-dialog, [data-slot="dialog-content"].order-detail-dialog,
+  [data-slot="dialog-content"].shipment-return-dialog {
     top: auto; translate: none;
   }
 }

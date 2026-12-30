@@ -1,41 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, RefreshCw, RotateCcw } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { AlertTriangle, Check, Crosshair, Loader2, RefreshCw, RotateCcw, Undo2 } from "lucide-react";
 import type { Store, User } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
+import {
+  emptyReturnDraft, originalTankChoice, reviewShipmentReturns, shipmentCancellationPayload,
+  shipmentCancelPreviewFromPayload, updateReturnDraft,
+  type ShipmentCancelChoice, type ShipmentCancelItem, type ShipmentCancelPreview,
+} from "../utils/shipmentCancellation";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 
-export type ShipmentCancelCandidate = {
-  stockItemId: string;
-  fishCode: string;
-  subTankId: string;
-  tankName: string;
-  notes?: string;
-  status?: string;
-};
-export type ShipmentCancelItem = {
-  stockItemId: string;
-  fishCode: string;
-  productName: string;
-  batchNo: string;
-  siteId: string;
-  subTankId: string;
-  tankName: string;
-  restoreTransfer: boolean;
-  candidates: ShipmentCancelCandidate[];
-};
-export type ShipmentCancelPreview = {
-  shipmentId: string;
-  orderNo: string;
-  reviewToken: string;
-  items: ShipmentCancelItem[];
-  tanks: { id: string; siteId: string; name: string }[];
-  hasStocktakeHints?: boolean;
-  warnings?: string[];
-};
-export type ShipmentCancelChoice = { mode: "" | "restore" | "merge"; subTankId: string; duplicateStockItemId: string };
 export type ShipmentCancelResult = Partial<Pick<Store, "orders" | "shipments" | "stock" | "batches" | "bioRecords" | "publicCatalogPolicy" | "inventoryProjection">> & {
   ok: true;
   operationLog?: Store["operationLogs"][number];
@@ -43,50 +19,84 @@ export type ShipmentCancelResult = Partial<Pick<Store, "orders" | "shipments" | 
 
 const PREVIEW_TIMEOUT_MS = 15_000;
 const SESSION_CHANGED = "登录状态或权限已变化，请重新进入订单后操作。";
-const fishLabel = (item: Pick<ShipmentCancelItem, "fishCode" | "stockItemId">) => item.fishCode ? `编号 ${item.fishCode}` : `库存 ID ${item.stockItemId}`;
+const fishLabel = (item: Pick<ShipmentCancelItem, "fishCode" | "stockItemId">) =>
+  item.fishCode && item.fishCode !== item.stockItemId ? `编号 ${item.fishCode}` : `库存 ID ${item.stockItemId}`;
 
-export function shipmentCancellationPayload(
-  preview: ShipmentCancelPreview,
-  choices: Record<string, ShipmentCancelChoice>,
-  confirmed: boolean,
-) {
-  if (!confirmed) throw new Error("请先确认已逐条核对实物和补录记录。");
-  if (!preview.reviewToken || preview.items.length === 0) throw new Error("没有可处理的鱼只，请重新加载核对信息。");
-  const usedDuplicates = new Set<string>();
-  const returnItems = preview.items.filter(item => !item.restoreTransfer).map(item => {
-    const choice = choices[item.stockItemId];
-    if (!choice?.mode) throw new Error(`请为${fishLabel(item)}选择处理方式。`);
-    if (choice.mode !== "restore" && choice.mode !== "merge") throw new Error("处理方式无效，请重新选择。");
-    if (!preview.tanks.some(tank => tank.id === choice.subTankId)) throw new Error(`请为${fishLabel(item)}选择回缸位置。`);
-    if (choice.mode === "merge") {
-      const duplicate = item.candidates.find(candidate => candidate.stockItemId === choice.duplicateStockItemId);
-      if (!duplicate || duplicate.subTankId !== choice.subTankId) throw new Error(`请为${fishLabel(item)}选择已核实的补录记录。`);
-      if (usedDuplicates.has(duplicate.stockItemId)) throw new Error("同一条补录记录只能对应一条原鱼，请重新核对。");
-      usedDuplicates.add(duplicate.stockItemId);
-      return { stockItemId: item.stockItemId, subTankId: choice.subTankId, duplicateStockItemId: duplicate.stockItemId };
-    }
-    return { stockItemId: item.stockItemId, subTankId: choice.subTankId };
-  });
-  return { shipmentId: preview.shipmentId, reviewToken: preview.reviewToken, confirmedPhysicalReturn: true, returnItems };
-}
-
-export function shipmentCancelPreviewFromPayload(payload: unknown, shipmentId: string): ShipmentCancelPreview | null {
-  if (!payload || typeof payload !== "object") return null;
-  const data = payload as Record<string, unknown>;
-  if (data.ok !== true || data.shipmentId !== shipmentId || typeof data.reviewToken !== "string" || !data.reviewToken
-    || typeof data.orderNo !== "string" || !Array.isArray(data.items) || data.items.length === 0 || !Array.isArray(data.tanks)) return null;
-  const items = data.items as ShipmentCancelItem[];
-  if (items.some(item => !item || typeof item.stockItemId !== "string" || !item.stockItemId
-    || typeof item.productName !== "string" || typeof item.restoreTransfer !== "boolean"
-    || !Array.isArray(item.candidates) || item.candidates.some(candidate => !candidate || typeof candidate.stockItemId !== "string"
-      || !candidate.stockItemId || typeof candidate.subTankId !== "string" || !candidate.subTankId))
-    || new Set(items.map(item => item.stockItemId)).size !== items.length) return null;
-  const tanks = data.tanks as ShipmentCancelPreview["tanks"];
-  if (tanks.some(tank => !tank || typeof tank.id !== "string" || !tank.id || typeof tank.siteId !== "string" || typeof tank.name !== "string")) return null;
-  return { shipmentId, orderNo: data.orderNo, reviewToken: data.reviewToken, items, tanks,
-    hasStocktakeHints: data.hasStocktakeHints === true,
-    warnings: Array.isArray(data.warnings) ? data.warnings.filter((warning): warning is string => typeof warning === "string") : [] };
-}
+const ReturnRow = memo(function ReturnRow({ item, index, choice, tanks, canRestore, usedDuplicates, issue, saving, onChoose }: {
+  item: ShipmentCancelItem;
+  index: number;
+  choice?: ShipmentCancelChoice;
+  tanks: ShipmentCancelPreview["tanks"];
+  canRestore: boolean;
+  usedDuplicates?: Set<string>;
+  issue?: string;
+  saving: boolean;
+  onChoose: (id: string, choice: ShipmentCancelChoice) => void;
+}) {
+  const id = `shipment-cancel-${index}`;
+  const original = choice?.mode === "restore" && canRestore && choice.subTankId === item.subTankId;
+  const other = choice?.mode === "restore" && !original;
+  const merge = choice?.mode === "merge";
+  const candidate = merge ? item.candidates.find(row => row.stockItemId === choice.duplicateStockItemId) : null;
+  const choose = (next: ShipmentCancelChoice) => onChoose(item.stockItemId, next);
+  const action = (label: string, selected: boolean, enabled: boolean, next: ShipmentCancelChoice) =>
+    <button type="button" disabled={saving || !enabled} aria-pressed={selected}
+      className="flex min-h-11 items-center justify-center gap-1 rounded-md border px-1 text-sm font-medium hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary"
+      onClick={() => { if (!selected) choose(next); }}>
+      {selected && <Check className="size-4 shrink-0" aria-hidden="true" />}{label}
+    </button>;
+  return <fieldset id={id} aria-labelledby={`${id}-label`} tabIndex={-1}
+    className={`min-w-0 px-4 py-3 outline-none sm:px-6 ${issue ? "bg-amber-50 dark:bg-amber-950/30" : ""}`}>
+    <div className="grid min-w-0 items-center gap-2 md:grid-cols-[minmax(0,1fr)_minmax(20rem,0.9fr)] md:gap-5">
+      <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+        <p id={`${id}-label`} className="flex flex-wrap items-baseline gap-x-2 text-sm">
+          <span className="tabular-nums text-muted-foreground">第 {index + 1} 条</span>
+          <strong>{item.productName}</strong><span className="text-xs text-muted-foreground">{item.batchNo || "批次未记录"}</span>
+        </p>
+        <p className="text-sm">原缸位　{item.tankName || "未记录"}</p>
+        <p className="select-text text-xs leading-5 text-muted-foreground">{fishLabel(item)}</p>
+      </div>
+      {item.restoreTransfer ? <p className="text-sm leading-6">恢复移缸在途，到达目的缸后再签收入缸。</p> :
+        <div className="min-w-0 space-y-2">
+          <div className={`grid gap-1.5 ${item.candidates.length ? "grid-cols-3" : "grid-cols-2"}`}>
+            {action("回原缸", original, canRestore, originalTankChoice(item))}
+            {action("回其他缸", other, true, { mode: "restore", subTankId: "", duplicateStockItemId: "" })}
+            {item.candidates.length > 0 && action("合并补录", merge, true, { mode: "merge", subTankId: "", duplicateStockItemId: "" })}
+          </div>
+          {other && <label className="grid gap-1.5 text-sm" htmlFor={`${id}-tank`}>实物回缸位置
+            <select id={`${id}-tank`} value={choice.subTankId} disabled={saving} required aria-invalid={!!issue}
+              className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-sm"
+              onChange={event => choose({ ...choice, subTankId: event.target.value })}>
+              <option value="">请选择缸位</option>
+              {tanks.map(tank => tank.id !== item.subTankId && <option key={tank.id} value={tank.id}>{tank.name}</option>)}
+            </select>
+          </label>}
+          {merge && <>
+            <label className="grid gap-1.5 text-sm" htmlFor={`${id}-duplicate`}>选择已核实为同一条鱼的补录记录
+              <select id={`${id}-duplicate`} value={choice.duplicateStockItemId} disabled={saving} required aria-invalid={!!issue}
+                className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-sm"
+                onChange={event => {
+                  const selected = item.candidates.find(row => row.stockItemId === event.target.value);
+                  choose({ mode: "merge", duplicateStockItemId: selected?.stockItemId || "", subTankId: selected?.subTankId || "" });
+                }}>
+                <option value="">请选择对应的补录记录</option>
+                {item.candidates.map(row => <option key={row.stockItemId} value={row.stockItemId}
+                  disabled={row.stockItemId !== choice.duplicateStockItemId && usedDuplicates?.has(row.stockItemId)}>
+                  {row.tankName} · {fishLabel(row)}
+                </option>)}
+              </select>
+            </label>
+            {candidate && <div className="text-sm [overflow-wrap:anywhere]">
+              <p>回到 {candidate.tankName}</p>
+              <p>{fishLabel(candidate)} · {candidate.notes || "无备注，请核对实物和编号"}</p>
+            </div>}
+            <p className="text-xs leading-5 text-muted-foreground">合并后只计一条，保留原鱼、订单关联和两条记录的维护历史。</p>
+          </>}
+          {issue && <p role="alert" className="text-sm font-medium text-amber-900 dark:text-amber-200">{issue}</p>}
+        </div>}
+    </div>
+  </fieldset>;
+});
 
 type Props = {
   shipmentId: string;
@@ -98,12 +108,12 @@ type Props = {
 
 export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, onApplied }: Props) {
   const [preview, setPreview] = useState<ShipmentCancelPreview | null>(null);
-  const [choices, setChoices] = useState<Record<string, ShipmentCancelChoice>>({});
-  const [confirmed, setConfirmed] = useState(false);
+  const [{ choices, filledIds, confirmation }, dispatch] = useReducer(updateReturnDraft, emptyReturnDraft);
+  const confirmed = confirmation === "confirmed";
+  const [located, setLocated] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [attempted, setAttempted] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(false);
   const sequenceRef = useRef(0);
@@ -119,7 +129,7 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     const controller = new AbortController();
     controllerRef.current = controller;
     previewSessionRef.current = null;
-    setPreview(null); setChoices({}); setConfirmed(false); setAttempted(false); setLoading(true); setError(message);
+    setPreview(null); dispatch({ type: "reset" }); setLocated(null); setLoading(true); setError(message);
     const session = captureNewCustomerSession();
     const active = () => mountedRef.current && sequence === sequenceRef.current && !controller.signal.aborted;
     const authorized = () => propsRef.current.canUpdate && isNewCustomerSessionCurrent(session, propsRef.current.viewer);
@@ -147,9 +157,6 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
       if (!data) throw new Error("服务器返回的鱼只核对信息不完整，请重新加载。");
       previewSessionRef.current = session;
       setPreview(data);
-      setChoices(Object.fromEntries(data.items.filter(item => !item.restoreTransfer).map(item => [item.stockItemId, {
-        mode: "" as const, subTankId: data.tanks.some(tank => tank.id === item.subTankId) ? item.subTankId : "", duplicateStockItemId: "",
-      }])));
     } catch (cause) {
       if (active()) setError(!authorized() ? SESSION_CHANGED : cause instanceof TypeError ? "网络连接失败，请重新加载核对信息。" : cause instanceof Error ? cause.message : "加载失败，请重试。");
     } finally {
@@ -164,20 +171,23 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     return () => { mountedRef.current = false; sequenceRef.current += 1; controllerRef.current?.abort(); };
   }, [reload, canUpdate]);
 
-  const choose = (stockItemId: string, patch: Partial<ShipmentCancelChoice>) => {
-    setChoices(previous => ({ ...previous, [stockItemId]: { ...previous[stockItemId], ...patch } }));
-    setConfirmed(false);
+  const choose = useCallback((stockItemId: string, choice: ShipmentCancelChoice) => {
+    dispatch({ type: "choose", stockItemId, choice });
     setError("");
+  }, []);
+  const review = useMemo(() => preview && reviewShipmentReturns(preview, choices), [preview, choices]);
+  const first = review?.issues[0];
+  const locate = () => {
+    if (!first) return;
+    setLocated(first.index);
+    const row = document.getElementById(`shipment-cancel-${first.index}`);
+    const target = row?.querySelector<HTMLElement>(first.field === "mode" ? "button:enabled" : "select");
+    target?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "center" });
   };
-  const normalItems = preview?.items.filter(item => !item.restoreTransfer) ?? [];
-  const mergeCount = normalItems.filter(item => choices[item.stockItemId]?.mode === "merge").length;
-  const restoreCount = normalItems.filter(item => choices[item.stockItemId]?.mode === "restore").length;
-  const validationError = (() => { if (!preview) return ""; try { shipmentCancellationPayload(preview, choices, confirmed); return ""; } catch (cause) { return cause instanceof Error ? cause.message : "请完成核对。"; } })();
-
   const submit = async () => {
     if (busyRef.current || loading || !preview || !propsRef.current.canUpdate) return;
-    setAttempted(true);
-    if (validationError) { setError(validationError); requestAnimationFrame(() => errorRef.current?.focus()); return; }
+    if (first || !confirmed) return;
     const session = captureNewCustomerSession();
     if (!isNewCustomerSessionCurrent(session, propsRef.current.viewer)) { setError("登录状态已变化，请重新登录后操作。"); return; }
     if (session?.key !== previewSessionRef.current?.key) { await reload("登录状态已变化，已重新加载，请重新核对后再提交。"); return; }
@@ -206,70 +216,91 @@ export function ShipmentCancelDialog({ shipmentId, viewer, canUpdate, onClose, o
     } finally { busyRef.current = false; if (mountedRef.current) setSaving(false); }
   };
 
+  const hasCandidates = preview?.hasStocktakeHints || preview?.items.some(item => item.candidates.length > 0);
+  const errorNotice = error && <div ref={errorRef} tabIndex={-1} role="alert"
+    className="rounded-md border border-destructive/40 px-3 py-2 text-sm leading-5 text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">{error}</div>;
+
   return <Dialog open onOpenChange={open => { if (!open && !busyRef.current) onClose(); }}>
     <DialogContent aria-busy={loading || saving}
       onEscapeKeyDown={event => { if (busyRef.current) event.preventDefault(); }}
-      onPointerDownOutside={event => { if (busyRef.current) event.preventDefault(); }}
-      className={`max-h-[90dvh] max-w-3xl overflow-y-auto ${saving ? "[&_[data-slot=dialog-close]]:pointer-events-none [&_[data-slot=dialog-close]]:opacity-30" : ""}`}>
-      <DialogHeader><DialogTitle>取消出库 · 回缸核对</DialogTitle></DialogHeader>
-      <DialogDescription className="text-sm leading-6 text-muted-foreground">请按实物逐条核对。已被盘库补录的鱼，选择对应记录合并，避免原鱼再次计入后数量变多。</DialogDescription>
-      {preview && <p className="break-words text-sm">订单：<strong>{preview.orderNo}</strong> · 共 {preview.items.length} 条</p>}
-      {error && <div ref={errorRef} tabIndex={-1} role="alert" className="rounded-md border border-destructive/40 px-3 py-2 text-sm leading-6 text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">{error}</div>}
-      {loading ? <div role="status" className="space-y-2 py-3"><p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />正在核对鱼只、缸位和可关联的库存记录…</p><div className="h-20 rounded-md bg-muted" /><div className="h-20 rounded-md bg-muted" /></div> : !preview ? <div className="space-y-3"><p className="text-sm text-muted-foreground">本次加载不会更改库存。</p><Button type="button" variant="outline" className="min-h-11" onClick={() => void reload()}><RefreshCw className="size-4" aria-hidden="true" />重新加载</Button></div> : <>
-        {(preview.hasStocktakeHints || preview.items.some(item => item.candidates.length > 0)) && <div className="flex items-start gap-2 rounded-md border bg-muted/30 p-3 text-sm leading-6"><AlertTriangle className="mt-1 size-4 shrink-0" aria-hidden="true" /><p>存在同商品、同批次的在缸记录。请先核对是否为盘库补录的同一条鱼；商品和批次相同并不能证明是同一条。</p></div>}
-        {preview.warnings?.map((warning, index) => <p key={index} className="text-sm leading-6 text-muted-foreground">{warning}</p>)}
-        <div className="space-y-3">
-          {preview.items.map((item, index) => {
-            const choice = choices[item.stockItemId];
-            const id = `shipment-cancel-${index}`;
-            return <fieldset key={item.stockItemId} className="min-w-0 space-y-3 rounded-md border p-3 sm:p-4">
-              <legend className="max-w-full px-1 text-sm font-semibold [overflow-wrap:anywhere]">{item.productName} · {fishLabel(item)}</legend>
-              <p className="break-words text-xs leading-5 text-muted-foreground">批次：{item.batchNo || "未记录"} · 原缸位：{item.tankName || "未记录"}</p>
-              {item.restoreTransfer ? <p className="text-sm leading-6">此鱼从移缸在途中直接出库，取消后恢复“移缸在途”。到达目的缸后，再通过“签收入缸”处理。</p> : <>
-                <label htmlFor={`${id}-mode`} className="grid gap-1.5 text-sm"><span>这条鱼现在如何处理<span aria-hidden="true"> *</span></span>
-                  <select id={`${id}-mode`} value={choice?.mode || ""} disabled={saving} aria-required="true" aria-invalid={attempted && !choice?.mode}
-                    className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm"
-                    onChange={event => choose(item.stockItemId, { mode: event.target.value as ShipmentCancelChoice["mode"], duplicateStockItemId: "" })}>
-                    <option value="">请选择处理方式</option><option value="restore">实物在缸内或已回缸，恢复原鱼记录</option><option value="merge" disabled={item.candidates.length === 0}>已经盘库补录，关联补录记录合并</option>
-                  </select>
-                </label>
-                {choice?.mode === "merge" && <div className="space-y-2">
-                  <label htmlFor={`${id}-duplicate`} className="grid gap-1.5 text-sm"><span>选择已核实为同一条鱼的补录记录<span aria-hidden="true"> *</span></span>
-                    <select id={`${id}-duplicate`} value={choice.duplicateStockItemId} disabled={saving} aria-required="true" aria-invalid={attempted && !choice.duplicateStockItemId}
-                      className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm"
-                      onChange={event => { const candidate = item.candidates.find(entry => entry.stockItemId === event.target.value); choose(item.stockItemId, { duplicateStockItemId: event.target.value, subTankId: candidate?.subTankId || "" }); }}>
-                      <option value="">请选择对应的补录记录</option>
-                      {item.candidates.map(candidate => <option key={candidate.stockItemId} value={candidate.stockItemId}
-                        disabled={normalItems.some(other => other.stockItemId !== item.stockItemId && choices[other.stockItemId]?.duplicateStockItemId === candidate.stockItemId)}>
-                        {fishLabel(candidate)} · {candidate.tankName}
-                      </option>)}
-                    </select>
-                  </label>
-                  {choice.duplicateStockItemId && <p className="break-words text-xs leading-5 text-muted-foreground">{item.candidates.find(candidate => candidate.stockItemId === choice.duplicateStockItemId)?.notes || "此记录没有备注，请结合编号和实物核对。"}</p>}
-                  <p className="text-xs leading-5 text-muted-foreground">确认后保留原鱼及订单关联，将所选重复档案合并为一条，保留维护记录和本次处理记录。</p>
-                </div>}
-                {choice?.mode && <label htmlFor={`${id}-tank`} className="grid gap-1.5 text-sm"><span>{choice.mode === "merge" ? "补录记录当前缸位" : "实物回缸位置"}<span aria-hidden="true"> *</span></span>
-                  <select id={`${id}-tank`} value={choice.subTankId} disabled={saving || choice.mode === "merge"} aria-required="true" aria-invalid={attempted && !choice.subTankId}
-                    className="fishroom-control min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm"
-                    onChange={event => choose(item.stockItemId, { subTankId: event.target.value })}>
-                    <option value="">请选择缸位</option>{preview.tanks.map(tank => <option key={tank.id} value={tank.id}>{tank.name}</option>)}
-                  </select>
-                </label>}
-                {attempted && (!choice?.mode || !choice.subTankId || (choice.mode === "merge" && !choice.duplicateStockItemId)) && <p role="alert" className="text-xs text-destructive">请完成这条鱼的处理方式、缸位及对应补录记录核对。</p>}
-              </>}
-            </fieldset>;
-          })}
+      onPointerDownOutside={event => { if (busyRef.current || Object.keys(choices).length > 0) event.preventDefault(); }}
+      className="shipment-return-dialog flex max-h-[90dvh] min-h-0 flex-col gap-0 overflow-y-auto p-0 sm:w-[calc(100%-2rem)] sm:max-w-4xl sm:p-0">
+      <DialogHeader className="shrink-0 gap-1 border-b px-4 py-3 pr-12 sm:px-6 sm:py-4 sm:pr-14">
+        <DialogTitle>取消出库 · 回缸核对</DialogTitle>
+        <DialogDescription className="break-words text-sm">
+          {preview && <span className="mr-2 font-medium text-foreground">{preview.orderNo} · 共 {preview.items.length} 条</span>}
+          撤销本批次后，商品仍在原订单中。
+        </DialogDescription>
+      </DialogHeader>
+      {loading || !preview || !review ? <div className="space-y-3 p-5">
+        {errorNotice}
+        {loading ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />正在核对鱼只、缸位和可关联的库存记录…
+        </p> : <p className="text-sm text-muted-foreground">本次加载不会更改库存。</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" className="min-h-11" onClick={onClose}>返回</Button>
+          {!loading && <Button type="button" className="min-h-11" onClick={() => void reload()}><RefreshCw aria-hidden="true" />重新加载</Button>}
         </div>
-        <div className="space-y-3 border-t pt-3">
-          <p className="text-sm leading-6">本次处理：恢复原鱼 {restoreCount} 条，合并重复记录 {mergeCount} 条，恢复移缸在途 {preview.items.length - normalItems.length} 条。{normalItems.length > restoreCount + mergeCount && ` 还有 ${normalItems.length - restoreCount - mergeCount} 条待选择处理方式。`}</p>
-          <label htmlFor="shipment-cancel-confirmed" className="flex min-h-11 cursor-pointer items-start gap-2.5 py-2 text-sm leading-6"><Checkbox id="shipment-cancel-confirmed" checked={confirmed} disabled={saving} onCheckedChange={checked => { setConfirmed(checked === true); setError(""); }} className="mt-1" /><span>{normalItems.length ? "我已逐条核对实物已在所选缸位；关联的补录记录确实为同一条鱼。" : "我已核对这些鱼取消后应恢复移缸在途，后续需在目的缸签收。"}</span></label>
+      </div> : <>
+        {preview.items.length > 1 && (review.fillable.length > 0 || filledIds.length > 0) &&
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-2 text-sm sm:px-6">
+            {filledIds.length ? <>
+              <span>批量填入 {filledIds.length} 条，尚未提交</span>
+              <Button type="button" variant="outline" disabled={saving} className="min-h-11" onClick={() => {
+                dispatch({ type: "undo" }); setLocated(null); setError("");
+              }}><Undo2 aria-hidden="true" />撤销填入</Button>
+            </> : <>
+              <span className="min-w-0 flex-1 text-xs leading-5 text-muted-foreground sm:text-sm">换缸或合并补录的鱼，请先单独选择。</span>
+              <Button type="button" variant="outline" disabled={saving} className="min-h-11 text-primary" onClick={() => {
+                dispatch({ type: "fill", preview }); setLocated(null); setError("");
+              }}>未选项填回原缸</Button>
+            </>}
+          </div>}
+        <div role="region" aria-label="逐条核对鱼只" className="min-h-32 shrink divide-y overflow-y-auto overscroll-contain">
+          {hasCandidates && <div className="flex items-start gap-2 bg-amber-50 px-4 py-2.5 text-sm leading-5 text-amber-950 sm:px-6 dark:bg-amber-950/40 dark:text-amber-100">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div>{preview.warnings?.length ? preview.warnings.map((warning, index) => <p key={index}>{warning}</p>) :
+              <p>确认同一条鱼已被盘库补录时，请选“合并补录”，避免重复计数。</p>}</div>
+          </div>}
+          {preview.items.map((item, index) => <ReturnRow key={item.stockItemId} item={item} index={index}
+            choice={choices[item.stockItemId]} tanks={preview.tanks} canRestore={review.tanks.has(item.subTankId)}
+            usedDuplicates={choices[item.stockItemId]?.mode === "merge" ? review.usedDuplicates : undefined}
+            issue={located === index && first?.index === index ? first.message : undefined} saving={saving} onChoose={choose} />)}
         </div>
+        <footer className="shrink-0 space-y-2 border-t bg-card px-4 pt-3 sm:px-6 sm:pb-4">
+          {errorNotice}
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm tabular-nums" role="status">
+            <strong className={first ? "" : "text-primary"}>已填 {preview.items.length - review.issues.length} / {preview.items.length} 条</strong>
+            <span className="text-xs text-muted-foreground sm:text-sm">
+              回原缸 {review.original} · 其他缸 {review.moved} · 合并 {review.usedDuplicates.size}{review.transfers > 0 && ` · 恢复在途 ${review.transfers}`}
+            </span>
+          </div>
+          <div className="grid items-center gap-2 md:grid-cols-[minmax(0,1fr)_auto] md:gap-4">
+            {first ? <div className="flex min-h-11 items-center justify-between gap-2">
+              <span className="text-sm">还有 {review.issues.length} 条待填<span className="hidden min-[380px]:inline">，填完后勾选确认</span></span>
+              <Button type="button" variant="outline" className="min-h-11 px-2 text-primary" onClick={locate}>
+                <Crosshair aria-hidden="true" />定位第 {first.index + 1} 条
+              </Button>
+            </div> : <label htmlFor="shipment-cancel-confirmed"
+              className={`flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 text-sm leading-5 ${confirmed ? "border-primary/30 bg-primary/5" : "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100"}`}>
+              <Checkbox id="shipment-cancel-confirmed" checked={confirmed} disabled={saving} className="size-5 border-current"
+                onCheckedChange={checked => { dispatch({ type: "confirm", checked: checked === true }); setError(""); }} />
+              <span>
+                {confirmation === "changed" && <strong className="block" role="status">去向已修改，请重新勾选确认</strong>}
+                {review.transfers === preview.items.length ? "我已核对这些鱼应恢复移缸在途，后续仍需签收入缸。" :
+                  "我已逐条核对实物去向和盘库补录，确认不会重复计数。"}
+              </span>
+            </label>}
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" variant="outline" className="min-h-11" disabled={saving} onClick={() => { if (!busyRef.current) onClose(); }}>返回</Button>
+              <Button type="button" className="min-h-11 flex-1 md:flex-none" disabled={saving || !canUpdate || !!first || !confirmed} onClick={() => void submit()}>
+                {saving ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
+                {saving ? "正在处理…" : "确认取消出库"}
+              </Button>
+            </div>
+          </div>
+        </footer>
       </>}
-      <DialogFooter className="gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={saving} onClick={() => { if (!busyRef.current) onClose(); }}>返回</Button>
-        <Button type="button" className="min-h-11" disabled={loading || saving || !preview || !canUpdate} onClick={() => void submit()}>
-          {saving ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RotateCcw className="size-4" aria-hidden="true" />}{saving ? "正在处理…" : "确认取消出库"}
-        </Button>
-      </DialogFooter>
     </DialogContent>
   </Dialog>;
 }
