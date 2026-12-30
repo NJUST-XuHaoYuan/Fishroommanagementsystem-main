@@ -893,12 +893,30 @@ test("only a wholesale source and wholesale profile together exempt a linked ord
   const customer = { id: "new-wholesale", name: "同名客户", customerType: "B" };
   ok(await s.request("/api/customers/create", "alice", { customer }));
 
+  const wholesaleLookup = (id, actor = "alice") => s.request(
+    path + "?" + new URLSearchParams({ customerId: id, include: "vouchers", orderSource: "批发" }), actor,
+  );
+  for (const query of ["orderSource=批发", "customerId=majority&orderSource=批发&include=account",
+    "customerId=majority&orderSource=批发&orderSource=批发", "customerId=majority&orderSource=anything"]) {
+    status(await s.request(path + "?" + query, "alice"), 400);
+  }
+  const unboundRetail = ok(await wholesaleLookup("cancel-only"));
+  assert.equal(unboundRetail.orderCustomerId, "cancel-only");
+  assert.equal(unboundRetail.isWholesaleCustomer, false);
+  assert.equal(unboundRetail.miniProgramBound, false);
+  await s.addMembership("tie");
+  assert.equal(ok(await wholesaleLookup("tie")).miniProgramBound, true);
   for (const id of ["majority", customer.id]) {
     const lookup = ok(await s.lookup(id));
     assert.equal(lookup.isWholesaleCustomer, true);
     assert.equal(lookup.miniProgramBound, false);
     assert.equal(lookup.bindings[0].isMine, true);
+    const check = ok(await wholesaleLookup(id));
+    assert.deepEqual(check, { ok: true, orderCustomerId: id, isWholesaleCustomer: true, bindings: lookup.bindings, vouchers: [] });
     for (const actor of ["bob", "admin"]) {
+      const other = ok(await wholesaleLookup(id, actor));
+      assert.equal(other.bindings[0].isMine, false);
+      assert.equal("vouchers" in other, false);
       const denied = await s.create(actor, id, "follower", "2026-11-12", { source: "批发" });
       status(denied, 403);
       assert.equal(denied.body.code, "CUSTOMER_SERVICE_CREATOR_REQUIRED");
@@ -938,6 +956,7 @@ test("only a wholesale source and wholesale profile together exempt a linked ord
   });
   await s.addMembership(customer.id);
   assert.equal(ok(await s.lookup(customer.id)).miniProgramBound, true);
+  assert.equal("miniProgramBound" in ok(await wholesaleLookup(customer.id)), false);
   const boundWholesale = await s.detail(wholesale.id);
   assert.equal(boundWholesale.canRequest, false);
   assert.match(boundWholesale.requestBlockedReason, /批发/);

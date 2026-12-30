@@ -59,7 +59,7 @@ type DetailProps = {
 
 export function OrderCustomerDetail({ customer, orders, amountDue, renderStatus, onOpenOrder, onClose }: DetailProps) {
   const { state, activeSiteId } = useStore();
-  const service = useOrderCustomerService(customer.id, activeSiteId, true);
+  const service = useOrderCustomerService(customer.id, activeSiteId, { include: "account" });
   const [page, setPage] = useState(1);
   // Use the current workspace's visible orders, independent of list search and pagination.
   const history = useMemo(() => orders.filter(order => order.customerId === customer.id)

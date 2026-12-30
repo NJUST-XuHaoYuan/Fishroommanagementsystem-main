@@ -4381,7 +4381,10 @@ function OrderDetailDialog({
   const checkEditMembership = Boolean(editMode && editingCustomerId && editForm && (
     (order?.source === "批发") !== (editForm.source === "批发") || (changingCustomer && editForm.source === "批发")
   ));
-  const editService = useOrderCustomerService(open && (changingCustomer || checkEditMembership) ? editingCustomerId : "", businessContextKey);
+  const editService = useOrderCustomerService(open && (changingCustomer || checkEditMembership) ? editingCustomerId : "", businessContextKey, {
+    orderSource: editForm?.source,
+    customerType: editingCustomerId ? state.customers?.find(row => row.id === editingCustomerId)?.customerType : undefined,
+  });
   const editOwnerBlock = changingCustomer ? customerServiceBlock(editService, "link", originalOwnerId) : "";
   const editBlock = editOwnerBlock || (checkEditMembership ? orderMembershipBlock(editService, editForm?.source === "批发") : "");
   const ownerCandidates = useOrderOwnerCandidates(order?.siteId, state.user, open && editMode && !ownerLocked, personnel, originalOwnerId);
@@ -6501,7 +6504,13 @@ function NewOrderDialog({
   const [source, setSource] = useState("");
   const platformOrder = isPlatformOrderSource(source);
   const customerId = platformOrder ? "" : selectedCustomerId;
-  const service = useOrderCustomerService(open ? customerId : "", activeSiteId, false, true);
+  const selectedCustomer = useMemo(
+    () => (state.customers ?? []).find((customer) => customer.id === customerId),
+    [state.customers, customerId]
+  );
+  const service = useOrderCustomerService(open ? customerId : "", activeSiteId, {
+    include: "vouchers", orderSource: source, customerType: selectedCustomer?.customerType,
+  });
   const [selectedVoucher, setSelectedVoucher] = useState<OrderVoucher | null>(null);
   useEffect(() => { setSelectedVoucher(null); }, [open, customerId, activeSiteId]);
   const ownerCandidates = useOrderOwnerCandidates(activeSiteId, state.user, open && (platformOrder || !state.user?.account?.personnelId), personnel, defaultContactPersonnelId);
@@ -6549,10 +6558,6 @@ function NewOrderDialog({
   }, [open, defaultContactPersonnelId, today]);
 
   const getProduct = (id: string) => state.products.find((p) => p.id === id);
-  const selectedCustomer = useMemo(
-    () => (state.customers ?? []).find((customer) => customer.id === customerId),
-    [state.customers, customerId]
-  );
   const selectedCustomerAddress = String(selectedCustomer?.address ?? "").trim();
   const pickupOrder = isPickupOrderSource(source);
   const isWholesaleOrder = source === "批发";
@@ -7184,6 +7189,9 @@ function NewOrderDialog({
           )}
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t bg-card px-4 py-3 sm:px-6">
+            {step === 3 && customerBlock && !ownerLookup.loading && (
+              <p role="alert" className="w-full text-sm text-amber-900">{customerBlock} 请返回上一步核对客户。</p>
+            )}
             {step > 1 ? <div className="min-w-0 text-sm"><span className="text-muted-foreground">{selectedItems.size} 条商品 · {step === 2 ? "商品成交金额" : shippingDeferred ? "暂不含运费" : "订单应收"} </span><strong className="text-lg tabular-nums">{draftAmountLabel(step === 2 ? goodsNetTotal : amountDue)}</strong></div> : <span className="text-xs text-muted-foreground">{"创建后可登记收付款并安排发货"}</span>}
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <Button type="button" variant="outline" disabled={creating} onClick={() => step === 1 ? onOpenChange(false) : goToStep(step === 3 ? 2 : 1)}>{step === 1 ? "取消" : "上一步"}</Button>

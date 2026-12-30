@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canServeSalesCustomers, ensureCustomerOrderOwner } from "./customer-service.mjs";
+import { canServeSalesCustomers, createCustomerServiceHandler, ensureCustomerOrderOwner } from "./customer-service.mjs";
 import { selectCustomerServiceOwners as select } from "./customer-service-selection.mjs";
 
 const personnel = [
@@ -13,6 +13,39 @@ const order = (id, owner, extra = {}) => ({
   status: "completed", date: "2026-12-01", contactPersonnelId: owner, ...extra,
 });
 const state = (orders, extra = {}) => ({ customers: [{ id: "customer" }], personnel, orders, ...extra });
+
+test("a B-profile wholesale lookup never queries membership and still returns the real owner", async () => {
+  const customer = { id: "customer", customerType: "B" };
+  const client = {
+    async query(sql) {
+      if (sql.includes("FROM app_state")) return { rows: [state([], { customers: [customer] })] };
+      if (sql.includes("FROM customer_service_owners")) return { rows: [{ owner_id: "a" }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  let checks = 0;
+  const handle = createCustomerServiceHandler({
+    pool: { connect: async () => client }, stateId: "main", refreshAuth: () => personnel[0],
+    isBoundForOrder: async () => { checks++; return false; },
+    sendJson: (_req, res, status, body) => Object.assign(res, { status, body }),
+  });
+  const lookup = async params => {
+    const response = {};
+    const url = new URL("/api/customers/service-owners?customerId=customer" + params, "http://localhost");
+    await handle({ method: "GET" }, response, url);
+    assert.equal(response.status, 200);
+    return response.body;
+  };
+  const wholesale = await lookup("&orderSource=批发");
+  assert.equal(checks, 0);
+  assert.equal("miniProgramBound" in wholesale, false);
+  assert.equal(wholesale.bindings[0].ownerId, "a");
+  assert.equal((await lookup("")).miniProgramBound, false);
+  customer.customerType = "C";
+  assert.equal((await lookup("&orderSource=批发")).miniProgramBound, false);
+  assert.equal(checks, 2);
+});
 
 test("membership linking and service transfers require the same sales permission for staff and finance", () => {
   const allowed = person => canServeSalesCustomers(person, (account, module, action) =>

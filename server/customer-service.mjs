@@ -20,6 +20,11 @@ export function isWholesaleCustomer(customer) {
   return customer?.customerType === "B";
 }
 
+// The order form and the locked write must decide from the same two facts.
+export function orderExemptFromMembership(customer, source) {
+  return source === "批发" && isWholesaleCustomer(customer);
+}
+
 // Keep customer ownership outside client-editable customer, order and membership records.
 const schema = `
   CREATE TABLE IF NOT EXISTS customer_service_contacts (
@@ -435,6 +440,11 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
       const listing = (personal || contacts || url.pathname === path) && req.method === "GET";
       const includeAccount = url.searchParams.get("include") === "account";
       const includeVouchers = url.searchParams.get("include") === "vouchers";
+      const orderSource = url.searchParams.get("orderSource");
+      if (orderSource !== null && (orderSource !== "批发" || !listing || url.pathname !== path || includeAccount ||
+          url.searchParams.getAll("orderSource").length !== 1 || url.searchParams.getAll("customerId").length !== 1)) {
+        fail(400, "请选择一个客户档案核对批发订单");
+      }
       if (url.searchParams.has("include") && (!listing || !(includeAccount || includeVouchers) ||
           url.searchParams.getAll("include").length !== 1 || url.searchParams.getAll("customerId").length !== 1)) {
         fail(400, "请选择一个客户档案查看账户信息");
@@ -477,22 +487,28 @@ export function createCustomerServiceHandler({ pool, stateId, refreshAuth, hasPe
         // include transfer reasons, candidates or unrelated customer records.
         const customerId = requiredId(url.searchParams.get("customerId"));
         const customer = customers.get(customerId);
-        if (!customer || ((includeAccount || includeVouchers) && customer.id !== customerId)) fail(409, "客户档案不存在或不唯一，请重新选择");
+        if (!customer || ((includeAccount || includeVouchers || orderSource) && customer.id !== customerId)) fail(409, "客户档案不存在或不唯一，请重新选择");
         const { rows } = await client.query(`SELECT owner_id, owner_name FROM customer_service_owners
           WHERE state_id=$1 AND customer_id=$2`, [stateId, customerId]);
         const bindings = rows.map(row => ({ customerId, ownerId: row.owner_id,
           ownerName: nameOf(people.get(row.owner_id)) || row.owner_name, isMine: row.owner_id === actor.id }));
-        const miniProgramBound = await isBoundForOrder(client, customerId);
+        // Skip membership entirely for an exempt order. Never claim the customer
+        // has a membership, and keep ordinary account lookups unchanged.
+        const wholesaleProfile = isWholesaleCustomer(customer);
+        const exempt = orderExemptFromMembership(customer, orderSource);
+        const miniProgramBound = exempt ? undefined : await isBoundForOrder(client, customerId);
         const vouchers = includeVouchers && canServeSalesCustomers(actor, hasPermission) && (!bindings.length || bindings[0].isMine)
           ? await orderVouchers(client, stateId, customerId) : undefined;
         const accountSummary = includeAccount ? await customerAccountSummary(
           { client, stateId, actor, hasPermission, linkedMembers, readPoints }, customerId, miniProgramBound,
         ) : null;
         await client.query("COMMIT");
-        reply(200, { ok: true, bindings, miniProgramBound,
+        reply(200, { ok: true, bindings,
+          ...(orderSource ? { orderCustomerId: customerId } : {}),
+          ...(orderSource || wholesaleProfile ? { isWholesaleCustomer: wholesaleProfile } : {}),
+          ...(!exempt ? { miniProgramBound } : {}),
           ...(accountSummary ? { accountSummary } : {}),
-          ...(vouchers ? { vouchers } : {}),
-          ...(isWholesaleCustomer(customer) ? { isWholesaleCustomer: true } : {}) });
+          ...(vouchers ? { vouchers } : {}) });
         return true;
       }
       const candidates = new Map();

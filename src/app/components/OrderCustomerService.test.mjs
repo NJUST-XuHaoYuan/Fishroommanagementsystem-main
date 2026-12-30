@@ -75,6 +75,56 @@ test("only a wholesale profile with a wholesale order may proceed without member
   }
 });
 
+test("returning to an order draft rechecks the customer once per resume and stops on close", () => {
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const win = new EventTarget();
+  const visibility = hidden => { doc.hidden = hidden; doc.dispatchEvent(new Event("visibilitychange")); };
+  let checks = 0;
+  const unsubscribe = service.observeOrderResume(() => checks++, doc, win);
+  win.dispatchEvent(new Event("pageshow"));
+  visibility(true);
+  assert.equal(checks, 0);
+  visibility(false);
+  assert.equal(checks, 1);
+  win.dispatchEvent(new Event("pagehide"));
+  visibility(true);
+  win.dispatchEvent(new Event("pageshow"));
+  assert.equal(checks, 1);
+  visibility(false);
+  win.dispatchEvent(new Event("pageshow"));
+  assert.equal(checks, 2);
+  win.dispatchEvent(new Event("pagehide"));
+  win.dispatchEvent(new Event("pageshow"));
+  assert.equal(checks, 3);
+  unsubscribe();
+  visibility(true);
+  visibility(false);
+  win.dispatchEvent(new Event("pagehide"));
+  win.dispatchEvent(new Event("pageshow"));
+  assert.equal(checks, 3);
+});
+
+test("wholesale customer checks reject stale replies and never mislabel the exemption as a membership", () => {
+  const response = { ok: true, orderCustomerId: "customer", bindings: [], isWholesaleCustomer: true, vouchers: [] };
+  const read = fields => lookup(service.readOrderCustomerLookup({ ...response, ...fields }, "customer", false, true));
+  for (const fields of [{ orderCustomerId: "previous" }, { orderCustomerId: undefined },
+    { isWholesaleCustomer: "true" }, { isWholesaleCustomer: undefined, miniProgramBound: false }]) {
+    assert.throws(() => read(fields), /重新核对/);
+  }
+  const render = data => renderToStaticMarkup(createElement(service.OrderCustomerMembership, {
+    service: data, wholesaleSource: true, review: createElement("button", {}, "会员关联"),
+  }));
+  const wholesale = read({});
+  assert.equal(service.orderMembershipBlock(wholesale, true), "");
+  assert.match(service.orderMembershipBlock(wholesale, false), /未能核实/);
+  assert.match(render(wholesale), /无需绑定小程序/);
+  assert.doesNotMatch(render(wholesale), /已绑定小程序|会员关联|重新核对/);
+  assert.doesNotMatch(render({ ...wholesale, loading: true }), /小程序/);
+  assert.doesNotMatch(render({ ...wholesale, error: "请求失败" }), /小程序/);
+  assert.match(render(read({ isWholesaleCustomer: false, miniProgramBound: false })), /未标为 B 端/);
+  assert.match(render(read({ isWholesaleCustomer: false, miniProgramBound: true })), /已绑定小程序/);
+});
+
 test("non-wholesale profiles need an explicit mini-program binding even without an owner", () => {
   for (const bindings of [[], [{ ...binding, miniProgramBound: true }]]) {
     const read = fields => lookup(service.readOrderCustomerLookup({ ok: true, bindings, ...fields }, "customer"));

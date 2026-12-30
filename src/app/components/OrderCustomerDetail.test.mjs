@@ -24,8 +24,8 @@ before(async () => {
       load(id) {
         if (id === "\0lookup") return `
           import { readOrderCustomerLookup } from "/src/app/components/OrderCustomerService.tsx";
-          export const useOrderCustomerService = (id, scope, include) =>
-            readOrderCustomerLookup(${JSON.stringify(response)}, id, include);`;
+          export const useOrderCustomerService = (id, scope, options) =>
+            readOrderCustomerLookup(${JSON.stringify(response)}, id, options.include === "account");`;
       },
     }],
   });

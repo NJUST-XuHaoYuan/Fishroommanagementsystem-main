@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { CheckCircle, LockKeyhole } from "lucide-react";
+import type { CustomerType } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { Button } from "./ui/button";
@@ -17,6 +18,11 @@ type AccountSummary = {
 type CustomerService = { vouchers?: OrderVoucher[]; accountSummary?: AccountSummary; owner: ServiceOwner | null; miniProgramBound?: boolean; isWholesaleCustomer?: boolean };
 type Snapshot = CustomerService & { key: string; error: string };
 type Lookup = CustomerService & { loading: boolean; error: string; retry: () => void };
+type LookupOptions = {
+  include?: "account" | "vouchers";
+  orderSource?: string;
+  customerType?: CustomerType;
+};
 
 export function readCustomerService(result: unknown, customerId: string): ServiceOwner | null {
   const data = result as { ok?: boolean; bindings?: (ServiceOwner & { customerId: string })[] } | null;
@@ -35,9 +41,15 @@ function isNonnegativeInteger(value: unknown) {
 }
 
 // The membership belongs to the customer, including legacy customers without an owner.
-export function readOrderCustomerLookup(result: unknown, customerId: string, includeAccount = false): CustomerService {
+export function readOrderCustomerLookup(result: unknown, customerId: string, includeAccount = false, wholesaleOrder = false): CustomerService {
   const owner = readCustomerService(result, customerId);
-  const { miniProgramBound, isWholesaleCustomer } = result as { miniProgramBound?: unknown; isWholesaleCustomer?: unknown };
+  const { miniProgramBound, isWholesaleCustomer, orderCustomerId } = result as {
+    miniProgramBound?: unknown; isWholesaleCustomer?: unknown; orderCustomerId?: unknown;
+  };
+  // A stale generic response must not be interpreted as a retail profile.
+  if (wholesaleOrder && (orderCustomerId !== customerId || typeof isWholesaleCustomer !== "boolean")) {
+    throw new Error("未能确认当前客户的批发资格，请重新核对。");
+  }
   const service: CustomerService = { owner, miniProgramBound: typeof miniProgramBound === "boolean" ? miniProgramBound : undefined,
     isWholesaleCustomer: isWholesaleCustomer === true };
   const { vouchers } = result as { vouchers?: OrderVoucher[] };
@@ -65,12 +77,39 @@ export function readOrderCustomerLookup(result: unknown, customerId: string, inc
   return { ...service, accountSummary };
 }
 
-/** Only fetch when selecting a customer. Unchanged historical links keep the order's original owner. */
-export function useOrderCustomerService(customerId: string, scope: string, includeAccount = false, includeVouchers = false): Lookup {
+// Tab switches and back/forward cache restores can emit both events for one return.
+export function observeOrderResume(onResume: () => void, doc = document, win = window) {
+  let backgrounded = doc.hidden;
+  const suspend = () => { backgrounded = true; };
+  const resume = () => {
+    if (doc.hidden) return suspend();
+    if (!backgrounded) return;
+    backgrounded = false;
+    onResume();
+  };
+  doc.addEventListener("visibilitychange", resume);
+  win.addEventListener("pagehide", suspend);
+  win.addEventListener("pageshow", resume);
+  return () => {
+    doc.removeEventListener("visibilitychange", resume);
+    win.removeEventListener("pagehide", suspend);
+    win.removeEventListener("pageshow", resume);
+  };
+}
+
+export function useOrderCustomerService(customerId: string, scope: string, { include, orderSource, customerType }: LookupOptions = {}): Lookup {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [revision, setRevision] = useState(0);
   const sessionKey = captureNewCustomerSession()?.key;
-  const key = JSON.stringify([customerId, scope, sessionKey, revision, includeAccount, includeVouchers]);
+  const wholesaleOrder = orderSource === "批发";
+  // A local profile change only invalidates the lookup. Eligibility is always
+  // established by the server, including when the picker still has old data.
+  const key = JSON.stringify([customerId, scope, sessionKey, revision, include, orderSource, customerType]);
+  useEffect(() => {
+    if (!customerId || !orderSource || !sessionKey) return;
+    // Mobile browsers may freeze a draft while the customer is edited elsewhere.
+    return observeOrderResume(() => setRevision(value => value + 1));
+  }, [customerId, orderSource, sessionKey]);
   useEffect(() => {
     setSnapshot(null);
     if (!customerId || !sessionKey) return;
@@ -84,20 +123,23 @@ export function useOrderCustomerService(customerId: string, scope: string, inclu
     }, 15000);
     void (async () => {
       try {
-        const response = await fetch(`/api/customers/service-owners?customerId=${encodeURIComponent(customerId)}${includeAccount ? "&include=account" : includeVouchers ? "&include=vouchers" : ""}`, {
+        const params = new URLSearchParams({ customerId });
+        if (include) params.set("include", include);
+        if (wholesaleOrder) params.set("orderSource", "批发");
+        const response = await fetch(`/api/customers/service-owners?${params}`, {
           headers: authJsonHeaders(), cache: "no-store", signal: controller.signal,
         });
         const result = await response.json().catch(() => null);
         if (!current()) return;
         if (!response.ok) throw new Error(result?.error || "无法核对客服，请重试。");
-        setSnapshot({ key, ...readOrderCustomerLookup(result, customerId, includeAccount), error: "" });
+        setSnapshot({ key, ...readOrderCustomerLookup(result, customerId, include === "account", wholesaleOrder), error: "" });
       } catch (error) {
         if (current()) setSnapshot({ key, owner: null, error: error instanceof Error && !(error instanceof TypeError)
           ? error.message : "无法核对客服，请检查网络后重试。" });
       } finally { window.clearTimeout(timeout); }
     })();
     return () => { window.clearTimeout(timeout); controller.abort(); };
-  }, [key, customerId, sessionKey, includeAccount, includeVouchers]);
+  }, [key, customerId, sessionKey, include, wholesaleOrder]);
   const matching = snapshot?.key === key ? snapshot : null;
   return {
     loading: Boolean(customerId && sessionKey && !matching),
@@ -113,10 +155,15 @@ export function useOrderCustomerService(customerId: string, scope: string, inclu
 
 /** Check creation and changes to the wholesale exemption without blocking unrelated edits. */
 export function orderMembershipBlock(service: Lookup, wholesaleSource = false) {
-  if (service.loading) return "正在核对小程序绑定…";
+  if (service.loading) return wholesaleSource ? "正在核对客户档案…" : "正在核对小程序绑定…";
   if (!service.error && wholesaleSource && service.isWholesaleCustomer === true) return "";
-  if (service.error || typeof service.miniProgramBound !== "boolean") return "未能核实小程序绑定，暂不能建单。";
-  return service.miniProgramBound ? "" : "该客户尚未绑定小程序，暂不能建单。";
+  if (service.error || typeof service.miniProgramBound !== "boolean") {
+    return wholesaleSource ? "未能核实客户档案，请重新核对。" : "未能核实小程序绑定，暂不能建单。";
+  }
+  if (service.miniProgramBound) return "";
+  return wholesaleSource
+    ? "该档案未标为 B 端，且尚未绑定小程序。仅 B 端客户下批发单可免绑。"
+    : "该客户尚未绑定小程序，暂不能建单。";
 }
 
 export function OrderCustomerMembership({ service, wholesaleSource = false, review }: { service: Lookup; wholesaleSource?: boolean; review?: ReactNode }) {

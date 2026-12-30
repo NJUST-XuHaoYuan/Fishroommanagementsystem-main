@@ -17,7 +17,7 @@ import { pipeline } from "node:stream/promises";
 import { createBrotliCompress, createGzip, constants as zlibConstants } from "node:zlib";
 import pg from "pg";
 import COS from "cos-nodejs-sdk-v5";
-import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, isWholesaleCustomer, miniServiceContact } from "./customer-service.mjs";
+import { bindCreatedCustomers, canServeSalesCustomers, ensureCustomerOrderOwner, createCustomerServiceHandler, initializeCustomerService, orderExemptFromMembership, miniServiceContact } from "./customer-service.mjs";
 import { createMiniProgramAuth } from "./miniprogram-auth.mjs";
 import { createMiniProfile, PROFILE_FIELDS } from "./mini-profile.mjs";
 import { createStoredValueHandler, hasStoredValueHistory, assertNoPendingStoredValueOrder, STORED_VALUE_SCHEMA } from "./customer-stored-value.mjs";
@@ -6402,7 +6402,8 @@ function paymentMethodAllowedForOrderSource(method, source) {
 // with profile edits and membership relinking. A tag alone never grants a waiver.
 async function requireOrderMembership(client, state, order) {
   if (!order.customerId) return; // Platform order with a validated order number.
-  if (order.source === "批发" && isWholesaleCustomer(state.customers.find(row => String(row?.id ?? "") === order.customerId))) return;
+  const customer = order.source === "批发" ? state.customers.find(row => String(row?.id ?? "") === order.customerId) : undefined;
+  if (orderExemptFromMembership(customer, order.source)) return;
   if (!await miniMemberships.isBoundForOrder(client, order.customerId)) {
     throw httpError(409, "该客户尚未绑定小程序，请完成小程序会员关联后再建单。", "ORDER_MINI_MEMBERSHIP_REQUIRED");
   }
