@@ -19,6 +19,10 @@ import {
   OperationLogsView,
   PersonalCenterView,
   PublicCatalogPage,
+  PaymentMethodsView,
+  ShippingCarriersView,
+  WaterQualitySettingsView,
+  CategorySettingsView,
   ViewBoundary,
   preloadView,
 } from "./viewModules";
@@ -36,11 +40,7 @@ import { normalizePickupShipment } from "./utils/normalizePickupShipment";
 import { useIsMobile } from "./components/ui/use-mobile";
 import { retainNewerWholesaleOrderTags } from "./components/OrderWholesaleTag";
 import { retainNewerOwnerAssignments } from "./utils/orderOwnerAssignment";
-import { PaymentMethodsView } from "./components/PaymentMethodsView";
-import { ShippingCarriersView } from "./components/ShippingCarriersView";
-import { WaterQualitySettingsView } from "./components/WaterQualitySettingsView";
 import { mergeWaterQualityRecordSave, type WaterQualityRecordSaveChange } from "./store";
-import { CategorySettingsView } from "./components/CategorySettingsView";
 import { createNotificationReadingState } from "./utils/notificationReadingPosition";
 import { Toaster } from "./components/ui/sonner";
 import { normalizePermissions, permissionStateForUser } from "./utils/permissions";

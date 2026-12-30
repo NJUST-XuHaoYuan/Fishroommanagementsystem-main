@@ -15,6 +15,7 @@ const useWebKit = process.argv.includes("--webkit");
 const button = (page, name) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
 const proofPath = "/api/orders/payment-proof/detail";
 const failures = [];
+const requests = new WeakMap();
 function seed(state) {
   const template = paymentProofFixture().state;
   state.systemSettings = template.systemSettings;
@@ -33,7 +34,10 @@ function seed(state) {
   state.shipments = [{ id:"shipped",orderId:"order0",siteId:"nanjing",status:"delivered",shipMethod:"express",
     itemStockIds:["fish0"],carrier:"顺丰",shipDate:date }];
   delete state.logs;
-  state.lossRecords = []; state.operationLogs = []; state.notifications = [];
+  state.lossRecords = []; state.operationLogs = [];
+  state.notifications = [{ id:"proof-notice", type:"payment_proof", status:"completed", notificationRole:"requester",
+    recipientUsername:"member0", siteId:"nanjing", orderId:"order1", orderNo:"QA-001",
+    title:"付款凭证测试通知", message:"核对审批结果", readAt:"", createdAt:date+"T00:15:00+08:00" }];
 }
 
 async function login(browser, url, uid, phone = false) {
@@ -42,6 +46,9 @@ async function login(browser, url, uid, phone = false) {
     timezoneId:"Asia/Shanghai", locale:"zh-CN",
   });
   const p = await context.newPage();
+  const paths = [];
+  requests.set(p, paths);
+  p.on("request", request => paths.push(new URL(request.url()).pathname));
   p.setDefaultTimeout(8000);
   p.on("pageerror", e => failures.push(e.message));
   p.on("response", r => {
@@ -59,6 +66,58 @@ async function login(browser, url, uid, phone = false) {
 async function visit(p, name, phone = false) {
   if (phone) await button(p,"打开菜单").click();
   await button(p,name).click();
+}
+
+async function notifications(p) {
+  const paths = requests.get(p);
+  const badge = p.getByLabel("1 条未读站内信").first();
+  await badge.waitFor();
+  assert.ok(!paths.some(path => /\/(PaymentMethodsView|CategorySettingsView|ShippingCarriersView|WaterQualitySettingsView)-/.test(path)));
+  assert.equal(paths.filter(path => path === "/api/notifications").length, 1);
+  await visit(p,/^站内信中心/);
+  await button(p,"查看付款凭证").waitFor();
+  assert.ok(!paths.some(path => path === proofPath || /\/(OrderPaymentProofPanel|NewCustomerApprovalPanel|OrderOwnerAssignment)-/.test(path)));
+  let resume;
+  const downloading = new Promise(resolve => { resume = resolve; });
+  await p.route("**/assets/OrderPaymentProofPanel-*.js", async route => { await downloading; await route.continue(); });
+  const read = p.waitForResponse(r => new URL(r.url()).pathname === "/api/notifications/read");
+  await button(p,"查看付款凭证").click();
+  assert.equal((await read).status(),200);
+  const dialog = p.getByRole("dialog");
+  try {
+    await dialog.getByText("正在加载详情…").waitFor();
+    assert.ok(!paths.includes(proofPath));
+  } finally { resume(); }
+  await dialog.getByText(/尚未上传付款凭证/).waitFor();
+  assert.equal(paths.filter(path => path === proofPath).length, 1);
+  assert.equal(await button(dialog,"登记收款").count(),0);
+  await p.keyboard.press("Escape");
+  await dialog.waitFor({state:"hidden"});
+  await badge.waitFor({state:"hidden"});
+  console.log("PASS unread badge, inbox, on-demand proof detail and read receipt");
+}
+
+async function staleInbox(p) {
+  await visit(p,/^站内信中心/,true);
+  await p.route("**/assets/OrderPaymentProofPanel-*.js", route => route.abort());
+  await button(p,"查看付款凭证").click();
+  const dialog = p.getByRole("dialog");
+  await dialog.getByText(/页面资源加载失败/).waitFor();
+  await button(dialog,"关闭弹窗").click();
+  await dialog.waitFor({state:"hidden"});
+  await button(p,"查看付款凭证").waitFor();
+  assert.ok(!requests.get(p).includes(proofPath));
+  await p.unroute("**/assets/OrderPaymentProofPanel-*.js");
+  await button(p,"查看付款凭证").click();
+  const refreshed = p.waitForEvent("domcontentloaded");
+  await button(dialog,"刷新页面").click();
+  await refreshed;
+  await button(p,"打开菜单").waitFor();
+  await visit(p,/^站内信中心/,true);
+  await button(p,"查看付款凭证").click();
+  await dialog.getByText(/尚未上传付款凭证/).waitFor();
+  assert.equal(requests.get(p).filter(path => path === proofPath).length, 1);
+  console.log("PASS mobile missing detail asset, inbox preserved, manual refresh restored the panel");
 }
 
 async function inventory(p) {
@@ -230,6 +289,8 @@ try {
     try { await fn(p,uid,phone); assert.deepEqual(failures,[]); }
     finally { await p.context().close(); }
   };
+  await run(0,false,notifications);
+  await run(0,true,staleInbox);
   await run(0,false,inventory);
   await run(0,true,maintenance);
   for (const uid of [0,1,2,3]) await run(uid,uid===1 || uid===3,cashier);

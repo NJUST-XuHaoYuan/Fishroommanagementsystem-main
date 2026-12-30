@@ -1,9 +1,11 @@
 import { Clock3, History, ShieldCheck, XCircle } from "lucide-react";
 import type { Order } from "../store";
-import type {
-  NewCustomerApprovalDetail,
-  NewCustomerApprovalRecord,
-  NewCustomerApprovalStatus,
+import {
+  mergeNewCustomerApproval,
+  type OrderNewCustomerApprovalFields,
+  type NewCustomerApprovalDetail,
+  type NewCustomerApprovalRecord,
+  type NewCustomerApprovalStatus,
 } from "../utils/notificationCenter";
 import {
   NewCustomerApprovalPanel,
@@ -11,10 +13,7 @@ import {
 } from "./NewCustomerApprovalPanel";
 import { Badge } from "./ui/badge";
 
-export type OrderNewCustomerApprovalFields = {
-  id: string;
-  newCustomerApproval?: NewCustomerApprovalRecord | null;
-};
+export { mergeNewCustomerApproval, type OrderNewCustomerApprovalFields };
 
 type LegacyAcquisitionOrderFields = {
   id: string;
@@ -25,20 +24,6 @@ type LegacyAcquisitionOrderFields = {
 };
 
 type AcquisitionOrderFields = OrderNewCustomerApprovalFields & LegacyAcquisitionOrderFields;
-
-/** Merge only approval metadata; a response cannot overwrite current order edits or reinsert a missing order. */
-export function mergeNewCustomerApproval<T extends OrderNewCustomerApprovalFields>(
-  orders: T[],
-  incoming: OrderNewCustomerApprovalFields
-): T[] {
-  return orders.map((order) => {
-    if (order.id !== incoming.id || !Object.prototype.hasOwnProperty.call(incoming, "newCustomerApproval")) return order;
-    const currentVersion = Number(order.newCustomerApproval?.version ?? -1);
-    const incomingVersion = Number(incoming.newCustomerApproval?.version ?? -1);
-    if (Number.isFinite(currentVersion) && Number.isFinite(incomingVersion) && currentVersion > incomingVersion) return order;
-    return { ...order, newCustomerApproval: incoming.newCustomerApproval };
-  });
-}
 
 /** Backward-compatible alias that also preserves the old, non-paying history marker. */
 export function mergeAcquisitionOrderTags<T extends AcquisitionOrderFields>(

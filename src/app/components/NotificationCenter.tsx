@@ -1,5 +1,5 @@
 import { usePermission } from "../utils/permissions";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Boxes,
@@ -30,9 +30,14 @@ import {
   type StockPriceMode,
 } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
-import { OrderPaymentProofPanel } from "./OrderPaymentProofPanel";
+import {
+  NoticePaymentProof as OrderPaymentProofPanel,
+  NoticeOwnerAssignment as OrderOwnerAssignmentPanel,
+  NoticeNewCustomer as NewCustomerApprovalPanel,
+} from "../viewModules";
 import {
   createLatestRequestCoordinator,
+  mergeNewCustomerApproval,
   projectStockChangeItems,
   profileApprovalActionReady,
   profileApprovalDetailsReady,
@@ -45,16 +50,11 @@ import {
   type NewCustomerApprovalDetail,
   type StockApprovalComparableItem,
 } from "../utils/notificationCenter";
-import {
-  NewCustomerApprovalPanel,
-  type NewCustomerApprovalUpdatedOrder,
-} from "./NewCustomerApprovalPanel";
+import type { NewCustomerApprovalUpdatedOrder } from "./NewCustomerApprovalPanel";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent, type NewCustomerSession } from "../utils/newCustomerEvidence";
 import { CustomerApprovalNotice, customerApprovalLabel } from "./CustomerApprovalNotice";
 import { REST_NOTICE, ScheduleApprovalNotice } from "./ScheduleApprovalNotice";
-import { OrderOwnerAssignmentPanel } from "./OrderOwnerAssignment";
 import { mergeOwnerAssignmentForSession } from "../utils/orderOwnerAssignment";
-import { mergeNewCustomerApproval } from "./OrderAcquisitionTag";
 import { mergeNewCustomerLink } from "../utils/newCustomerLink";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -574,6 +574,8 @@ export function NotificationNavBadge({ unreadCount }: { unreadCount: number }) {
     </span>
   );
 }
+
+const detailLoading = <p className="py-4 text-sm text-muted-foreground" role="status">正在加载详情…</p>;
 
 type NotificationCenterProps = {
   onOpenOrder: (orderId: string, siteId?: string) => void;
@@ -1454,8 +1456,10 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
       <Dialog open={!!proofNotification} onOpenChange={nextOpen => { if (!nextOpen) setProofNotification(null); }}>
         <DialogContent onCloseAutoFocus={reading.onCloseAutoFocus} className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader><DialogTitle>付款凭证 · {proofNotification?.orderNo || "订单"}</DialogTitle><DialogDescription>此处查看凭证与核验结果，{financeOnDesktopOnly ? "核验请在电脑端财务管理办理。" : "核验操作请前往财务管理。"}</DialogDescription></DialogHeader>
-          {proofNotification?.orderId && <OrderPaymentProofPanel key={`notice-proof:${proofNotification.orderId}:${state.user?.username}`} orderId={proofNotification.orderId}
-            allowSubmit={false} />}
+          {proofNotification?.orderId && <Suspense fallback={detailLoading}>
+            <OrderPaymentProofPanel key={`notice-proof:${proofNotification.orderId}:${state.user?.username}`} orderId={proofNotification.orderId}
+              allowSubmit={false} />
+          </Suspense>}
           {proofNotification?.orderId && financePermission.canUpdate && !financeOnDesktopOnly && onOpenFinance && <DialogFooter>
             <Button type="button" className="min-h-11" onClick={() => {
               onOpenFinance(proofNotification.orderId!, proofNotification.siteId);
@@ -1486,10 +1490,12 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
           <DialogHeader><DialogTitle className="break-words">负责人转交 · {selectedOwnerAssignment?.orderNo || "订单"}</DialogTitle><DialogDescription>请核对原负责人、接收人和转交状态。</DialogDescription></DialogHeader>
           {selectedOwnerAssignment?.orderId && <>
             <Button type="button" variant="outline" className="!min-h-[44px] w-fit" onClick={() => { openOrder(selectedOwnerAssignment); setSelectedOwnerAssignment(null); }}><ExternalLink className="size-4" />查看订单</Button>
-            <OrderOwnerAssignmentPanel orderId={selectedOwnerAssignment.orderId} requestId={selectedOwnerAssignment.ownerAssignmentRequestId} viewer={state.user}
-              customerLinked={Boolean(state.orders.find(order => order.id === selectedOwnerAssignment.orderId)?.customerId)}
-              onOrderUpdated={(updated, session) => setState(current => mergeOwnerAssignmentForSession(current, updated, session))}
-              onChanged={() => { void loadNotifications(true); }} />
+            <Suspense fallback={detailLoading}>
+              <OrderOwnerAssignmentPanel orderId={selectedOwnerAssignment.orderId} requestId={selectedOwnerAssignment.ownerAssignmentRequestId} viewer={state.user}
+                customerLinked={Boolean(state.orders.find(order => order.id === selectedOwnerAssignment.orderId)?.customerId)}
+                onOrderUpdated={(updated, session) => setState(current => mergeOwnerAssignmentForSession(current, updated, session))}
+                onChanged={() => { void loadNotifications(true); }} />
+            </Suspense>
           </>}
         </DialogContent>
       </Dialog>
@@ -1505,14 +1511,16 @@ function NotificationCenterContent({ onOpenOrder, onOpenFinance, financeOnDeskto
             </DialogDescription>
           </DialogHeader>
           {selectedNewCustomerApproval?.orderId && (
-            <NewCustomerApprovalPanel
-              orderId={selectedNewCustomerApproval.orderId}
-              notificationId={selectedNewCustomerApproval.id}
-              approvalRequestId={selectedNewCustomerApproval.approvalRequestId}
-              onOrderUpdated={applyNewCustomerOrder}
-              onCustomerLinked={(change, session) => setState(current => mergeNewCustomerLink(current, change, session))}
-              onChanged={() => finishNewCustomerApproval()}
-            />
+            <Suspense fallback={detailLoading}>
+              <NewCustomerApprovalPanel
+                orderId={selectedNewCustomerApproval.orderId}
+                notificationId={selectedNewCustomerApproval.id}
+                approvalRequestId={selectedNewCustomerApproval.approvalRequestId}
+                onOrderUpdated={applyNewCustomerOrder}
+                onCustomerLinked={(change, session) => setState(current => mergeNewCustomerLink(current, change, session))}
+                onChanged={() => finishNewCustomerApproval()}
+              />
+            </Suspense>
           )}
         </DialogContent>
       </Dialog>

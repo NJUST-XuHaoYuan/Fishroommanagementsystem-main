@@ -34,6 +34,25 @@ export type NewCustomerApprovalRecord = {
   evidenceAttachments?: NewCustomerEvidenceAttachment[];
 };
 
+export type OrderNewCustomerApprovalFields = {
+  id: string;
+  newCustomerApproval?: NewCustomerApprovalRecord | null;
+};
+
+/** Merge only approval metadata; a response cannot overwrite current order edits or reinsert a missing order. */
+export function mergeNewCustomerApproval<T extends OrderNewCustomerApprovalFields>(
+  orders: T[],
+  incoming: OrderNewCustomerApprovalFields
+): T[] {
+  return orders.map((order) => {
+    if (order.id !== incoming.id || !Object.prototype.hasOwnProperty.call(incoming, "newCustomerApproval")) return order;
+    const currentVersion = Number(order.newCustomerApproval?.version ?? -1);
+    const incomingVersion = Number(incoming.newCustomerApproval?.version ?? -1);
+    if (Number.isFinite(currentVersion) && Number.isFinite(incomingVersion) && currentVersion > incomingVersion) return order;
+    return { ...order, newCustomerApproval: incoming.newCustomerApproval };
+  });
+}
+
 export type NewCustomerApprovalDetail = {
   isWholesaleOrder?: boolean;
   ok?: boolean;
