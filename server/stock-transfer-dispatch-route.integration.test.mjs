@@ -2,7 +2,7 @@ import { writePackingMedia } from "./test-support/packing-media.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
-import { stockTransferFixture, TRANSFER_TEST_PASSWORD } from "./test-support/stock-transfer-fixture.mjs";
+import { stockTransferFixture, testTransferRoute, TRANSFER_TEST_PASSWORD } from "./test-support/stock-transfer-fixture.mjs";
 
 const ok = (r) => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const bad = (r, status = 409) => assert.equal(r.response.status, status, JSON.stringify(r.body));
@@ -19,9 +19,9 @@ async function setup(t, customize = () => {}) {
   const tokens = {};
   for (const name of ["pricing-admin", "pricing-editor", "receiver", "dual-editor"]) tokens[name] = await s.login(name, TRANSFER_TEST_PASSWORD);
   const write = (path, body, user = "pricing-admin") => s.request(path, { body, token: tokens[user] });
-  const issue = async (ids = ["moved-fish"]) => {
+  const issue = async (ids = ["moved-fish"], destination) => {
     const state = await s.readPersistedState();
-    return write("/api/maintenance/save", { mode: "transferIssue", itemIds: ids, clientMutationId: `dispatch-${++seq}`,
+    return write("/api/maintenance/save", { mode: "transferIssue", ...testTransferRoute(fish(state, ids[0]).siteId, destination), itemIds: ids, clientMutationId: `dispatch-${++seq}`,
       expectedItems: ids.map((id) => ({ id, subTankId: fish(state, id).subTankId, status: fish(state, id).status,
         lost: Boolean(fish(state, id).lost), tankTransferId: fish(state, id).tankTransfer?.id ?? "" })) });
   };
@@ -121,7 +121,7 @@ test("delete, generic shipment mutation and system timeline edits cannot bypass 
 });
 
 test("recent history persists separate cycles, respects authorized related sites and keeps active endpoint unchanged", async (t) => {
-  const s = await setup(t); ok(await s.issue(["unrelated-fish"]));
+  const s = await setup(t); ok(await s.issue(["unrelated-fish"], "nanjing"));
   const issued = fish(await s.readPersistedState(), "unrelated-fish");
   ok(await s.write("/api/maintenance/save", { mode: "transferReceive", targetSubTankId: "tank-n2", clientMutationId: `receive-${++seq}`,
     items: [{ stockItemId: issued.id, transferId: issued.tankTransfer.id }] }));

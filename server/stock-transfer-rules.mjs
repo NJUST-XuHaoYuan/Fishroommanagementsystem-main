@@ -16,6 +16,10 @@ export function stockTransferConcurrencySnapshot(item = {}) {
   if (!transfer || typeof transfer !== "object" || Array.isArray(transfer)) return null;
   return {
     id: id(transfer.id),
+    ...(transfer.plannedSiteId ? { plannedSiteId: id(transfer.plannedSiteId) } : {}),
+    ...(transfer.plannedSiteName ? { plannedSiteName: String(transfer.plannedSiteName).trim() } : {}),
+    ...(transfer.slipNo ? { slipNo: id(transfer.slipNo) } : {}),
+    ...(transfer.toSiteName ? { toSiteName: String(transfer.toSiteName).trim() } : {}),
     status: String(transfer.status ?? "").trim(),
     issuedAt: String(transfer.issuedAt ?? "").trim(),
     issuedBy: String(transfer.issuedBy ?? "").trim(),

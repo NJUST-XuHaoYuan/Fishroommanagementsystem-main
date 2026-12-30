@@ -1,3 +1,4 @@
+import { testTransferRoute } from "./test-support/stock-transfer-fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -79,7 +80,7 @@ test("a move after opening fulfillment rejects stale location snapshots and hidd
   const original = (await s.readPersistedState()).stock.find((item) => item.id === "moved-fish");
   const staleLocations = locations([original]);
   const moved = await s.request("/api/maintenance/save", { token: s.tokens.admin, body: {
-    mode: "transferIssue", clientMutationId: "cross-site-after-open", itemIds: [original.id], expectedItems: [{ ...maintenanceExpectedStockSnapshot(original), tankTransferId: "" }],
+    mode: "transferIssue", ...testTransferRoute(), clientMutationId: "cross-site-after-open", itemIds: [original.id], expectedItems: [{ ...maintenanceExpectedStockSnapshot(original), tankTransferId: "" }],
     moveNotes: "弹窗打开后调拨",
   } }); ok(moved);
   const received = await s.request("/api/maintenance/save", { token: s.tokens.admin, body: {

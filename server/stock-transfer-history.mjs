@@ -36,6 +36,8 @@ export function recentStockTransferItems(state = {}, { visibleSiteIds = [], now 
     const product = products.get(text(item?.productId)) ?? {};
     return [{
       stockItemId: text(record.stockItemId), transferId: text(record.transferId),
+      ...(record.slipNo ? { slipNo: text(record.slipNo) } : {}),
+      ...(record.plannedSiteId ? { plannedSiteId: text(record.plannedSiteId), plannedSiteName: text(record.plannedSiteName) } : {}),
       productId: text(item?.productId), productName: text(product.name) || "商品已删除",
       size: text(product.size), origin: text(product.origin), imageUrl: text(product.imageUrl),
       code: text(item?.code), status: text(item?.status), sold: Boolean(item?.sold),

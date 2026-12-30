@@ -87,7 +87,7 @@ export function ShipDialog({
   const [transferSnapshots, setTransferSnapshots] = useState<OutboundTransferSnapshots>({});
   const [dispatchSiteId, setDispatchSiteId] = useState("");
   const [confirmedTransferKey, setConfirmedTransferKey] = useState("");
-  const dispatchSites = state.user ? visibleSitesForUser(state.user, state) : [];
+  const allowedSites = state.user ? visibleSitesForUser(state.user, state) : [];
   const shipMethod: "express" | "pickup" = pickupOnly ? "pickup" : "express";
   const shippingFeeMode = orderShippingFeeMode(order);
 
@@ -127,6 +127,8 @@ export function ShipDialog({
 
   const selectedTransferItems = [...selectedIds].filter((id) => transferSnapshots[id])
     .map((stockItemId) => ({ stockItemId, transferId: transferSnapshots[stockItemId] }));
+  const destinations = new Set(selectedTransferItems.map(({stockItemId}) => getStockTransfer?.(stockItemId)?.plannedSiteId).filter(Boolean));
+  const dispatchSites = allowedSites.filter(site => !destinations.size || (destinations.size === 1 && destinations.has(site.id)));
   const transferConfirmationKey = outboundTransferConfirmationKey([...selectedIds], transferSnapshots, dispatchSiteId);
   const transferConfirmed = confirmedTransferKey === transferConfirmationKey;
   const nextField = selectedIds.size === 0 ? { id: "outbound-items", label: "去选商品" }
@@ -266,7 +268,7 @@ export function ShipDialog({
                       </div>
                       <div className="break-all text-xs font-medium text-primary">{item.code ? "鱼号 " + item.code : "库存 " + item.stockItemId}</div>
                       <div className="text-xs text-muted-foreground">{item.tankName}</div>
-                      {item.inTransfer && <div className="text-xs font-medium text-amber-700">移缸在途 · 需确认直接出库</div>}
+                      {item.inTransfer && <div className="text-xs font-medium text-amber-700">移缸在途{getStockTransfer?.(item.stockItemId)?.plannedSiteName && ` → ${getStockTransfer(item.stockItemId)?.plannedSiteName}`} · 需确认直接出库</div>}
                     </div>
                     <div className="text-sm text-right shrink-0">¥{item.price.toFixed(2)}</div>
                   </button>
@@ -290,7 +292,7 @@ export function ShipDialog({
                   <SelectTrigger id="transfer-dispatch-site" className="min-h-11 bg-background"><SelectValue placeholder="请选择鱼当前实际发货的场地" /></SelectTrigger>
                   <SelectContent>{dispatchSites.map((site) => <SelectItem key={site.id} value={site.id}>{site.name}</SelectItem>)}</SelectContent>
                 </Select>
-                {dispatchSites.length === 0 && <p role="alert" className="text-xs text-red-700">当前账号没有可操作的发货场地，请联系管理员。</p>}
+                {dispatchSites.length === 0 && <p role="alert" className="text-xs text-red-700">{destinations.size > 1 ? "勾选的鱼目的场地不同，请分批出库。" : "当前账号没有可操作的发货场地，请联系管理员。"}</p>}
               </div>
               <Label htmlFor="confirm-transfer-dispatch" className="flex min-h-11 cursor-pointer items-start gap-2 py-2 text-sm leading-relaxed text-amber-950">
                 <Checkbox id="confirm-transfer-dispatch" className="mt-1 shrink-0" disabled={saving || !dispatchSiteId}

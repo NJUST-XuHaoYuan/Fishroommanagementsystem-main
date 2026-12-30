@@ -197,6 +197,10 @@ export type StockPriceMode = "product" | "manual" | "legacy";
 
 /** Latest transfer snapshot; the full issue/receipt/dispatch history lives in bioRecords. */
 export type StockTankTransfer = {
+  slipNo?: string;
+  plannedSiteId?: string;
+  plannedSiteName?: string;
+  toSiteName?: string;
   id: string;
   status: "in_transit" | "received" | "dispatched";
   issuedAt: string;
@@ -220,6 +224,9 @@ export type StockTankTransfer = {
 
 /** Safe cross-site projection, not a StockItem or an order/customer record. */
 export type StockTransferListItem = {
+  slipNo?: string;
+  plannedSiteId?: string;
+  plannedSiteName?: string;
   stockItemId: string;
   transferId: string;
   productId: string;
@@ -398,6 +405,7 @@ export type BioRecordSaveResult = {
 };
 
 export type MaintenanceSaveResult = {
+  transferSlipNo?: string;
   ok: boolean;
   lossRecord?: StockLossRecord;
   error?: string;
@@ -418,6 +426,8 @@ export type MaintenanceStockExpectedSnapshot = Pick<
 export type MaintenanceSaveChange =
   | {
       mode: "transferIssue";
+      plannedSiteId: string;
+      transferPhotoIds?: string[];
       clientMutationId: string;
       itemIds: string[];
       expectedItems: MaintenanceStockExpectedSnapshot[];

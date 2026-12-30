@@ -604,7 +604,7 @@ test("loss ends bucket occupancy with audit and later inventory restoration does
 
 test("transfer issue releases the bucket and receipt does not revive treatment", async t => {
   const s = await setup(t); ok(await s.start()); let fish = byId(await s.readPersistedState());
-  ok(await s.post("/api/maintenance/save", { mode: "transferIssue", itemIds: [fish.id], expectedItems: [maintenanceExpectedStockSnapshot(fish)],
+  ok(await s.post("/api/maintenance/save", { mode: "transferIssue", plannedSiteId: "nanjing", itemIds: [fish.id], expectedItems: [maintenanceExpectedStockSnapshot(fish)],
     clientMutationId: "offtank-transfer", moveNotes: "换缸测试" }));
   let state = await s.readPersistedState(); fish = byId(state);
   assert.equal(fish.tankTransfer.status, "in_transit"); assert.equal(fish.offTankTreatment, null);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
-import { stockTransferFixture, TRANSFER_TEST_PASSWORD } from "./test-support/stock-transfer-fixture.mjs";
+import { stockTransferFixture, testTransferRoute, TRANSFER_TEST_PASSWORD } from "./test-support/stock-transfer-fixture.mjs";
 
 const ok = (r) => assert.equal(r.response.status, 200, JSON.stringify(r.body));
 const rejected = (r, statuses = [400, 403, 409]) => assert.ok(statuses.includes(r.response.status), JSON.stringify(r.body));
@@ -16,7 +16,7 @@ async function setup(t) {
   const save = (body, user = "pricing-admin") => server.request("/api/maintenance/save", { token: tokens[user], body });
   const issueBody = async (ids) => {
     const state = await server.readPersistedState();
-    return { mode: "transferIssue", itemIds: ids, expectedItems: ids.map((id) => expected(byId(state, id))), clientMutationId: `transfer-test-${++sequence}`, moveNotes: "换水期间转缸" };
+    return { mode: "transferIssue", ...testTransferRoute(byId(state, ids[0]).siteId), itemIds: ids, expectedItems: ids.map((id) => expected(byId(state, id))), clientMutationId: `transfer-test-${++sequence}`, moveNotes: "换水期间转缸" };
   };
   const receiveBody = async (ids, target = "tank-j") => {
     const state = await server.readPersistedState();
@@ -38,7 +38,7 @@ test("dispatch and partial cross-site receipt preserve prices, health, orders an
   assert.deepEqual(issued.orders, before.orders);
   const pool = await s.request("/api/stock/transfers", { token: s.tokens.receiver }); ok(pool);
   assert.deepEqual(pool.body.items.map((i) => i.stockItemId).sort(), ["moved-fish", "unrelated-fish"]);
-  const whitelist = new Set(["stockItemId", "transferId", "productId", "productName", "size", "origin", "imageUrl", "code", "status", "sold", "fromSiteId", "fromSiteName", "fromSubTankId", "fromTankName", "issuedAt", "issuedBy", "notes"]);
+  const whitelist = new Set(["plannedSiteId", "plannedSiteName", "slipNo", "stockItemId", "transferId", "productId", "productName", "size", "origin", "imageUrl", "code", "status", "sold", "fromSiteId", "fromSiteName", "fromSubTankId", "fromTankName", "issuedAt", "issuedBy", "notes"]);
   assert.ok(pool.body.items.every((item) => Object.keys(item).every((key) => whitelist.has(key))));
   assert.doesNotMatch(JSON.stringify(pool.body), /PRIVATE_CUSTOMER|PRIVATE_STOCK_NOTE|PRIVATE_BIO|basePrice|batchId|payments|customerId/);
   ok(await s.save(await s.receiveBody(["moved-fish"]), "receiver"));

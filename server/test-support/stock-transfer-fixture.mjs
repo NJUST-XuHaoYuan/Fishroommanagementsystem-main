@@ -20,3 +20,11 @@ export function stockTransferFixture() {
   state.bioRecords = [{ id: "private-bio", stockItemId: "unrelated-fish", date: "2026-10-18T08:00:00", text: "PRIVATE_BIO", photos: [], videos: [] }];
   return fixture;
 }
+
+// Only used with the in-memory SQL stub. The PostgreSQL suite exercises real
+// uploads, row locks, content and owner checks and transaction rollbacks.
+let photoIndex = 0;
+export function testTransferRoute(from = "nanjing", to = from === "nanjing" ? "jiangyin" : "nanjing") {
+  const photo = () => "tphoto_" + (++photoIndex).toString(16).padStart(32, "0");
+  return { plannedSiteId: to, ...(from === to ? {} : { transferPhotoIds: [photo(), photo()] }) };
+}

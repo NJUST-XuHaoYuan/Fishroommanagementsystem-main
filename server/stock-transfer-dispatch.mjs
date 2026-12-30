@@ -43,6 +43,9 @@ export function planStockTransferDispatch(state, selectedIds, request, { visible
         list(state.sites).filter((source) => text(source.id) === text(transfer.fromSiteId)).length !== 1) {
       fail("移缸在途来源快照不完整或位置不一致，请联系管理员核对", "STOCK_TRANSFER_STATE_INVALID");
     }
+    if (transfer.plannedSiteId && transfer.plannedSiteId !== siteId) {
+      fail("实际发货场地与移缸目的场地不一致，请核对在途鱼或分批出库", "STOCK_TRANSFER_DESTINATION_MISMATCH");
+    }
     if (item.lost) fail("已损耗商品不能直接出库");
   }
   return { siteId, siteName: text(sites[0].name), items: active };

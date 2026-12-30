@@ -104,6 +104,8 @@ import {
   nowDatetimeLocal,
 } from "../utils/localDateTime";
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
+import { TransferIssueFields, useTransferIssue } from "./TransferIssueFields";
+import { TransferSlipDialog } from "./TransferSlipDialog";
 import { notifyStockTransfersChanged, stockTransferRecordLabel } from "./StockTransferDialog";
 import { useRecordMediaUpload } from "../utils/useRecordMediaUpload";
 import { bioRecordFromDraft, hasBioRecordDraftContent } from "../utils/bioRecordDraft";
@@ -3198,11 +3200,13 @@ function StockItemDetailDialog({
 // ─── Editable Stock Bio Dialog for Order Picker ─────────────────────────────
 
 function StockPickerBioDialog({
+  setIssuedSlipNo,
   stockItemId,
   open,
   onOpenChange,
 }: {
   stockItemId: string | null;
+  setIssuedSlipNo: (no:string) => void;
   open: boolean;
   onOpenChange: (o: boolean) => void;
 }) {
@@ -3248,6 +3252,7 @@ function StockPickerBioDialog({
   const maintenanceRequestInFlightRef = useRef(false);
 
   const item = stockItemId ? state.stock.find((stock) => stock.id === stockItemId) : null;
+  const moveIssue = useTransferIssue(open && actionMode === "move", item ? [item] : []);
   const canRegisterLoss = canRegisterMaintenanceLoss(permission.canDelete, lossPermission.canCreate);
   const requireLossPermissions = () => requireMaintenanceLossPermissions(
     () => permission.requirePermission("delete"),
@@ -3483,8 +3488,10 @@ function StockPickerBioDialog({
     if (!permission.requirePermission("update")) return;
     if (isMaintenanceRequestInFlight(maintenanceRequestInFlightRef)) return;
     if (!isPhysicallyInTank(item, shippedOutStockIds)) return toast.error("库存状态已变化，请刷新后重新选择");
+    if (moveIssue.issueError) return toast.error(moveIssue.issueError);
     const change = {
       mode: "transferIssue" as const,
+      ...moveIssue.payload,
       itemIds: [item.id],
       expectedItems: [maintenanceStockExpectedSnapshot(item)],
       moveNotes: moveNotes.trim(),
@@ -3501,6 +3508,10 @@ function StockPickerBioDialog({
       setMoveSaving(false);
     }
     if (!saveResult.ok) return toast.error(saveResult.error || "签发失败，请刷新后重试");
+    if (saveResult.transferSlipNo) {
+      moveIssue.draft.forgetSaved();
+      setIssuedSlipNo(saveResult.transferSlipNo);
+    }
     maintenanceTicketRef.current = null;
     notifyStockTransfersChanged();
     toast.success("已签发，等待目标缸签收");
@@ -3887,17 +3898,18 @@ function StockPickerBioDialog({
       </DialogContent>
     </Dialog>
     <Dialog open={open && actionMode === "move"} onOpenChange={(nextOpen) => !nextOpen && !moveSaving && setActionMode("detail")}>
-      <DialogContent data-order-operation="" aria-describedby={undefined} className="max-w-lg">
-        <DialogHeader>
+      <DialogContent data-order-operation="" aria-describedby={undefined} className="flex min-w-0 max-h-[90dvh] flex-col gap-3 overflow-hidden sm:max-w-[36rem]">
+        <DialogHeader className="shrink-0">
           <DialogTitle>签发移缸</DialogTitle>
         </DialogHeader>
         {item && (
-          <div className="grid gap-4 py-2">
+          <div className="grid min-h-0 min-w-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1">
             <div className="rounded-lg border bg-muted/30 p-3 text-sm">
               <div className="font-medium">{product?.name ?? item.productId}</div>
               <div className="mt-1 text-xs text-muted-foreground">当前缸位：{subTankName(item.subTankId)}</div>
             </div>
-            <p className="text-sm text-muted-foreground">签发后从原缸移出并进入在途，暂停鱼单展示和新订单选鱼。接收人员在目标缸签收入缸；已有订单关联的鱼可按实际发货场地直接出库，误签发可签回原缸。</p>
+            <TransferIssueFields issue={moveIssue} disabled={moveSaving} />
+            <p className="text-xs leading-relaxed text-muted-foreground">签发后鱼只进入在途，暂停对外展示和新订单选鱼。到达后在目标缸签收，已有订单可直接出库。误签可签回原缸。</p>
             <div className="grid gap-2">
               <Label>移缸备注</Label>
               <Textarea
@@ -3911,9 +3923,9 @@ function StockPickerBioDialog({
             </div>
           </div>
         )}
-        <DialogFooter>
+        <DialogFooter className="shrink-0 border-t pt-3">
           <Button variant="outline" onClick={() => setActionMode("detail")} disabled={moveSaving}>取消</Button>
-          <Button onClick={submitMove} disabled={moveSaving}>{moveSaving ? "签发中…" : "确认签发"}</Button>
+          <Button onClick={submitMove} disabled={moveSaving || !!moveIssue.issueError}>{moveSaving ? "签发中…" : moveIssue.cross && moveIssue.draft.busy ? "照片上传中…" : moveIssue.cross ? "确认签发并出单" : "确认签发"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -4352,6 +4364,7 @@ function OrderDetailDialog({
     const transfer = orderTransferItems.find((item) => item.stockItemId === stockItemId);
     return transfer ? {
       id: transfer.transferId, status: "in_transit", issuedAt: transfer.issuedAt, issuedBy: transfer.issuedBy,
+      plannedSiteId: transfer.plannedSiteId, plannedSiteName: transfer.plannedSiteName, slipNo: transfer.slipNo,
       fromSiteId: transfer.fromSiteId, fromSubTankId: transfer.fromSubTankId, fromTankName: transfer.fromTankName, notes: transfer.notes,
     } : undefined;
   };
@@ -6007,6 +6020,7 @@ function StockPickerDialog({
   const [fishCodeInput, setFishCodeInput] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [issuedSlipNo, setIssuedSlipNo] = useState("");
   const [detailStockId, setDetailStockId] = useState<string | null>(null);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -6543,7 +6557,9 @@ function StockPickerDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <TransferSlipDialog no={issuedSlipNo} onClose={() => setIssuedSlipNo("")} />
     <StockPickerBioDialog
+      setIssuedSlipNo={setIssuedSlipNo}
       stockItemId={detailStockId}
       open={!!detailStockId}
       onOpenChange={(nextOpen) => {

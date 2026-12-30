@@ -43,6 +43,8 @@ import { maintenanceHistoryGroupIds } from "../utils/maintenanceGroupHistory";
 import { formatMaintenanceSummaryTime } from "../utils/maintenanceSummaryTime";
 import { latestWaterQualityMeasurements } from "../utils/latestWaterQualityMeasurements";
 import { PreciseDateTimeInput } from "./PreciseDateTimeInput";
+import { TransferIssueFields, useTransferIssue } from "./TransferIssueFields";
+import { TransferSlipDialog } from "./TransferSlipDialog";
 import { StockTransferDialog, StockTransferPoolButton, notifyStockTransfersChanged, stockTransferRecordLabel, type StockTransferTarget } from "./StockTransferDialog";
 import { RecordMediaPasteArea } from "./RecordMediaPasteArea";
 import { useRecordMediaUpload } from "../utils/useRecordMediaUpload";
@@ -546,6 +548,8 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
   const movingItems = moveItemIds
     .map((id) => stockItem(id))
     .filter(Boolean) as StockItem[];
+  const moveIssue = useTransferIssue(moveOpen, movingItems);
+  const [issuedSlipNo, setIssuedSlipNo] = useState("");
   const batchRecordItems = batchRecordItemIds
     .map((id) => stockItem(id))
     .filter(Boolean) as StockItem[];
@@ -614,8 +618,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
     if (moveItemIds.length === 0) return toast.error("请选择要移缸的鱼");
     if (movingItems.length !== moveItemIds.length || movingItems.some((item) => !isPhysicallyInTank(item, shippedOutStockIds)))
       return toast.error("所选鱼的库存状态已变化，请关闭弹窗并刷新后重新选择");
+    if (moveIssue.issueError) return toast.error(moveIssue.issueError);
     const change = {
       mode: "transferIssue" as const,
+      ...moveIssue.payload,
       itemIds: movingItems.map((item) => item.id),
       expectedItems: movingItems.map(maintenanceStockExpectedSnapshot),
       moveNotes: moveNotes.trim(),
@@ -632,6 +638,10 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
       setMoveSaving(false);
     }
     if (!saveResult.ok) return toast.error(saveResult.error || "签发失败，请刷新后重试");
+    if (saveResult.transferSlipNo) {
+      moveIssue.draft.forgetSaved();
+      setIssuedSlipNo(saveResult.transferSlipNo);
+    }
     maintenanceTicketRef.current = null;
     setMoveOpen(false);
     setSelectedIds(new Set());
@@ -2555,12 +2565,13 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 
 	      {/* ── 移缸 Dialog ── */}
 	      <StockTransferDialog open={!!receiveTarget} onOpenChange={(open) => { if (!open) setReceiveTarget(undefined); }} target={receiveTarget} />
-	      <Dialog open={moveOpen} onOpenChange={(open) => { if (!moveSaving) setMoveOpen(open); }}>
-	        <DialogContent aria-describedby={undefined} className="max-w-lg">
-	          <DialogHeader>
+	      <TransferSlipDialog no={issuedSlipNo} onClose={() => setIssuedSlipNo("")} />
+          <Dialog open={moveOpen} onOpenChange={(open) => { if (!moveSaving) setMoveOpen(open); }}>
+	        <DialogContent data-order-operation="" aria-describedby={undefined} className="flex min-w-0 max-h-[90dvh] flex-col gap-3 overflow-hidden sm:max-w-[36rem]">
+	          <DialogHeader className="shrink-0">
 	            <DialogTitle>签发移缸</DialogTitle>
 	          </DialogHeader>
-	          <div className="grid gap-4 py-2">
+	          <div className="grid min-h-0 min-w-0 gap-4 overflow-y-auto overscroll-contain px-1 py-1">
 	            <div className="rounded-lg border bg-muted/30 p-3 text-sm">
 	              <div className="font-medium mb-2">本次签发 {movingItems.length} 条</div>
 	              <div className="flex flex-col gap-1 text-xs text-muted-foreground max-h-28 overflow-y-auto">
@@ -2568,14 +2579,15 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	                  const p = product(item.productId);
 	                  return (
 	                    <div key={item.id} className="flex items-center justify-between gap-2">
-	                      <span>{p?.name ?? item.productId}</span>
+	                      <span className="break-all">{p?.name ?? item.productId}{item.code ? ` · ${item.code}` : ""}</span>
 	                      <span>{fishLocation(item)}</span>
 	                    </div>
 	                  );
 	                })}
 	              </div>
 	            </div>
-                <p className="text-sm text-muted-foreground">签发后从原缸移出并进入在途，暂停鱼单展示和新订单选鱼。接收人员在目标缸选择这些鱼后签收入缸；已关联订单的鱼也可在订单中直接出库，需确认实际发货场地。误签发可签回原缸。</p>
+                <TransferIssueFields issue={moveIssue} disabled={moveSaving} />
+            <p className="text-xs leading-relaxed text-muted-foreground">签发后鱼只进入在途，暂停对外展示和新订单选鱼。到达后在目标缸签收。已关联订单的鱼也可在订单中直接出库。误签可签回原缸。</p>
 	            <div className="grid gap-2">
 	              <Label>移缸备注</Label>
 	              <Textarea
@@ -2588,9 +2600,9 @@ export function DailyView({ allOrders, allShipments, onOpenOrder }: DailyViewPro
 	              <p className="text-xs text-muted-foreground">备注会显示在全场地在途列表，请勿填写客户、订单或金额等敏感信息。</p>
 	            </div>
 	          </div>
-	          <DialogFooter>
+	          <DialogFooter className="shrink-0 border-t pt-3">
             <Button variant="outline" onClick={() => setMoveOpen(false)} disabled={moveSaving}>取消</Button>
-            <Button onClick={submitMove} disabled={moveSaving}>{moveSaving ? "签发中…" : "确认签发"}</Button>
+            <Button onClick={submitMove} disabled={moveSaving || !!moveIssue.issueError}>{moveSaving ? "签发中…" : moveIssue.cross && moveIssue.draft.busy ? "照片上传中…" : moveIssue.cross ? "确认签发并出单" : "确认签发"}</Button>
 	          </DialogFooter>
 	        </DialogContent>
 	      </Dialog>

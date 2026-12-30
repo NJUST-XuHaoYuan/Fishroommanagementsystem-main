@@ -1,5 +1,6 @@
 import { stockFeeding, stockFeedingType, stockDiseaseNote, normalizeStockFeedingType, normalizeStockDiseaseNote } from "./stock-condition.mjs";
 import { createHash } from "node:crypto";
+import { transferPhotoIds } from "./stock-transfer-slips.mjs";
 import { normalizeBucketRecordTarget } from "./treatment-bucket-records.mjs";
 import { normalizeLocalDateTime } from "./local-datetime-utils.mjs";
 
@@ -275,7 +276,13 @@ export function normalizeMaintenanceSavePayload(change = {}) {
     includeTankTransferId: mode === "transferIssue",
   });
   if (mode === "transferIssue") {
+    // Leave absent fields out of the digest for replays of committed pre-upgrade
+    // requests. A new issue always validates the destination under the stock lock.
+    if (hasOwn(change, "plannedSiteId") && typeof change.plannedSiteId !== "string") fail("请选择目的场地");
+    const photoIds = transferPhotoIds(hasOwn(change, "transferPhotoIds") ? change.transferPhotoIds : []);
     return {
+      ...(hasOwn(change, "plannedSiteId") ? { plannedSiteId: normalizeRequiredId(change.plannedSiteId, "目的场地") } : {}),
+      ...(photoIds.length ? { transferPhotoIds: photoIds } : {}),
       mode,
       clientMutationId,
       itemIds,

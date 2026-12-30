@@ -174,6 +174,7 @@ test("loss reason request and SQL keep bounded reads and one large JSON field up
   const delegate = route.indexOf('if (mode === "loss") return stockLossService.saveLoss({ client, req, preparedMutation });');
   assert.ok(delegate > 0);
   const common = route.slice(delegate, route.indexOf("const priorMutation", delegate));
-  assert.match(common, /stateProjection\(fields\).*FOR UPDATE OF app_state/);
+  const lock = common.indexOf("SELECT id FROM app_state WHERE id = $1 FOR UPDATE");
+  assert.ok(lock >= 0 && lock < common.indexOf("stateProjection(fields)"), "lock before projecting stock to avoid stale reads");
   assert.doesNotMatch(common, /SELECT data FROM app_state|"bioRecords"/);
 });

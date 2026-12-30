@@ -27,6 +27,20 @@ test("global transfer search combines source-site filtering with fish and source
   assert.equal(rows.length, 2);
 });
 
+test("receipt targets exclude other sites and accidental returns, while legacy transfers remain available", () => {
+  const cross = fish({ plannedSiteId:"jiangyin", plannedSiteName:"江阴", slipNo:"YC-20261231-0000000001" });
+  const local = fish({ stockItemId:"fish-2", plannedSiteId:"nanjing", plannedSiteName:"南京" });
+  const legacy = fish({ stockItemId:"fish-3" });
+  const all = [cross,local,legacy];
+  assert.deepEqual(transfer.filterStockTransferTarget(all,"nanjing","tank-1"),[local,legacy]);
+  assert.deepEqual(transfer.filterStockTransferTarget(all,"nanjing","tank-1",true),[cross]);
+  assert.deepEqual(transfer.filterStockTransferTarget(all,"nanjing","tank-2",true),[]);
+  assert.deepEqual(transfer.filterStockTransferTarget(all,"jiangyin","tank-3"),[cross,legacy]);
+  assert.deepEqual(transfer.filterStockTransferTarget(all,"beijing","tank-4"),[legacy]);
+  assert.deepEqual(transfer.filterStockTransfers(all,cross.slipNo.toLowerCase(),""),[cross]);
+  assert.deepEqual(transfer.filterStockTransferHistory(all,cross.slipNo,"nanjing"),[cross]);
+});
+
 test("completed history search includes destination, operator and completion status without changing source filters", () => {
   const received = fish({ transferStatus: "received", completedAt: "2026-10-24T03:00:00Z", completedBy: "接收员工", toSiteName: "江阴", toTankName: "B / B1" });
   const dispatched = fish({ transferId: "transfer-2", transferStatus: "dispatched", completedAt: "2026-10-24T04:00:00Z", completedBy: "出库员工", dispatchSiteName: "南京" });

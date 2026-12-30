@@ -365,6 +365,12 @@ import { planStockTransferDispatch, applyStockTransferDispatch, restoreCancelled
 import { shipmentCancellationReview, applyShipmentCancellationReturns } from "./shipment-cancellation.mjs";
 import { recentStockTransferItems } from "./stock-transfer-history.mjs";
 import {
+  TRANSFER_SLIP_SCHEMA, transferIssueScope, newTransferSlipNo, issueSnapshot, insertTransferSlip, recordTransferOutcomes,
+} from "./stock-transfer-slips.mjs";
+import {
+  createTransferDocumentHandler, isTransferPhotoPath, TRANSFER_PHOTO_DIRECTORY,
+} from "./stock-transfer-documents-api.mjs";
+import {
   sanitizeBioRecordTransferForVisibleSites,
   sanitizeStockTransferForVisibleSites,
 } from "./stock-transfer-response-rules.mjs";
@@ -1504,7 +1510,8 @@ function requireMaintenanceSiteIds(req, state = {}, siteIds = [], message = "不
   }
 }
 
-function stockTransferPoolItems(state = {}) {
+function stockTransferPoolItems(state = {}, documentSites = []) {
+  const visible = new Set(documentSites);
   const products = new Map((Array.isArray(state.products) ? state.products : [])
     .map((product) => [String(product?.id ?? "").trim(), product]));
   const siteNames = new Map(getSitesFromState(state)
@@ -1520,6 +1527,9 @@ function stockTransferPoolItems(state = {}) {
       return [{
         stockItemId,
         transferId,
+        ...(transfer.slipNo && (visible.has(transfer.fromSiteId) || visible.has(transfer.plannedSiteId))
+          ? { slipNo: transfer.slipNo } : {}),
+        ...(transfer.plannedSiteId ? { plannedSiteId: transfer.plannedSiteId, plannedSiteName: transfer.plannedSiteName } : {}),
         productId: String(item?.productId ?? "").trim(),
         productName: String(product?.name ?? "商品已删除"),
         size: String(product?.size ?? ""),
@@ -7903,7 +7913,7 @@ function localUploadPathFromUrl(value) {
   const relative = decodeURIComponent(value.replace(/^\/uploads\/?/, ""));
   const candidate = normalize(join(uploadDir, relative));
   // Private files must never be copied into COS or decoded by a public media route.
-  if (isNewCustomerEvidencePath(uploadDir, candidate) || isPersonnelPrivateAttachmentPath(uploadDir, candidate)) return "";
+  if (isTransferPhotoPath(uploadDir, candidate) || isNewCustomerEvidencePath(uploadDir, candidate) || isPersonnelPrivateAttachmentPath(uploadDir, candidate)) return "";
   return candidate === uploadDir || candidate.startsWith(`${uploadDir}/`) ? candidate : "";
 }
 
@@ -9185,6 +9195,7 @@ async function initializeSchema() {
         "SELECT pg_advisory_xact_lock(hashtext('fishroom'), hashtext('app_state_revision_v1'))"
       );
       await revisionMigrationClient.query(STAFF_SCHEDULE_SCHEMA);
+      await revisionMigrationClient.query(TRANSFER_SLIP_SCHEMA);
       await revisionMigrationClient.query("CREATE SEQUENCE IF NOT EXISTS app_state_revision_seq");
       await revisionMigrationClient.query(`
         CREATE TABLE IF NOT EXISTS app_state (
@@ -9437,6 +9448,17 @@ const handlePaymentProofApi = createPaymentProofHandler({
   visibleState: siteVisibilityFilteredState, amountDue: calcRegisteredAmountDueForOrder,
   commissionMutation: commissionStateForMutation, createId: uid, createLog: createOperationLog,
   limiter: newCustomerEvidenceLimiter, ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH, nowInChina: nowDatetimeInChina,
+});
+
+const handleTransferDocuments = createTransferDocumentHandler({
+  pool, stateId, uploadDir, readBody, readRawBody, sendJson, clientErrorText,
+  limiter: newCustomerEvidenceLimiter, ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH,
+  authorize(req, state) {
+    refreshLockedMaintenanceMutationAuth(req, state);
+    requireModulePermissionForAuth(req, "daily", "update");
+    return { siteIds: visibleSiteIdsForAccount(req.auth.account, state),
+      uploaderId: req.auth.account.id, name: authenticatedOperatorName(req) };
+  },
 });
 
 const handleMobileMaintenanceHistoryApi = createMobileMaintenanceHistoryHandler({
@@ -15791,6 +15813,10 @@ async function handleApi(req, res, url) {
       const transferChanges = applyStockTransferDispatch(state, transferDispatchPlan, {
         shipmentId, orderId, operator, now: new Date().toISOString(), date: createdAt, createId: () => uid("bio"),
       });
+      if (transferDispatchPlan) {
+        await recordTransferOutcomes(client, stateId, transferChanges.stock.filter(item =>
+          item.tankTransfer?.shipmentId === shipmentId && item.tankTransfer?.status === "dispatched"));
+      }
       const operationLog = {
         id: uid("log"),
         time: new Date().toISOString(),
@@ -16404,6 +16430,10 @@ async function handleApi(req, res, url) {
         stock: cancellation.stock, bioRecords: cancellation.bioRecords }, shipment, {
         ...cancellationOptions,
       });
+      if (shipment.transferDispatch) {
+        const restoredIds = new Set(shipment.transferDispatch.items.map(item => item.transferId));
+        await recordTransferOutcomes(client, stateId, transferRestoration.stock.filter(item => restoredIds.has(item.tankTransfer?.id)));
+      }
 
       const nextShipments = shipments.filter((item) => String(item?.id ?? "") !== shipmentId);
       const remainingActiveShipments = nextShipments.filter((item) =>
@@ -17074,6 +17104,10 @@ async function handleApi(req, res, url) {
     }
     return;
   }
+  if (url.pathname === "/api/stock/transfer-slips" || url.pathname.startsWith("/api/stock/transfer-slips/")) {
+    return handleTransferDocuments(req, res, url);
+  }
+
 		  if (url.pathname === "/api/stock/transfers" && req.method === "GET") {
 		    try {
 		      const recent = url.searchParams.get("view") === "recent";
@@ -17104,9 +17138,10 @@ async function handleApi(req, res, url) {
 			      };
 		      refreshLockedMaintenanceMutationAuth(req, state);
 		      requireModulePermissionForAuth(req, "daily", "update");
+		      const visibleSiteIds = visibleSiteIdsForAccount(req.auth.account, state);
 		      sendJson(req, res, 200, {
 		        ok: true,
-		        items: recent ? recentStockTransferItems(state, { visibleSiteIds: visibleSiteIdsForAccount(req.auth?.account, state) }) : stockTransferPoolItems(state),
+		        items: recent ? recentStockTransferItems(state, { visibleSiteIds }) : stockTransferPoolItems(state, visibleSiteIds),
 		      }, { "Cache-Control": "no-store, private" });
 		    } catch (error) {
 		      sendJson(req, res, Number(error?.statusCode ?? 400), {
@@ -17485,7 +17520,8 @@ async function handleApi(req, res, url) {
 			        requireModulePermissionForAuth(req, permission.module, permission.action);
 			      }
 			      normalizeMaintenanceClientMutationId(rawChange?.clientMutationId);
-			      const externalizedChange = await externalizeDataUrls(rawChange);
+			      // Transfer photos use the private draft route exclusively, never public uploads.
+			      const externalizedChange = rawMode === "transferIssue" ? rawChange : await externalizeDataUrls(rawChange);
 			      const preparedMutation = prepareMaintenanceMutation(externalizedChange);
 		      const {
 		        mode,
@@ -17510,11 +17546,15 @@ async function handleApi(req, res, url) {
 	      try {
 	        const responseBody = await withMaintenanceTransaction(client, async () => {
           if (mode === "loss") return stockLossService.saveLoss({ client, req, preparedMutation });
-	        // These modes append history only. Leave old bio records in PostgreSQL.
+          // Take the row lock before jsonb_to_record. If a concurrent issue
+          // wins, a lateral projection started before the lock wait can still
+          // contain the previous stock and mutation log, defeating replay.
+          await client.query("SELECT id FROM app_state WHERE id = $1 FOR UPDATE", [stateId]);
+          // These modes append history only. Leave old bio records in PostgreSQL.
           const fields = ["personnel", "sites", "tankGroups", "stock", "orders", "shipments",
             "products", "operationLogs", "notifications"];
           const { rows } = await client.query(
-            `SELECT fields.* ${stateProjection(fields)} FOR UPDATE OF app_state`, [stateId]
+            `SELECT fields.* ${stateProjection(fields)}`, [stateId]
           );
           const state = rows[0] ?? {};
 		        refreshLockedMaintenanceMutationAuth(req, state);
@@ -17697,10 +17737,15 @@ async function handleApi(req, res, url) {
 	          requireMaintenanceSiteIds(req, state, sourceSiteIds);
 	          const notes = String(moveNotes ?? "").trim();
 	          const issuedAt = new Date().toISOString();
+	          const sites = getSitesFromState(state);
+	          const { destination, crossSite } = transferIssueScope(sites, preparedMutation.change, sourceSiteIds);
+	          const slipNo = crossSite ? newTransferSlipNo(todayInChina()) : "";
 	          const transfers = new Map(movingItems.map((item) => {
 	            const source = sourceByStockId.get(String(item.id));
 	            return [String(item.id), {
 	              id: uid("transfer"),
+	              ...destination,
+	              ...(source.fromSiteId !== destination.plannedSiteId ? { slipNo } : {}),
 	              status: STOCK_TRANSFER_IN_TRANSIT,
 	              issuedAt,
 	              issuedBy: operator,
@@ -17708,6 +17753,14 @@ async function handleApi(req, res, url) {
 	              notes,
 	            }];
 	          }));
+	          if (crossSite) {
+	            const outbound = movingItems.filter(item => transfers.get(String(item.id)).slipNo);
+	            await insertTransferSlip(client, stateId, {
+	              slipNo, issuedAt, operator, issuerName: authenticatedOperatorName(req), destination, notes,
+	              items: issueSnapshot(outbound, transfers, sites, state.products),
+	              photoIds: preparedMutation.change.transferPhotoIds, uploaderId: req.auth.account.id,
+	            });
+	          }
 	          nextStock = stock.map((item) => {
 	            const transfer = transfers.get(String(item?.id ?? ""));
 	            return transfer ? { ...item, tankTransfer: transfer } : item;
@@ -17723,6 +17776,8 @@ async function handleApi(req, res, url) {
 	              photos: [],
 	              videos: [],
 	              sourceType: "stockTransferIssued",
+	              ...destination,
+	              ...(transfer.slipNo ? { slipNo: transfer.slipNo } : {}),
 	              transferId: transfer.id,
 	              fromSiteId: transfer.fromSiteId,
 	              fromSubTankId: transfer.fromSubTankId,
@@ -17742,7 +17797,8 @@ async function handleApi(req, res, url) {
 	            operator,
 	            module: "日常管理",
 	            action: "移缸签发",
-	            detail: `签发移缸在途鱼 ${movingItems.length} 条`,
+	            ...(slipNo ? { transferSlipNo: slipNo } : {}),
+	            detail: `签发移缸在途鱼 ${movingItems.length} 条 → ${destination.plannedSiteName}${slipNo ? ` · ${slipNo}` : ""}`,
 	            maintenanceSiteIds: sourceSiteIds,
 	          };
 	        } else if (mode === "transferReceive") {
@@ -17765,6 +17821,10 @@ async function handleApi(req, res, url) {
 	            if (!isStockInTransfer(item) || !expectedTransferId || stockTransferId(item) !== expectedTransferId) {
 	              throw httpError(409, "在途鱼已被签收、重新签发或状态已变化，请刷新后重试", "STOCK_TRANSFER_STALE");
 	            }
+	            const returning = transfer.fromSiteId === targetSiteId && transfer.fromSubTankId === targetId;
+	            if (transfer.plannedSiteId && transfer.plannedSiteId !== targetSiteId && !returning) {
+	              throw httpError(409, "请签收到指定目的场地。如未转出，可签回原缸。", "STOCK_TRANSFER_DESTINATION_MISMATCH");
+	            }
 	            if (activeTransferIdCounts.get(expectedTransferId) !== 1) {
 	              throw httpError(409, "移缸签发 ID 不唯一，不能安全签收", "STOCK_TRANSFER_ID_NOT_UNIQUE");
 	            }
@@ -17777,9 +17837,11 @@ async function handleApi(req, res, url) {
 	            }
 	          }
 	          const receivedAt = new Date().toISOString();
+	          const toSiteName = getSitesFromState(state).find(site => site.id === targetSiteId)?.name ?? targetSiteId;
 	          const receivedTransfers = new Map(requestedItems.map((item) => [String(item.id), {
 	            ...item.tankTransfer,
 	            status: STOCK_TRANSFER_RECEIVED,
+	            toSiteName,
 	            receivedAt,
 	            receivedBy: operator,
 	            toSiteId: targetSiteId,
@@ -17803,6 +17865,8 @@ async function handleApi(req, res, url) {
 	              photos: [],
 	              videos: [],
 	              sourceType: "stockTransferReceived",
+	              ...(transfer.slipNo ? { slipNo: transfer.slipNo } : {}),
+	              ...(transfer.plannedSiteId ? { plannedSiteId: transfer.plannedSiteId, plannedSiteName: transfer.plannedSiteName } : {}),
 	              transferId: transfer.id,
 	              fromSiteId: transfer.fromSiteId,
 	              fromSubTankId: transfer.fromSubTankId,
@@ -17821,6 +17885,7 @@ async function handleApi(req, res, url) {
 	          nextBioRecords = [...bioRecords, ...receiveRecords];
 	          stockUpdates = nextStock.filter((item) => receivedTransfers.has(String(item?.id ?? "")));
 	          bioRecordUpdates = receiveRecords;
+	          await recordTransferOutcomes(client, stateId, stockUpdates);
 	          operationLog = {
 	            id: uid("log"),
 	            time: receivedAt,
@@ -18877,6 +18942,8 @@ async function serveUpload(req, res, url) {
     relative.startsWith(`${PERSONNEL_PRIVATE_ATTACHMENT_DIRECTORY}/`) ||
     relative === PAYMENT_EVIDENCE_DIRECTORY ||
     relative.startsWith(`${PAYMENT_EVIDENCE_DIRECTORY}/`) ||
+    relative === TRANSFER_PHOTO_DIRECTORY ||
+    relative.startsWith(`${TRANSFER_PHOTO_DIRECTORY}/`) ||
     relative === NEW_CUSTOMER_EVIDENCE_DIRECTORY ||
     relative.startsWith(`${NEW_CUSTOMER_EVIDENCE_DIRECTORY}/`) ||
     relative === VIDEO_DERIVATIVE_DIRECTORY ||
@@ -18890,6 +18957,7 @@ async function serveUpload(req, res, url) {
     isPersonnelPrivateAttachmentPath(uploadDir, candidate) ||
     isPaymentEvidencePath(uploadDir, candidate) ||
     isNewCustomerEvidencePath(uploadDir, candidate) ||
+    isTransferPhotoPath(uploadDir, candidate) ||
     isVideoDerivativePath(uploadDir, candidate)
   ) {
     sendJson(req, res, 404, { error: "Upload file not found" });

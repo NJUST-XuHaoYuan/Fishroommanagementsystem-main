@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
 import { stockPricingFixture, PRICING_TEST_PASSWORD } from "./test-support/stock-pricing-fixture.mjs";
-import { stockTransferFixture, TRANSFER_TEST_PASSWORD } from "./test-support/stock-transfer-fixture.mjs";
+import { stockTransferFixture, testTransferRoute, TRANSFER_TEST_PASSWORD } from "./test-support/stock-transfer-fixture.mjs";
 
 const ok = (result) => assert.equal(result.response.status, 200, JSON.stringify(result.body));
 const byId = (state, id) => state.stock.find((item) => item.id === id);
@@ -57,7 +57,7 @@ test("an active transfer freezes bio edits and retains its source tank until rec
   const issue = await server.request("/api/maintenance/save", {
     token: admin,
     body: {
-      mode: "transferIssue",
+      mode: "transferIssue", ...testTransferRoute(),
       clientMutationId: "guard-issue",
       itemIds: [fish.id],
       expectedItems: [expected(fish)],
@@ -131,7 +131,7 @@ test("an active transfer freezes bio edits and retains its source tank until rec
   const reissue = await server.request("/api/maintenance/save", {
     token: receiver,
     body: {
-      mode: "transferIssue",
+      mode: "transferIssue", ...testTransferRoute("jiangyin"),
       clientMutationId: "guard-reissue",
       itemIds: [fish.id],
       expectedItems: [expected(targetFish)],

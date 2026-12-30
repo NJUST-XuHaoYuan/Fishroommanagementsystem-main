@@ -1418,7 +1418,8 @@ function AdminApp() {
 	        return next;
 	      });
 	      settleMutation(mutationSession, "saved", 2000);
-		      return { ok: true };
+		      return { ok: true, ...(change.mode === "transferIssue" && result.operationLog?.transferSlipNo
+              ? { transferSlipNo: result.operationLog.transferSlipNo } : {}) };
 		    } catch (error) {
 		      console.error("Failed to save maintenance action:", error);
 		      settleMutation(mutationSession, "error", 3000);

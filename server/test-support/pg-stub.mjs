@@ -372,6 +372,13 @@ function aggregatedSettlementRows(sql, values = []) {
 
 function runQuery(query, values = []) {
   const sql = String(query?.text ?? query ?? "");
+  if (/^\s*UPDATE app_stock_transfer_photos p SET slip_no/i.test(sql)) {
+    const ids = values[2].filter(id => /^tphoto_0{24}[a-f0-9]{8}$/.test(id));
+    return result([], new Set(ids).size);
+  }
+  if (/^\s*UPDATE app_stock_transfer_slips s SET outcomes/i.test(sql)) {
+    return result([], JSON.parse(values[1]).length);
+  }
   if (/^\s*SELECT\b[\s\S]*FROM mini_memberships m JOIN mini_customers/i.test(sql)) {
     const [scope, ids, app] = values;
     const row = miniMemberships.find(member => (member.stateId ?? "main") === scope &&

@@ -7,6 +7,7 @@ const MOVE_SOURCE_TYPES = new Set([
   "stockTransferDispatchCancelled",
 ]);
 const TRANSFER_ROUTE_FIELDS = [
+  "slipNo", "plannedSiteId", "plannedSiteName", "toSiteName",
   "fromSiteId",
   "fromSubTankId",
   "fromTankName",

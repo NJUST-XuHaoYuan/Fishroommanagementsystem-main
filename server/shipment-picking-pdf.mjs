@@ -38,6 +38,9 @@ export function pickingPdfDate(value) {
 export async function renderPickingSlipPdf(input) {
   const batches = Array.isArray(input) ? input : [input];
   const entry = batches[0], multiple = batches.length > 1;
+  const transfer = !multiple && entry?.transferInfo;
+  const heading = transfer ? "移缸出库单" : "出库单";
+  const titleOffset = transfer ? 116 : 95;
   const slip = entry?.pickingSlip || {}, shipment = entry?.shipment || {}, info = slip.orderInfo || {};
   const rows = batches.flatMap((batch, index) => list(batch?.rows).map(row => ({ row: row || {}, index })));
   const orderNo = pickingPdfText(slip.orderNo || shipment.orderNo) || "订单号未记录";
@@ -45,7 +48,7 @@ export async function renderPickingSlipPdf(input) {
     // Layout owns pagination, including the footer below the content boundary.
     // A zero PDFKit bottom margin avoids a footer creating an extra blank page.
     autoFirstPage: false, bufferPages: true, size: "A4", margins: { top: MARGIN, right: MARGIN, bottom: 0, left: MARGIN },
-    info: { Title: `出库单 ${orderNo}`, Author: "", Subject: "出库找鱼与打包核对", Creator: "Fishroom", Producer: "Fishroom" },
+    info: { Title: `${heading} ${orderNo}`, Author: "", Subject: "出库找鱼与打包核对", Creator: "Fishroom", Producer: "Fishroom" },
   });
   const chunks = [];
   const completion = new Promise((resolve, reject) => {
@@ -83,19 +86,19 @@ export async function renderPickingSlipPdf(input) {
       while (parts.length && doc.widthOfString(parts.join("") + "…") > availableWidth) parts.pop();
       return `${parts.join("")}…`;
     };
-    const allTitleLines = wrap(orderNo, width - 95, 12);
+    const allTitleLines = wrap(orderNo, width - titleOffset, 12);
     const titleLines = allTitleLines.length > 2
-      ? [allTitleLines[0], ellipsisLine(allTitleLines[1], width - 95, 12)] : allTitleLines;
+      ? [allTitleLines[0], ellipsisLine(allTitleLines[1], width - titleOffset, 12)] : allTitleLines;
     const rule = (top, thickness = 0.5) => doc.lineWidth(thickness).strokeColor("black").moveTo(MARGIN, top).lineTo(MARGIN + width, top).stroke();
     const tableHeader = () => {
       rule(y, 0.8);
-      ["核对", "鱼只 / 规格 / 产地", "数量", "所在位置"].forEach((label, index) => drawText(label, xs[index] + 6, y + 7, { size: 9, width: cols[index] - 12, align: index === 2 ? "center" : "left" }));
+      ["核对", "鱼只 / 规格 / 产地", "数量", transfer ? "签发原缸 / 实际去向" : "所在位置"].forEach((label, index) => drawText(label, xs[index] + 6, y + 7, { size: 9, width: cols[index] - 12, align: index === 2 ? "center" : "left" }));
       y += 28; rule(y, 0.6);
     };
     const addPage = () => {
       doc.addPage(); width = doc.page.width - MARGIN * 2;
-      drawText("出库单", MARGIN, MARGIN - 2, { size: 19, width: 82 });
-      titleLines.forEach((line, index) => drawText(line, MARGIN + 95, MARGIN + index * 18, { size: 12, width: width - 95 }));
+      drawText(heading, MARGIN, MARGIN - 2, { size: 19, width: titleOffset - 10 });
+      titleLines.forEach((line, index) => drawText(line, MARGIN + titleOffset, MARGIN + index * 18, { size: 12, width: width - titleOffset }));
       y = MARGIN + Math.max(28, titleLines.length * 18 + 8);
       if (shipment.status === "preparing") {
         drawText(`${slip.historicalFallback ? "未出库 / 已取消出库，请先核对" : "已取消出库"} · 请勿据此捞鱼`, MARGIN, y, { size: 11 });
@@ -121,17 +124,24 @@ export async function renderPickingSlipPdf(input) {
     // A malformed, very long identifier may not consume the entire repeated
     // header and stall row pagination. Preserve its full value in body flow.
     if (allTitleLines.length > 2) paragraph(`完整订单号：${orderNo}`);
-    paragraph(`订单负责人：${pickingPdfText(info.ownerName) || "未记录"} · 客户：${pickingPdfText(info.customerName) || "未记录"}${info.customerPhone ? ` · 电话：${pickingPdfText(info.customerPhone)}` : ""}`);
-    const pickup = (slip.shipMethod || shipment.shipMethod) === "pickup";
-    const carrier = pickingPdfText(shipment.carrier || slip.carrier);
-    const created = pickingPdfDate(slip.createdAt || shipment.createdAt);
-    if (!multiple) paragraph(`运输：${pickup ? "上门自提" : carrier || "快递 / 物流待确认"}${created ? ` · 出库时间：${created}` : ""}`);
-    if (!multiple && !pickup && slip.carrier && shipment.carrier && pickingPdfText(slip.carrier) !== pickingPdfText(shipment.carrier)) {
-      paragraph(`出库时承运方：${pickingPdfText(slip.carrier)}`, { size: 8 });
+    if (transfer) {
+      paragraph(`发出场地  ${transfer.from}    →    目的场地  ${transfer.planned}`, { size: 12 });
+      paragraph(`签发人  ${transfer.issuedBy}    ·    签发时间  ${pickingPdfDate(transfer.issuedAt)}    ·    出库照片  ${transfer.photoCount} 张（系统内查看）`);
+      paragraph(`待签收 ${transfer.total - transfer.received - transfer.dispatched - transfer.returned} 条    ·    已签收 ${transfer.received} 条    ·    在途直发 ${transfer.dispatched} 条${transfer.returned ? `    ·    退回原缸 ${transfer.returned} 条` : ""}`);
+      if (transfer.notes) paragraph(`移缸备注  ${transfer.notes}`);
+    } else {
+      paragraph(`订单负责人：${pickingPdfText(info.ownerName) || "未记录"} · 客户：${pickingPdfText(info.customerName) || "未记录"}${info.customerPhone ? ` · 电话：${pickingPdfText(info.customerPhone)}` : ""}`);
+      const pickup = (slip.shipMethod || shipment.shipMethod) === "pickup";
+      const carrier = pickingPdfText(shipment.carrier || slip.carrier);
+      const created = pickingPdfDate(slip.createdAt || shipment.createdAt);
+      if (!multiple) paragraph(`运输：${pickup ? "上门自提" : carrier || "快递 / 物流待确认"}${created ? ` · 出库时间：${created}` : ""}`);
+      if (!multiple && !pickup && slip.carrier && shipment.carrier && pickingPdfText(slip.carrier) !== pickingPdfText(shipment.carrier)) {
+        paragraph(`出库时承运方：${pickingPdfText(slip.carrier)}`, { size: 8 });
+      }
+      if (info.shippingAddress) paragraph(`收货地址：${pickingPdfText(info.shippingAddress)}`);
+      if (info.platformOrderNo) paragraph(`${pickingPdfText(info.source) || "平台"}订单号：${pickingPdfText(info.platformOrderNo)}`);
+      if (!multiple && (slip.notes || shipment.notes)) paragraph(`发货备注：${pickingPdfText(slip.notes || shipment.notes)}`);
     }
-    if (info.shippingAddress) paragraph(`收货地址：${pickingPdfText(info.shippingAddress)}`);
-    if (info.platformOrderNo) paragraph(`${pickingPdfText(info.source) || "平台"}订单号：${pickingPdfText(info.platformOrderNo)}`);
-    if (!multiple && (slip.notes || shipment.notes)) paragraph(`发货备注：${pickingPdfText(slip.notes || shipment.notes)}`);
     if (!multiple) { y += 5; ensure(90); inTable = true; tableHeader(); }
 
     // Keep the total and its source note on the same page as the last fish.

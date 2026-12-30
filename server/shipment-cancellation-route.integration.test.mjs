@@ -1,3 +1,4 @@
+import { testTransferRoute } from "./test-support/stock-transfer-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -291,7 +292,7 @@ test("deleting an unpaid order with an outbound fish cannot bypass return reconc
 test("direct-transfer cancellation returns to transit and does not add a physical tank record", async (t) => {
   const s = await setup(t, () => {}, true);
   const item = (await s.readPersistedState()).stock.find((row) => row.id === "moved-fish");
-  ok(await s.post("/api/maintenance/save", { mode: "transferIssue", itemIds: [item.id], clientMutationId: "cancel-route-issue",
+  ok(await s.post("/api/maintenance/save", { mode: "transferIssue", ...testTransferRoute(), itemIds: [item.id], clientMutationId: "cancel-route-issue",
     expectedItems: [{ id: item.id, subTankId: item.subTankId, status: item.status, lost: false, tankTransferId: "" }] }));
   const issued = (await s.readPersistedState()).stock.find((row) => row.id === item.id);
   const shipmentId = await s.outbound({ transferDispatch: { siteId: "jiangyin", items: [{ stockItemId: item.id, transferId: issued.tankTransfer.id }] }, expectedStockLocations: {} });

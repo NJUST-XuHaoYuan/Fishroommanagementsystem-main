@@ -1,3 +1,4 @@
+import { testTransferRoute } from "./test-support/stock-transfer-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startMutableRouteServer } from "./test-support/mutable-route-server.mjs";
@@ -362,7 +363,7 @@ test("cross-site maintenance movement preserves manual prices and follows produc
   const s = await setup(t); ok(await s.upsert(200));
   const before = await s.state(); const itemIds = ["follower", "manual-different", "legacy-different"];
   const result = await s.request("/api/maintenance/save", { token: s.tokens.admin, body: {
-    mode: "transferIssue", clientMutationId: "pricing-cross-site-move", itemIds,
+    mode: "transferIssue", ...testTransferRoute(), clientMutationId: "pricing-cross-site-move", itemIds,
     expectedItems: itemIds.map((id) => { const item = byId(before, id); return { id, subTankId: item.subTankId, status: item.status, lost: item.lost, tankTransferId: "" }; }),
     moveNotes: "价格来源回归测试",
   } }); ok(result);

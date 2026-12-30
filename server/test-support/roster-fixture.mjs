@@ -4,7 +4,7 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ import { scheduleCalendar } from "../schedule-calendar.mjs";
 
 const run = promisify(execFile), sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function startRosterFixture(t, customize, clock) {
+export async function startRosterFixture(t, customize, clock, { records = false } = {}) {
   const tag = `fishroom-roster-qa-${randomUUID().slice(0, 12)}`, password = randomUUID();
   const applicationName = `${tag}-api`, uploadDir = await mkdtemp(join(tmpdir(), "fishroom-roster-qa-"));
   let created = false, pool, child, output = "";
@@ -53,6 +53,9 @@ export async function startRosterFixture(t, customize, clock) {
   customize?.(fixture);
   await pool.query("CREATE TABLE app_state (id text PRIMARY KEY, data jsonb NOT NULL, revision bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now())");
   await pool.query("INSERT INTO app_state(id,data) VALUES ('main',$1::jsonb)", [JSON.stringify(fixture)]);
+  if (records) {
+    await pool.query(await readFile(new URL("../../deploy/bio-storage/migrate.sql", import.meta.url), "utf8"));
+  }
   const socket = createServer(); await new Promise(resolve => socket.listen(0, "127.0.0.1", resolve));
   const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
   connection.searchParams.set("application_name", applicationName);
@@ -67,6 +70,7 @@ export async function startRosterFixture(t, customize, clock) {
   child = spawn(process.execPath, [...options,fileURLToPath(new URL("../local-server.mjs", import.meta.url))], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
       DATABASE_URL: connection.href, AUTH_SESSION_SECRET: "isolated-roster-integration-secret-long-enough", UPLOAD_DIR: uploadDir,
+      ...(records ? { FISHROOM_BIO_STORAGE: "records" } : {}),
       FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },
     stdio: ["ignore", "pipe", "pipe"],
   });
