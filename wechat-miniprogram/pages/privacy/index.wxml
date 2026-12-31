@@ -1,13 +1,17 @@
 <view class="safe-page privacy-page">
   <view class="privacy-heading-block">
     <view class="privacy-title" role="heading">隐私说明</view>
-    <view class="privacy-date">更新日期：2026年12月22日</view>
+    <view class="privacy-date">更新于 2026 年 12 月 31 日</view>
     <view class="privacy-plate" aria-hidden="true">
       <image class="privacy-print" src="/assets/marine-engraving.jpg" mode="scaleToFill" />
     </view>
   </view>
   <view class="privacy-heading" role="heading">微信登录</view>
   <view class="privacy-text">您可以不登录浏览鱼单和咨询客服。主动登录时，我们使用微信返回的小程序用户标识（OpenID）识别您的账号，并保存经加密散列处理的标识、账号编号、同意版本和登录时间。微信登录无需授权手机号、头像、昵称或位置。</view>
+  <view class="privacy-heading" role="heading">AI 鱼病分析</view>
+  <view class="privacy-text">这项服务由您自愿使用。选取照片或视频后，只有在您单独同意并确认积分时才上传。请只拍鱼只和鱼缸，避免拍到人脸、住址等个人信息。</view>
+  <view class="privacy-text">服务器临时读取原片，去除音轨和拍摄元数据，把处理后的照片或视频抽帧、鱼种与您填写的鱼况发给 DeepSeek 生成建议。不会附带会员编号、联系方式或订单。处理完成后清理服务器上的临时影像。第三方处理遵循 DeepSeek 的服务与隐私条款。</view>
+  <view class="privacy-text">报告仅供当前绑定的会员本人查看，可在分析记录中删除。更换绑定后，原绑定下的报告将不再显示。删除报告或注销账号后，已扣的积分与结算凭据仍保留。未生成有效报告不扣积分。不使用该服务不影响浏览和其他会员功能。</view>
   <view class="privacy-heading" role="heading">登录状态</view>
   <view class="privacy-text">本机保存登录凭证，用于保持登录，7天后过期。服务器保存凭证摘要，退出登录时立即使本机凭证失效。</view>
   <view class="privacy-heading" role="heading">会员登记与订单积分</view>

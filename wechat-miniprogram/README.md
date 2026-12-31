@@ -5,6 +5,13 @@
 - `GET /api/public/catalog`
 - `GET /api/public/bio-records?stockItemId=...`
 
+## AI 鱼病分析
+
+- 首页和会员中心进入 `pages/fish-analysis/index`。已绑定的正式会员能提交影像，按当次报价确认。先在本机选择 1 到 3 张照片或 1 段 1 到 15 秒的视频，压缩后合计不超过 7 MB。建议白光拍摄并避免出现人脸或联系方式。上线前在微信后台核对选取、拍摄照片或视频及第三方处理的隐私指引，使用相应 AppID 检查相册、相机、拒绝授权和网络恢复。
+- 通过原有受信任 HTTPS 请求域名提交。原片不存入鱼单附件库。服务器将处理后的照片或抽帧与鱼况文字发给 DeepSeek。小程序无模型密钥、投稿、文章或对外分享入口。使用前请阅读 `pages/privacy/index.wxml`。撤回报告后仅保留结算与防重信息。
+- `GET /api/mini/fish-analysis/offer` 只返回公开报价及版本。会员使用 `GET /api/mini/fish-analysis` 取个人历史，带 `id` 核对单次结果。`POST` 到同路径提交，`POST /api/mini/fish-analysis/delete` 删除本人报告。若提交结果未知，只按原编号查询。服务停用期间仍可查看原报告。报告仅作辅助观察，需要及时就诊的情况不能等待系统回复。
+- 本机验证使用 `node --test tests/wechat-miniprogram-fish-analysis.test.mjs`。接口回归使用 `FISHROOM_TEST_REAL_POSTGRES=1 node --test --test-name-pattern='fish analysis' server/mini-profile-route.postgres.integration.test.mjs`，需要 Docker 与 FFmpeg。本机拦截模型请求，结果不代表真实模型质量。管理系统的开通方法见 [部署说明](../deploy/README.md#ai-鱼病分析)。
+
 ## 当前工程与发布配置
 
 - 先读 [开发与发布规范](../docs/开发与发布规范.md)。管理后台、公开 API 和小程序共用 `origin/codex/current-base` 集成基线。下方 9 月记录是历史交接，发布前重新获取最新基线并核对最近上传版本。

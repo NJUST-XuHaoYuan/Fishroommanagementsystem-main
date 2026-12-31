@@ -476,3 +476,19 @@
   .reward-preview { font-size: 13px; gap: 0 10px; }
   .reward-label { letter-spacing: -.3px; }
 }
+
+.account-page .account-analysis {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  color: var(--engraving);
+  font: 550 15px/22px var(--ui);
+  border-bottom: var(--rule) solid var(--line-soft);
+  border-radius: 0;
+}
+.account-analysis .analysis-sub { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 400; }
+.account-analysis:active { background: var(--surface-soft); }

@@ -201,6 +201,10 @@ Page({
     this.loadCatalog({ force: true });
   },
 
+  onFishAnalysisTap() {
+    wx.navigateTo({ url: "/pages/fish-analysis/index" });
+  },
+
   onAccountTap() {
     wx.navigateTo({ url: "/pages/account/index" });
   },

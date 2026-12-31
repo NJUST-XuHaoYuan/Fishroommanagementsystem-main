@@ -33,11 +33,12 @@ function savedSession() {
 function request(path, method = "GET", data, authenticated = false) {
   const session = authenticated ? savedSession() : null;
   const activity = path === "check-in" || path === "points-history";
+  const analysis = path === "fish-analysis" || path.startsWith("fish-analysis/");
   const wallet = path === "vouchers" || path === "vouchers/redeem";
   const shop = wallet || path === "points-shop" || path === "points-shop/redeem";
   if (authenticated && !session) return Promise.reject(Object.assign(new Error("请先微信登录"), { status: 401 }));
   return new Promise((resolve, reject) => wx.request({
-    url: buildUrl(`/api/mini/${path}`), method, data, timeout: 12000,
+    url: buildUrl(`/api/mini/${path}`), method, data, timeout: analysis && method === "POST" ? 110000 : 12000,
     header: { "Content-Type": "application/json", Accept: "application/json",
       ...(shop && !wallet ? { "X-Fishroom-Shop": "catalog-v3" } : {}),
       ...(path === "membership" && method === "GET" ? { "X-Fishroom-Membership": "summary-v1" } : {}),
@@ -46,12 +47,17 @@ function request(path, method = "GET", data, authenticated = false) {
       const status = Number(response.statusCode);
       const body = response.data || {};
       // Never show another login's member number or profile after switching accounts.
-      if (session && (activity || shop || ["session", "membership", "profile"].includes(path)) && savedSession()?.token !== session.token) {
+      if (session && (analysis || activity || shop || ["session", "membership", "profile"].includes(path)) && savedSession()?.token !== session.token) {
         return reject(Object.assign(new Error("登录状态已变更，请重新进入会员中心"), { status: 401 }));
       }
       if (status >= 200 && status < 300 && body.ok === true) return resolve(body);
       // A delayed response for the previous login must not sign out a new one.
       if (status === 401 && session && savedSession()?.token === session.token) clearSession();
+      if (analysis) {
+        const message = typeof body.error === "string" && status !== 401 ? body.error
+          : status === 401 ? "请先微信登录" : "鱼病分析暂时无法连接，请稍后重试";
+        return reject(Object.assign(new Error(message), { status }));
+      }
       if (activity) {
         const message = status >= 400 && status < 500 && status !== 404 && typeof body.error === "string"
           ? body.error : "积分服务暂不可用，请稍后重试";
@@ -66,7 +72,7 @@ function request(path, method = "GET", data, authenticated = false) {
       reject(Object.assign(new Error(unavailable ? unavailableMessage : body.error || "账号服务暂时不可用"), { status }));
     },
     fail() {
-      if (session && activity && savedSession()?.token !== session.token) {
+      if (session && (activity || analysis) && savedSession()?.token !== session.token) {
         return reject(Object.assign(new Error("登录状态已变更，请重新进入会员中心"), { status: 401 }));
       }
       reject(new Error("网络连接失败，请稍后重试"));
@@ -236,5 +242,17 @@ async function endSession(deleteAccount = false) {
   }
 }
 
-module.exports = { PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership,
+// Keep session credentials in this module. A chooser returning after a login
+// change must not send the previous member's images with the new account.
+function captureAnalysisSession() {
+  const session = savedSession();
+  const key = storageKey();
+  return session ? () => storageKey() === key && savedSession()?.token === session.token : null;
+}
+const analysisOffer = () => request("fish-analysis/offer");
+const analysisStatus = (query = {}) => request("fish-analysis", "GET", query, true);
+const submitAnalysis = body => request("fish-analysis", "POST", body, true);
+const deleteAnalysis = body => request("fish-analysis/delete", "POST", body, true);
+module.exports = { captureAnalysisSession, analysisOffer, analysisStatus, submitAnalysis, deleteAnalysis,
+  PRIVACY_VERSION, login, currentCustomer, currentServiceWechat, currentMembership, applyForMembership,
   currentProfile, updateProfile, checkIn, pointsHistory, currentPointsShop, redeemPoints, redeemCart, currentVouchers, redeemVoucher, endSession };

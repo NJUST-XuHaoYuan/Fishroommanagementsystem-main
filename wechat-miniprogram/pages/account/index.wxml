@@ -107,6 +107,10 @@
           </button>
         </view>
       </view>
+      <button size="mini" class="account-analysis" bindtap="onFishAnalysisTap" disabled="{{savingProfile || checkingIn}}">
+        <image class="shop-link-icon" src="/assets/scan-fish.svg" aria-hidden="true" />
+        <text>AI 鱼病分析</text><text class="analysis-sub">分析与记录</text><view class="row-arrow" aria-hidden="true"></view>
+      </button>
       <view class="profile-section">
         <view class="profile-heading">
           <view class="points-heading" role="heading">{{profileDraft ? '修改个人资料' : '个人资料'}}</view>

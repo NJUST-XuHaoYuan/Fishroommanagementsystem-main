@@ -1,0 +1,181 @@
+<view class="safe-page fish-analysis">
+  <view wx:if="{{!nativeBack}}" class="page-back-row">
+    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>分类目录</text></button>
+  </view>
+  <view class="analysis-content">
+    <view class="analysis-plate">
+      <view class="analysis-headline" role="heading">AI 鱼病分析</view>
+      <view class="analysis-credit" wx:if="{{offer}}">
+        <text wx:if="{{offer.enabled}}"><text class="credit-number">{{offer.price}}</text> 积分 / 次</text>
+        <text wx:else>影像观察与护理建议</text>
+        <text wx:if="{{member && offer.enabled}}" class="remaining">可用 {{points}} 分</text>
+      </view>
+      <view wx:else class="analysis-credit">{{loading ? '正在核对服务状态' : '未能连接分析服务'}}</view>
+      <image class="face" src="/assets/families/008.jpg" mode="aspectFill" aria-hidden="true" />
+    </view>
+
+    <view class="analysis-tabs" wx:if="{{member}}">
+      <button size="mini" class="analysis-tab {{page === 'form' ? 'chosen' : ''}}" aria-pressed="{{page === 'form'}}"
+        data-page="form" bindtap="onTab" disabled="{{submitting || working}}">新建分析</button>
+      <button size="mini" class="analysis-tab {{page !== 'form' ? 'chosen' : ''}}" aria-pressed="{{page !== 'form'}}"
+        data-page="history" bindtap="onTab" disabled="{{submitting || working}}">分析记录</button>
+    </view>
+    <view wx:if="{{problem}}" class="case-notice error-note" role="alert">
+      <text>{{problem}}</text>
+      <button class="text-action" size="mini" bindtap="onRetry" disabled="{{loading || submitting}}">刷新</button>
+    </view>
+    <view wx:if="{{message && !pending}}" class="case-notice" role="status">{{message}}</view>
+
+    <view wx:if="{{loading && !offer}}" class="read-skeleton">
+      <view class="skeleton"></view><view class="skeleton"></view>
+    </view>
+    <view wx:elif="{{submitting || pending}}" class="case-progress">
+      <view class="progress-rule {{waiting || submitting ? 'active' : ''}}" aria-hidden="true"></view>
+      <view class="section-title" role="status">{{submitting ? '正在处理鱼只影像' : waiting ? '正在核对分析结果' : '等待核对结果'}}</view>
+      <view class="body-copy">{{message || '请勿重复提交。报告生成后可在分析记录中查看。'}}</view>
+      <button wx:if="{{!waiting && !submitting}}" size="mini" class="text-action" bindtap="onRetry">查看最新状态</button>
+    </view>
+
+    <view wx:elif="{{page === 'report' && report}}" class="analysis-report">
+      <view class="report-head">
+        <view>
+          <view class="section-title" role="heading">{{report.species}}</view>
+          <view class="caption">{{report.date}} · 已扣 {{report.charged}} 积分</view>
+        </view>
+        <button class="text-action" size="mini" data-page="history" bindtap="onTab">返回记录</button>
+      </view>
+      <view class="report-alert {{report.urgent ? 'urgent' : ''}}">
+        <view wx:if="{{report.urgent}}" class="alert-title">需要尽快处理</view>
+        <text>{{report.urgent ? '请尽快联系水生动物兽医，不要等待下一次分析。' : 'AI 根据影像和描述生成，不能代替检查和确诊。'}}</text>
+      </view>
+      <view class="report-section">
+        <view class="section-title" role="heading">影像所见</view>
+        <view wx:for="{{report.observations}}" wx:key="*this" class="report-copy"><text user-select="{{true}}">{{item}}</text></view>
+      </view>
+      <view class="report-section">
+        <view class="section-title" role="heading">可能病因</view>
+        <view wx:for="{{report.possibilities}}" wx:key="cause" class="cause">
+          <view class="cause-name">{{item.cause}}</view>
+          <text class="body-copy" user-select="{{true}}">{{item.basis}}</text>
+        </view>
+      </view>
+      <view class="report-section">
+        <view class="section-title" role="heading">治疗与护理建议</view>
+        <view wx:if="{{report.priority}}" class="report-copy"><text user-select="{{true}}">{{report.priority}}</text></view>
+        <view wx:for="{{report.care}}" wx:key="*this" class="report-step">
+          <text class="step-index">{{index + 1}}</text><text class="step-copy" user-select="{{true}}">{{item}}</text>
+        </view>
+        <view class="caption">以上建议由 AI 生成。具体药物和剂量请由水生动物兽医结合检查结果确定。</view>
+      </view>
+      <view class="report-section">
+        <view class="section-title" role="heading">还需确认</view>
+        <view wx:for="{{report.checks}}" wx:key="*this" class="report-copy">{{item}}</view>
+      </view>
+      <view class="report-actions">
+        <button class="text-action remove-report" size="mini" bindtap="onDelete" disabled="{{working}}">删除报告</button>
+        <button class="text-action" size="mini" data-page="form" bindtap="onTab" disabled="{{working}}">新建分析<view class="row-arrow" aria-hidden="true"></view></button>
+      </view>
+    </view>
+
+    <view wx:elif="{{page === 'history' && member}}" class="case-history">
+      <view wx:if="{{history.length}}" class="caption private-copy">仅本人可见，再次查看不扣积分。</view>
+      <button wx:for="{{history}}" wx:key="id" size="mini" class="history-row" bindtap="onHistory"
+        data-id="{{item.id}}" disabled="{{working || loading}}">
+        <view class="history-main">
+          <view class="history-species">{{item.species}}</view>
+          <view class="caption">{{item.date}}</view>
+        </view>
+        <text class="history-cost">{{item.price}} 积分</text><view class="row-arrow" aria-hidden="true"></view>
+      </button>
+      <button wx:if="{{more}}" class="text-action more" size="mini" bindtap="onMore" disabled="{{working}}">查看更多</button>
+      <view wx:if="{{!history.length && !loading && !problem}}" class="empty-state">
+        <view class="section-title">还没有分析记录</view>
+        <view class="body-copy">成功生成的报告会保存在这里，重看不收积分。</view>
+      </view>
+    </view>
+
+    <block wx:elif="{{offer}}">
+      <view wx:if="{{!offer.enabled || guest || points < offer.price}}" class="access-note">
+        <view class="section-title">{{!offer.enabled ? '分析服务暂未开放' : guest ? '会员可使用鱼病分析' : '可用积分不足'}}</view>
+        <view class="body-copy" wx:if="{{!offer.enabled}}">当前不会上传影像或扣积分。{{member ? '以往的报告仍可在分析记录中查看。' : '已生成的报告可登录会员后查看。'}}</view>
+        <view class="body-copy" wx:elif="{{guest}}">登录并开通会员后，上传照片或视频，查看可能病因和治疗建议。</view>
+        <view class="body-copy" wx:else>还差 {{offer.price - points}} 分，可到会员中心签到或查看积分明细。</view>
+        <button wx:if="{{guest || offer.enabled}}" class="primary-button" bindtap="onAccount">进入会员中心</button>
+      </view>
+
+      <view class="media-section">
+        <view class="label-row">
+          <view class="section-title" role="heading">{{offer.enabled && member && points >= offer.price ? '鱼只影像' : '拍摄建议'}}</view>
+          <button wx:if="{{offer.enabled && member && points >= offer.price}}" size="mini" class="text-action" bindtap="onGuidance" aria-expanded="{{guidance}}">
+            {{guidance ? '收起建议' : '拍摄建议'}}<view class="row-arrow {{guidance ? 'expanded' : 'down'}}" aria-hidden="true"></view>
+          </button>
+        </view>
+        <view class="guidance" wx:if="{{guidance || !offer.enabled || guest || points < offer.price}}">
+          <view>白光下先拍完整侧面，再对焦异常的体表或鱼鳍。轻微侧拍能避开缸壁反光。</view>
+          <view>呼吸或游姿异常时，尽量固定镜头，拍到鳃盖和全身。视频将按时间抽帧分析。</view>
+        </view>
+        <block wx:if="{{offer.enabled && member && points >= offer.price}}">
+          <view class="media-choices" wx:if="{{!files.length}}">
+            <button class="media-button" size="mini" bindtap="onChoose" data-kind="photo" disabled="{{working || submitting}}">
+              <image src="/assets/analysis-camera.svg" class="choice-icon" aria-hidden="true" />
+              <view>选择照片</view><text class="caption">1 至 3 张</text>
+            </button>
+            <button class="media-button" size="mini" bindtap="onChoose" data-kind="video" disabled="{{working || submitting}}">
+              <image src="/assets/analysis-video.svg" class="choice-icon" aria-hidden="true" />
+              <view>选择视频</view><text class="caption">1 至 15 秒</text>
+            </button>
+          </view>
+          <view wx:else class="selected-files">
+            <view class="file-box" wx:for="{{files}}" wx:key="path">
+              <button class="file-preview" size="mini" aria-label="预览第{{index + 1}}份影像" data-index="{{index}}" bindtap="onPreview">
+                <image wx:if="{{item.poster}}" mode="aspectFill" class="thumbnail" src="{{item.poster}}" />
+                <text wx:if="{{item.seconds}}" class="duration">视频 {{item.seconds}} 秒</text>
+              </button>
+              <button class="remove-file" size="mini" data-index="{{index}}" aria-label="移除第{{index + 1}}份影像" bindtap="onRemove">移除</button>
+            </view>
+            <button wx:if="{{kind === 'photo' && files.length < 3}}" class="add-file" size="mini" data-kind="photo" disabled="{{working}}" bindtap="onChoose">
+              <image src="/assets/analysis-camera.svg" class="choice-icon" aria-hidden="true" />添加照片
+            </button>
+            <button wx:if="{{kind === 'video'}}" class="text-action" size="mini" data-kind="video" disabled="{{working}}" bindtap="onChoose">更换视频</button>
+          </view>
+          <view class="caption">{{working ? '正在准备影像…' : files.length ? '确认后才会上传，原片不会公开。' : '可拍摄或从相册选取，合计不超过 7 MB。'}}</view>
+        </block>
+      </view>
+
+      <block wx:if="{{offer.enabled && member && points >= offer.price}}">
+        <view class="case-fields">
+          <view class="line-field">
+            <text>鱼种</text>
+            <input value="{{species}}" data-field="species" bindinput="onField" placeholder="选填，如黄吊" maxlength="36"
+              disabled="{{submitting}}" aria-label="鱼种，选填" placeholder-class="field-placeholder" />
+          </view>
+          <view class="case-label">异常表现</view>
+          <textarea class="observation" value="{{symptoms}}" bindinput="onField" data-field="symptoms" maxlength="400"
+            placeholder="哪里异常、持续多久了？同缸鱼也有吗？" aria-label="异常表现，必填" cursor-spacing="78"
+            disabled="{{submitting}}" placeholder-class="field-placeholder" />
+          <button class="extra-toggle" size="mini" bindtap="onExpand" aria-expanded="{{expanded}}">
+            补充水质与近期变化<text>选填</text><view class="row-arrow {{expanded ? 'expanded' : 'down'}}" aria-hidden="true"></view>
+          </button>
+          <view class="more-fields" wx:if="{{expanded}}">
+            <view class="case-label">水质记录</view>
+            <textarea class="observation short" value="{{water}}" data-field="water" bindinput="onField" maxlength="160"
+              placeholder="水温、盐度、pH、氨和亚硝酸盐等实测值" aria-label="水质记录" cursor-spacing="78" placeholder-class="field-placeholder" />
+            <view class="case-label">近期变化</view>
+            <textarea class="observation short" value="{{changes}}" data-field="changes" bindinput="onField" maxlength="160"
+              placeholder="新鱼入缸、换水、喂食、用药或设备变化" aria-label="近期变化" cursor-spacing="78" placeholder-class="field-placeholder" />
+          </view>
+        </view>
+        <view wx:if="{{urgent}}" class="report-alert urgent" role="alert">如出现急喘、失衡或多条鱼同时异常，请立即核对增氧与循环，并尽快联系水生动物兽医。</view>
+        <view class="case-submit">
+          <view class="privacy-line">
+            <text>仅拍鱼只，避免个人信息。影像和描述由 DeepSeek 分析。</text>
+            <button class="text-action" size="mini" bindtap="onPrivacy">隐私说明</button>
+          </view>
+          <button class="primary-button" bindtap="onSubmit" disabled="{{loading || working || submitting}}">提交分析 · {{offer.price}} 积分</button>
+          <view class="caption fee-tip">仅生成报告后扣分，分析失败不扣分。</view>
+        </view>
+      </block>
+      <view class="safety-note">AI 建议仅供参考。如有浮头、失衡或突然死亡，请尽快联系水生动物兽医。</view>
+    </block>
+  </view>
+</view>

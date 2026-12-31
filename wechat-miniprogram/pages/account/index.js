@@ -227,6 +227,7 @@ Page({
   },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
+  onFishAnalysisTap() { this.openMemberPage("fish-analysis", "鱼病分析"); },
   onHistoryTap() { this.openMemberPage("points-history", "积分记录"); },
   onOpenCheckIn() {
     const { customer, membership, checking, checkingIn, checkInError, savingProfile, busy } = this.data;

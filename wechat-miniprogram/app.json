@@ -5,6 +5,7 @@
     "pages/specimens/index",
     "pages/detail/index",
     "pages/account/index",
+    "pages/fish-analysis/index",
     "pages/points-history/index",
     "pages/points-shop/index",
     "pages/vouchers/index",

@@ -18,10 +18,10 @@ function displayEntry(entry, key) {
   const stamp = Number.isFinite(time) ? new Date(time + 8 * 3600000).toISOString() : "";
   const month = stamp ? stamp.slice(0, 4) + " 年 " + Number(stamp.slice(5, 7)) + " 月" : "日期不详";
   const date = stamp ? stamp.slice(5, 10) + "  " + stamp.slice(11, 16) : "时间不详";
-  const labels = { gift: "赠送积分", redeem: "积分兑换", return: "兑换取消退回", checkin: "每日签到" };
+  const labels = { analysis: "AI 鱼病分析", gift: "赠送积分", redeem: "积分兑换", return: "兑换取消退回", checkin: "每日签到" };
   const order = kind === "order" || kind === "legacy";
   const title = order ? "订单积分" : labels[kind] || "积分调整";
-  const reason = order ? (orderNo ? "订单 " + orderNo : "")
+  const reason = kind === "analysis" ? "生成分析报告" : order ? (orderNo ? "订单 " + orderNo : "")
     : kind === "checkin" ? (Number.isSafeInteger(days) && days > 0 ? "连续第 " + days + " 天" : "")
     : typeof entry.reason === "string" ? entry.reason.trim() : "";
   return { key, title, reason, points, month, date, amount: format(Math.abs(points)) };
