@@ -9415,7 +9415,9 @@ async function initializeSchema() {
     await initializeCustomerService(pool, stateId);
     // Order creation and approval read the active binding while holding the
     // app_state lock. Initialize schemas before acquiring those connections.
-    if (miniProgramAppId) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
+    // Cloud test has a private copy of the ledger but no production WeChat credentials.
+    // Materialize the same tables before any administrative or balance reads there.
+    if (miniProgramAppId || cloudTestEnabled) await miniMemberships.ensureSchema(miniProgramAuth.ensureSchema);
     else await pool.query(STORED_VALUE_SCHEMA + POINTS_SHOP_SCHEMA + DAILY_CHECKIN_SCHEMA);
     await backfillCustomerApprovals(pool, stateId, Boolean(miniProgramAppId));
 }
