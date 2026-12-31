@@ -15,6 +15,7 @@ import {
   CustomersView,
   PointsShop,
   FishAnalysisSettings,
+  ServiceTrial,
   FinanceView,
   PersonnelAdminView,
   OperationLogsView,
@@ -136,6 +137,7 @@ const VIEW_STATE_KEYS: Record<ViewKey, PersistedKey[]> = {
   pointsShop: ["customers"],
   voucherWallet: ["customers"],
   fishAnalysis: [],
+  serviceTrial: [],
   orders: ["systemSettings", "orders", "customers", "customerSources", "stock", "products", "species", "tankGroups", "shipments", "personnel"],
   catalogManagement: ["publicCatalogPolicy", "species", "speciesCategories", "speciesCategoryMajorMap", "products"],
   finance: ["sites", "systemSettings"],
@@ -2430,6 +2432,7 @@ function AdminApp() {
       case "lossRecords": return <LossRecordsView />;
       case "maintenancePlans": return <MaintenancePlansView key={`${currentUserKey}:${scopedSiteId}`} />;
       case "customers":  return <CustomersView />;
+      case "serviceTrial": return <ServiceTrial key={currentUserKey} />;
       case "fishAnalysis": return <FishAnalysisSettings key={currentUserKey} />;
       case "voucherWallet": return <PointsShop wallet key={`voucher:${currentUserKey}:${scopedSiteId}`} customers={visibleState.customers} />;
       case "pointsShop": return <PointsShop key={`${currentUserKey}:${scopedSiteId}`} customers={visibleState.customers} />;

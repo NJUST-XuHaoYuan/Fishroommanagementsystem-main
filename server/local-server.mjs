@@ -30,6 +30,7 @@ import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembersh
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
 import { useOrderVoucher, releaseOrderVoucher } from "./customer-vouchers.mjs";
 import { DAILY_CHECKIN_SCHEMA } from "./mini-points-activity.mjs";
+import { createTrial } from "./dsh-trial.mjs";
 import { createFishAnalysis } from "./fish-analysis.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { canReadApproval } from "./approval-inbox.mjs";
@@ -795,6 +796,25 @@ const miniProgramAuth = createMiniProgramAuth({
   readMembershipBody,
 });
 
+const handleTrial = createTrial({
+  secret: authTokenSecret, tokenFor: bearerTokenFromRequest, readBody,
+  revalidate: authenticateApiRequest, cloudTest: cloudTestEnabled,
+  socketPath: process.env.NODE_ENV === "test" ? process.env.FISHROOM_TRIAL_TEST_SOCKET : undefined,
+  async snapshot(req, priorVersion) {
+    if (priorVersion) {
+      const { rows: [head] } = await pool.query("SELECT revision::text AS version FROM app_state WHERE id = $1", [stateId]);
+      if (head?.version === priorVersion) return { version: priorVersion };
+    }
+    const plan = planStateSliceDependencies(["customers", "orders", "products", "shipments", "species"]);
+    const fields = [...new Set(["personnel", ...plan.queryKeys])];
+    const { rows: [row] } = await pool.query(
+      `SELECT revision::text AS version, fields.* ${stateProjection(fields)}`, [stateId]);
+    refreshLockedMutationAuth(req, row);
+    const projected = Object.fromEntries(plan.queryKeys.map(key => [key, row[key] ?? null]));
+    const data = pickState(sanitizeStateForResponse(projected, req), plan.requestedKeys, { liteSpecies: true });
+    return { version: row.version, data };
+  },
+});
 const negotiateSlice = createSliceManifests();
 const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
@@ -9980,6 +10000,7 @@ async function handleApi(req, res, url) {
     }
   }
 
+  if (url.pathname.startsWith("/api/dsh-trial/")) return handleTrial(req, res, url);
   if (await handleSchedule(req, res, url)) return;
   if (await handleStoredValue(req, res, url)) return;
   if (await pointsShop.handle(req, res, url, true)) return;

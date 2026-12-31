@@ -19,6 +19,8 @@ test("the standalone points shop uses customer update permission for both naviga
   const { Layout } = await server.ssrLoadModule("/src/app/components/Layout.tsx");
   const { StoreContext, initialState } = await server.ssrLoadModule("/src/app/store.ts");
   function check(user, allowed) {
+    const namedAdmin = user.role === "admin" && user.username === "admin";
+    assert.equal(resolveDashboardView("serviceTrial", user), namedAdmin ? "serviceTrial" : "dashboard");
     assert.equal(resolveDashboardView("fishAnalysis", user), user.role === "admin" ? "fishAnalysis" : "dashboard");
     assert.equal(resolveDashboardView("voucherWallet", user), allowed ? "voucherWallet" : "dashboard");
     const view = resolveDashboardView("pointsShop", user);
@@ -27,6 +29,7 @@ test("the standalone points shop uses customer update permission for both naviga
       { value: { state: { ...initialState, user }, activeSiteId: "nanjing" } },
       createElement(Layout, { view, setView() {}, saveStatus: "idle" })));
     const nav = html.match(/<nav\b[\s\S]*?<\/nav>/)[0];
+    assert.equal((nav.match(/AI 客服试聊/g) ?? []).length, namedAdmin ? 1 : 0);
     assert.equal((nav.match(/AI 鱼病分析/g) ?? []).length, user.role === "admin" ? 1 : 0);
     assert.equal((nav.match(/抵扣券管理/g) ?? []).length, allowed ? 1 : 0);
     assert.equal((nav.match(/积分商城/g) ?? []).length, allowed ? 1 : 0);
@@ -36,6 +39,8 @@ test("the standalone points shop uses customer update permission for both naviga
     }
   }
   check(admin, true);
+  check({ ...admin, username: "secondAdmin" }, true);
+  check({ ...staff, username: "admin" }, false);
   check(staff, false);
   assert.equal(resolveDashboardView("pointsShop", null), "daily");
   for (const role of ["staff", "finance"]) {

@@ -572,3 +572,13 @@
     animation: none;
   }
 }
+
+/* The trial has its own scrolling conversation and small-screen navigation. */
+.fishroom-admin-shell .fishroom-content[data-view="serviceTrial"] {
+  padding: 0;
+  overflow: hidden;
+}
+
+.fishroom-content[data-view="serviceTrial"] > div {
+  height: 100%;
+}

@@ -22,6 +22,7 @@ import {
   Package,
   Waves,
   ContactRound,
+  MessagesSquare,
   type LucideIcon,
   ChevronRight,
   ChevronDown,
@@ -73,6 +74,7 @@ export type ViewKey =
   | "pointsShop"
   | "voucherWallet"
   | "fishAnalysis"
+  | "serviceTrial"
   | "orders"
   | "catalogManagement"
   | "finance"
@@ -117,6 +119,7 @@ const NAV: NavSection[] = [
       { key: "customers", icon: ContactRound, label: "客户管理" },
       { key: "pointsShop", icon: Store, label: "积分商城" },
       { key: "voucherWallet", icon: Ticket, label: "抵扣券管理" },
+      { key: "serviceTrial", icon: MessagesSquare, label: "AI 客服试聊", adminOnly: true },
       { key: "fishAnalysis", icon: ScanLine, label: "AI 鱼病分析", adminOnly: true },
       { key: "orders", icon: ShoppingBag, label: "订单管理" },
       { key: "catalogManagement", icon: BookOpen, label: "鱼单管理", adminOnly: true },

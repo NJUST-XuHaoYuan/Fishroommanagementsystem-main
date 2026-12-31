@@ -13,6 +13,9 @@ export function canAccessAdminDashboard(user: User): boolean {
 
 /** Daily management remains readable to staff under the existing menu policy. */
 export function resolveDashboardView(requestedView: ViewKey, user: User): ViewKey {
+  if (requestedView === "serviceTrial" && (user?.role !== "admin" || user.username !== "admin")) {
+    return canAccessDashboard(user) ? "dashboard" : "daily";
+  }
   if (requestedView === "fishAnalysis" && user?.role !== "admin") {
     return canAccessDashboard(user) ? "dashboard" : "daily";
   }
