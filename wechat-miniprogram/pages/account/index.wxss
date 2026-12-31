@@ -78,55 +78,37 @@
   .login-form .login-consent .login-privacy-link { font-size: 13px; }
 }
 
-/* Center the brand and membership status between the two groups of fish. */
+/* Compact signed-in masthead, separate from the illustrated login cover. */
 .account-plate {
-  position: relative;
   display: flex;
-  flex-direction: column;
+  justify-content: center;
   align-items: center;
-  height: min(58vw, 348px);
-  overflow: hidden;
+  gap: 14px;
+  padding: 16px var(--gutter) 0;
   background: var(--surface);
 }
-
-.account-print { position: absolute; inset: 0; width: 100%; height: 100%; }
-.account-logo { position: absolute; top: 8.67%; width: 25.4%; height: 43.8%; }
-.account-plate + .account-error { margin: 0 var(--gutter) 12px; text-align: center; }
-
+.account-logo { width: clamp(70px, 20vw, 84px); height: clamp(70px, 20vw, 84px); }
+.account-plate + .account-error { margin: 8px var(--gutter) 0; text-align: center; }
 .account-brand-name {
   color: var(--engraving);
   font-family: var(--display);
   font-weight: 700;
 }
-
-.account-plate .account-brand-name {
-  position: absolute;
-  top: 56%;
-  white-space: nowrap;
-  font-size: min(6.43vw, 38.58px);
-  line-height: 1.25;
-  letter-spacing: 0.076em;
-  padding-left: 0.076em;
+.account-identity { text-align: center; }
+.account-identity .account-brand-name {
+  font-size: clamp(22px, 6vw, 25px);
+  line-height: 1.35;
+  letter-spacing: .12em;
+  padding-left: .12em;
 }
-
 .account-status {
-  position: absolute;
-  top: 75.5%;
+  margin-top: 3px;
   color: var(--brand-dark);
-  font-family: var(--display);
-  white-space: nowrap;
-  font-size: min(4.22vw, 25.32px);
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0.15em;
-  padding-left: 0.15em;
+  font: 500 13px/20px var(--ui);
+  letter-spacing: .18em;
+  padding-left: .18em;
 }
-
-.account-checking {
-  font-size: min(3.8vw, 22.8px);
-  letter-spacing: 0;
-  padding-left: 0;
-}
+.account-checking { letter-spacing: 0; padding-left: 0; }
 
 .consent-label,
 .login-consent .login-privacy-link,
@@ -330,13 +312,13 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0,1fr));
   padding: 6px 0;
-  border-bottom: var(--rule) solid var(--line);
 }
+.member-overview { padding-bottom: 0; }
 .member-links .shop-link {
   display: flex;
   position: relative;
   width: 100%;
-  min-height: 53px;
+  min-height: 56px;
   margin: 0;
   padding: 0 15px;
   align-items: center;
@@ -346,11 +328,15 @@
   letter-spacing: .5px;
   white-space: nowrap;
 }
-.shop-link + .shop-link::before { position: absolute; left: 0; width: var(--rule); height: 22px; content: ""; background: var(--line); }
-.shop-link-icon { width: 20px; height: 20px; }
+.member-links .shop-link:active { background: var(--surface-soft); }
+.member-links .shop-link:nth-child(n+3) { border-top: var(--rule) solid var(--line-soft); }
+.member-links .shop-link:nth-child(even)::before { position: absolute; left: 0; width: var(--rule); height: 22px; content: ""; background: var(--line); }
+.shop-link-icon { flex: none; width: 20px; height: 20px; }
 .shop-link .row-arrow, .account-row .row-arrow { margin-left: auto; }
+.shop-link .profile-expanded { transform: rotate(135deg); color: var(--brand); }
 .wallet-count {
   flex: none;
+  margin: 0 -3px;
   min-width: 18px;
   padding: 0 4px;
   border-radius: 10px;
@@ -362,7 +348,7 @@
 }
 
 /* The display and edit states keep the same baseline and left column. */
-.profile-section { margin-top: 16px; }
+.profile-section { padding-top: 9px; border-top: var(--rule) solid var(--line-soft); }
 .profile-heading { margin-bottom: 5px; }
 .profile-heading .membership-link { min-width: 44px; justify-content: flex-end; }
 .profile-row { display: flex; align-items: flex-start; min-height: 43px; padding: 10px 0; gap: 14px; }
@@ -405,13 +391,12 @@
 
 @media (max-width: 380px) {
   .member-links .shop-link { padding: 0 10px; gap: 7px; letter-spacing: 0; }
-  .wallet-count { margin-left: -2px; }
 }
 @media (max-width: 365px) {
   .member-card { padding: 4px 14px 16px; }
   .member-links .shop-link { padding: 0 9px; font-size: 14px; }
   .shop-link-icon { width: 18px; height: 18px; }
-  .wallet-count + .row-arrow { display: none; }
+  .wallet-count { padding: 0 3px; font-size: 11px; }
   .balance-caption { gap: 6px; }
   .balance-detail { padding-left: 7px; }
   .points-total { font-size: clamp(15px, calc(67vw / var(--digits)), 10.6vw); }
@@ -476,19 +461,3 @@
   .reward-preview { font-size: 13px; gap: 0 10px; }
   .reward-label { letter-spacing: -.3px; }
 }
-
-.account-page .account-analysis {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: 54px;
-  gap: 9px;
-  margin: 0;
-  padding: 0;
-  color: var(--engraving);
-  font: 550 15px/22px var(--ui);
-  border-bottom: var(--rule) solid var(--line-soft);
-  border-radius: 0;
-}
-.account-analysis .analysis-sub { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 400; }
-.account-analysis:active { background: var(--surface-soft); }

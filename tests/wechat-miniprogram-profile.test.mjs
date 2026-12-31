@@ -110,7 +110,7 @@ test("pull refresh replaces a linked balance and clears stale amounts on binding
 });
 
 test("active member number is selectable above the balance and copies independently of the application reference", async () => {
-  const area = template.split("membership.status === 'active'")[1].split("当前积分")[0];
+  const area = template.split(`<block wx:elif="{{membership && membership.status === 'active'}}">`)[1].split("当前积分")[0];
   assert.match(area, /wx:if="\{\{membership\.memberNo\}\}"/);
   assert.match(area, /会员编号[\s\S]*<text user-select="\{\{true\}\}">\{\{membership\.memberNo\}\}<\/text>/);
   assert.match(area, /bindtap="onCopyMemberNo"/);
@@ -190,6 +190,70 @@ test("account hides logout and deletion actions, with working privacy access and
   assert.doesNotMatch(privacy, /可在会员中心注销/);
 });
 
+test("the four member actions use aligned pairs and only render profile details when expanded", async () => {
+  const area = template.split('class="member-links"')[1].split('class="profile-section"')[0];
+  const links = Array.from(area.matchAll(/<button class="shop-link"[^>]*bindtap="(\w+)"[^>]*>[\s\S]*?<text>([^<]+)<\/text>[\s\S]*?<\/button>/g));
+  assert.deepEqual(links.map(([, action, label]) => [action, label]), [
+    ["onPointsShopTap", "积分商城"], ["onVouchersTap", "我的券包"],
+    ["onProfileTap", "个人资料"], ["onFishAnalysisTap", "鱼病分析"]
+  ]);
+  for (const [markup] of links) {
+    assert.match(markup, /class="shop-link-icon"/);
+    assert.match(markup, /class="row-arrow/);
+  }
+  assert.match(area, /aria-expanded="{{profileOpen}}"/);
+  assert.match(template, /wx:if="{{profileOpen}}" class="profile-section"/);
+  const styles = await read("pages/account/index.wxss");
+  assert.match(styles, /\.member-links\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
+  assert.match(styles, /\.shop-link:nth-child\(even\)::before/);
+});
+
+test("profile disclosure protects drafts, stays open after saving and resets for the next member", async () => {
+  const { page, auth, dialogs, calls } = harness();
+  await page.refreshAccount();
+  assert.equal(page.data.profileOpen, false);
+  page.onProfileTap();
+  assert.equal(page.data.profileOpen, true);
+  page.onEditProfile();
+  edit(page, "name", "新昵称");
+  page.onProfileTap();
+  dialogs[0].success({ confirm: false });
+  assert.equal(page.data.profileOpen, true);
+  assert.equal(page.data.profileDraft.name, "新昵称");
+  page.onProfileTap();
+  dialogs[1].success({ confirm: true });
+  assert.equal(page.data.profileOpen, false);
+  assert.equal(page.data.profileDraft, null);
+  assert.deepEqual(calls, ["read"]);
+  page.onProfileTap();
+  page.onEditProfile();
+  await submit(page, { name: "新昵称" });
+  assert.equal(page.data.profileOpen, true);
+  assert.equal(page.data.profile.name, "新昵称");
+  auth.currentCustomer = async () => ({ id: "another" });
+  await page.refreshAccount();
+  assert.equal(page.data.profileOpen, false);
+});
+
+test("a failed profile read can be reopened and retried without exposing other accounts", async () => {
+  const { page, auth } = harness({ currentProfile: async () => { throw responseError(503); } });
+  await page.refreshAccount();
+  page.onProfileTap();
+  page.onProfileTap();
+  page.onProfileTap();
+  assert.ok(page.data.profileError);
+  auth.currentProfile = async () => sample;
+  await page.refreshAccount();
+  assert.equal(page.data.profileOpen, true);
+  assert.equal(page.data.profileError, "");
+  page.onEditProfile();
+  edit(page, "phone", "123");
+  auth.currentMembership = async () => ({ ...active, memberNo: "MF00000999" });
+  await page.refreshAccount();
+  assert.equal(page.data.profileOpen, false);
+  assert.equal(page.data.profileDraft, null);
+});
+
 test("guests, unbound, pending, rejected users and failed membership lookups never request contact details", async () => {
   for (const state of ["guest", null, "pending", "rejected", "error"]) {
     const { page, calls } = harness({
@@ -200,6 +264,8 @@ test("guests, unbound, pending, rejected users and failed membership lookups nev
       }
     });
     await page.refreshAccount();
+    page.onProfileTap();
+    assert.equal(page.data.profileOpen, false);
     page.onEditProfile();
     await submit(page, { name: "x" });
     assert.equal(page.data.profile, null);

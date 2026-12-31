@@ -78,7 +78,7 @@ function copyMembershipCode(page, value, label) {
 
 Page({
   data: {
-    profileFields, ...emptyProfile,
+    profileFields, ...emptyProfile, profileOpen: false,
     showCustomerTools, serviceWechatId, serviceName: "", personalService: false, copyingServiceWechat: false,
     customer: null, membership: null,
     checking: true, checkingIn: false, checkInOpen: false, checkInError: "", busy: false, applying: false, accepted: false, error: "",
@@ -130,14 +130,17 @@ Page({
       this.stopCheckIn();
       const previous = this.data.profile;
       const draft = this.data.profileDraft;
+      const profileOpen = this.data.profileOpen && membership?.status === "active" &&
+        membership.memberNo === this.data.membership?.memberNo;
       const resetApplication = membership && membership.status !== "rejected";
-      this.setData({ membership, membershipError: "", checkingIn: false, checkInError: "", ...emptyProfile, ...(resetApplication ? emptyApplication() : {}) });
+      this.setData({ membership, membershipError: "", checkingIn: false, checkInError: "", ...emptyProfile, profileOpen,
+        ...(resetApplication ? emptyApplication() : {}) });
       if (membership?.status === "active") {
         if (membership.checkIn) this.watchCheckIn(result.checkIn);
         try {
           const profile = await auth.currentProfile();
           // 微信切回前台时先复核绑定，档案未变化才恢复未提交的输入。
-          const restore = draft && previous?.revision === profile.revision;
+          const restore = profileOpen && draft && previous?.revision === profile.revision;
           this.setData({
             profile, profileDraft: restore ? draft : null,
             profileNotice: draft && !restore ? "资料已更新，请核对后重新修改。" : ""
@@ -156,7 +159,7 @@ Page({
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
       else {
         this.stopCheckIn();
-        this.setData({ ...emptyProfile, membership: null, membershipError: error.message });
+        this.setData({ ...emptyProfile, profileOpen: false, membership: null, membershipError: error.message });
       }
     }
   },
@@ -165,16 +168,24 @@ Page({
     this.stopCheckIn();
     this.setData({
       serviceWechatId, serviceName: "", personalService: false,
-      ...emptyProfile, customer: null, membership: null, accepted: false, error, membershipError: "",
+      ...emptyProfile, profileOpen: false, customer: null, membership: null, accepted: false, error, membershipError: "",
       checkingIn: false, checkInError: "",
       ...emptyApplication()
     });
+  },
+  onProfileTap() {
+    const { customer, membership, profileOpen, profile, checking, checkingIn, savingProfile } = this.data;
+    if (!customer || membership?.status !== "active" || checking || checkingIn || savingProfile) return;
+    if (!profileOpen) return this.setData({ profileOpen: true });
+    this.confirmDiscard(() => this.setData({
+      profileOpen: false, profileDraft: null, profileNotice: "", ...(profile ? { profileError: "" } : {})
+    }));
   },
   onEditProfile() {
     const { customer, membership, profile, profileDraft, busy, checking, savingProfile } = this.data;
     if (!customer || membership?.status !== "active" || !profile || profileDraft || busy || checking || savingProfile) return;
     const { name, wechat, phone, address } = profile;
-    this.setData({ profileDraft: { name, wechat, phone, address }, profileError: "", profileNotice: "" });
+    this.setData({ profileOpen: true, profileDraft: { name, wechat, phone, address }, profileError: "", profileNotice: "" });
   },
   onProfileInput(event) {
     const key = event.currentTarget.dataset.key;
@@ -305,7 +316,7 @@ Page({
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
       else if (error.status === 403 || error.status === 409) {
         this.stopCheckIn();
-        this.setData({ checkingIn: false, membership: null, ...emptyProfile });
+        this.setData({ checkingIn: false, membership: null, ...emptyProfile, profileOpen: false });
         await this.refreshAccount();
       } else this.setData({ checkInError: "暂时无法确认签到状态" });
     } finally {

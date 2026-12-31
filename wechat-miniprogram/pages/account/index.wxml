@@ -4,12 +4,13 @@
   </view>
   <block wx:if="{{customer || checking}}">
     <view class="account-plate">
-      <image class="account-print" src="/assets/stored-engraving.jpg" mode="aspectFill" aria-hidden="true" />
       <image class="account-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
-      <view class="account-brand-name">海洋森林</view>
-      <view wx:if="{{checking}}" class="account-status account-checking" role="status">正在确认账号状态</view>
-      <view wx:elif="{{membership && membership.storedBalanceText}}" class="account-status">储值会员</view>
-      <view wx:else class="account-status">微信已登录</view>
+      <view class="account-identity">
+        <view class="account-brand-name">海洋森林</view>
+        <view wx:if="{{checking}}" class="account-status account-checking" role="status">正在确认账号状态</view>
+        <view wx:elif="{{membership && membership.storedBalanceText}}" class="account-status">储值会员</view>
+        <view wx:else class="account-status">微信已登录</view>
+      </view>
     </view>
     <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
   </block>
@@ -37,7 +38,7 @@
       </view>
     </view>
   </view>
-  <view wx:if="{{customer && !checking}}" class="membership-panel">
+  <view wx:if="{{customer && !checking}}" class="membership-panel {{membership && membership.status === 'active' && !profileOpen ? 'member-overview' : ''}}">
     <block wx:if="{{membershipError}}">
       <view class="account-error" role="alert">{{membershipError}}</view>
       <button class="membership-link" bindtap="refreshAccount">重新查询</button>
@@ -105,13 +106,17 @@
             <text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text>
             <view class="row-arrow" aria-hidden="true"></view>
           </button>
+          <button class="shop-link" size="mini" bindtap="onProfileTap" disabled="{{savingProfile || checkingIn}}" aria-expanded="{{profileOpen}}">
+            <image class="shop-link-icon" src="/assets/user-round.svg" aria-hidden="true" />
+            <text>个人资料</text><view class="row-arrow {{profileOpen ? 'profile-expanded' : ''}}" aria-hidden="true"></view>
+          </button>
+          <button class="shop-link" size="mini" bindtap="onFishAnalysisTap" disabled="{{savingProfile || checkingIn}}" aria-label="AI 鱼病分析与记录">
+            <image class="shop-link-icon" src="/assets/analysis-care.svg" aria-hidden="true" />
+            <text>鱼病分析</text><view class="row-arrow" aria-hidden="true"></view>
+          </button>
         </view>
       </view>
-      <button size="mini" class="account-analysis" bindtap="onFishAnalysisTap" disabled="{{savingProfile || checkingIn}}">
-        <image class="shop-link-icon" src="/assets/analysis-care.svg" aria-hidden="true" />
-        <text>AI 鱼病分析</text><text class="analysis-sub">分析与记录</text><view class="row-arrow" aria-hidden="true"></view>
-      </button>
-      <view class="profile-section">
+      <view wx:if="{{profileOpen}}" class="profile-section">
         <view class="profile-heading">
           <view class="points-heading" role="heading">{{profileDraft ? '修改个人资料' : '个人资料'}}</view>
           <button wx:if="{{profileDraft}}" class="membership-link" size="mini" bindtap="onCancelProfile" disabled="{{savingProfile}}">取消</button>
