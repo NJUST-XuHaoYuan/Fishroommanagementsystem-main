@@ -7,26 +7,7 @@
   overflow-wrap: anywhere;
 }
 .shop.with-bill { padding-bottom: calc(var(--nav-height) + 155px + var(--inset)); }
-.shop .page-back-row { justify-content: center; }
-.shop .page-back-button { position: absolute; left: var(--gutter); }
-.nav-label, .sheet-head { font: 600 18px/25px var(--display); color: var(--engraving); letter-spacing: 1px; }
-.shop-balance {
-  display: flex;
-  align-items: center;
-  height: min(29vw, 186px);
-  color: var(--engraving);
-}
-.shop-fish { display: block; width: 43.5%; height: 100%; }
-.balance-copy { min-width: 0; flex: 1; text-align: center; }
-.balance-title { font: 600 16px/23px var(--display); letter-spacing: .16em; }
-.balance-total {
-  margin-top: 3px;
-  font-family: var(--figures);
-  font-size: min(11vw, 48px, calc(90vw / var(--characters)), calc(556px / var(--characters)));
-  font-variant-numeric: lining-nums tabular-nums;
-  line-height: 1.1;
-  white-space: nowrap;
-}
+.sheet-head { font: 600 18px/25px var(--display); color: var(--engraving); letter-spacing: 1px; }
 .shop-notice { padding: 12px var(--gutter); background: var(--brand-soft); color: var(--brand-dark); }
 .shop-state { padding: 10vh var(--gutter) 32px; text-align: center; color: var(--muted); }
 .state-icon { display: block; width: 34px; height: 34px; margin: 0 auto 18px; opacity: .75; }
@@ -536,9 +517,6 @@
 /* Short displays retain the prices above the fixed dock without reducing hit areas. */
 @media (max-height: 680px) {
   .shop { --nav-height: 56px; }
-  .shop-balance { height: 15vh; }
-  .shop-fish { width: min(43.5%, 22.5vh); }
-  .balance-total { font-size: min(6.3vh, calc(78vw / var(--characters))); }
   .shop-grid:not(.single) .shop-photo { padding-top: 86%; }
   .shop-grid:not(.single) .card-copy { padding-top: 8px; }
   .shop-grid:not(.single) .item-intro { margin-top: 2px; }

@@ -1,15 +1,20 @@
 const auth = require("../../utils/customer-auth");
 const media = require("../../utils/fish-media");
 const { newMutationId } = require("../../utils/exchange-tickets");
-const { hasNativeBack, returnToParent } = require("../../utils/navigation");
+const { numberText } = require("../../utils/points-cart");
+const { getNavigationMetrics, returnToParent } = require("../../utils/navigation");
 
 const form = () => ({ files: [], kind: "", species: "", symptoms: "", water: "", changes: "", expanded: false, urgent: false });
 const privateState = () => ({
-  ...form(), report: null, history: [], more: false, points: 0, pending: "", member: false,
+  ...form(), report: null, history: [], more: false, points: 0, pointsText: "", pending: "", member: false,
   waiting: false, working: false, submitting: false, message: "", problem: "", page: "form",
 });
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9-]{24,64}$/.test(id);
 const validNumber = n => Number.isSafeInteger(n) && n >= 0;
+function balance(points) {
+  if (!validNumber(points)) throw new Error("请刷新核对积分");
+  return { points, pointsText: numberText(points) };
+}
 function dateLabel(value) {
   const date = Date.parse(value);
   if (!Number.isFinite(date)) return "";
@@ -44,9 +49,11 @@ function toTop() { wx.pageScrollTo?.({ scrollTop: 0, duration: 0 }); }
 Page({
   data: { ...privateState(), loading: true, offer: null, guidance: false, guest: false },
   onLoad() {
-    this.setData({ nativeBack: hasNativeBack("pages/account/index") || hasNativeBack("pages/catalog/index") });
+    this.updateNavigation();
     wx.hideShareMenu?.();
   },
+  onResize() { this.updateNavigation(); },
+  updateNavigation() { this.setData({ header: getNavigationMetrics(44) }); },
   onShow() {
     this.hidden = false;
     if (this.same && !this.same()) this.reset();
@@ -66,11 +73,7 @@ Page({
     this.same = null;
     this.quote = null;
   },
-  onBackTap() { returnToParent("pages/catalog/index"); },
-  onAccount() {
-    if (hasNativeBack("pages/account/index")) return wx.navigateBack();
-    wx.navigateTo({ url: "/pages/account/index" });
-  },
+  onBackTap() { returnToParent("pages/account/index"); },
   onPrivacy() { wx.navigateTo({ url: "/pages/privacy/index" }); },
   async onPullDownRefresh() {
     try { if (!this.sending && !this.choosing && !this.deleting) await this.load(); }
@@ -106,9 +109,10 @@ Page({
         this.setData({ offer: current, guest: true });
         return;
       }
-      if (!guard() || !validNumber(data.points) || typeof data.bindingKey !== "string" || !data.bindingKey) {
+      if (!guard() || typeof data.bindingKey !== "string" || !data.bindingKey) {
         throw new Error("会员信息已变化，请刷新");
       }
+      const currentBalance = balance(data.points);
       const history = entries(data);
       if (this.quote && this.quote.bindingKey !== data.bindingKey) this.reset();
       this.same = guard;
@@ -116,7 +120,7 @@ Page({
       const pending = validId(data.pending) ? data.pending : this.data.pending;
       const resume = this.resumeId || this.data.report?.id;
       this.resumeId = "";
-      this.setData({ offer: current, points: data.points, member: true, guest: false, loading: false,
+      this.setData({ offer: current, ...currentBalance, member: true, guest: false, loading: false,
         history, more: !!data.more, pending, waiting: false, working: false,
         ...(this.data.page === "report" ? { report: null, page: "history" } : {}) });
       if (pending) return this.check(pending);
@@ -236,15 +240,15 @@ Page({
       this.schedule(result.id);
       return;
     }
-    if (!validNumber(points)) throw new Error("请刷新核对积分");
+    const currentBalance = balance(points);
     if (result.status === "completed") {
-      this.setData({ ...form(), pending: "", waiting: false, points, page: "report", report: displayResult(result),
+      this.setData({ ...form(), pending: "", waiting: false, ...currentBalance, page: "report", report: displayResult(result),
         message: repeated ? "相同内容已生成报告，未重复扣分。" : "", problem: "" });
       toTop();
       return;
     }
     const note = result.status === "insufficient" ? "暂时无法判断，未扣积分。" + result.message : "分析未完成，未扣积分。请稍后重试。";
-    this.setData({ pending: "", waiting: false, points, page: "form", message: note, problem: "" });
+    this.setData({ pending: "", waiting: false, ...currentBalance, page: "form", message: note, problem: "" });
     toTop();
   },
   schedule(id) {
@@ -291,7 +295,7 @@ Page({
       if (read !== this.read || !this.sessionOk()) return;
       if (data.bindingKey !== this.quote.bindingKey) { this.reset(); return this.load(); }
       if (data.result?.id !== id) throw new Error("报告编号不符，请重新读取");
-      this.setData({ report: displayResult(data.result), page: "report", points: data.points });
+      this.setData({ report: displayResult(data.result), page: "report", ...balance(data.points) });
       toTop();
     } catch (error) {
       if (read === this.read) this.setData({ problem: error.message || "无法读取报告，请刷新" });

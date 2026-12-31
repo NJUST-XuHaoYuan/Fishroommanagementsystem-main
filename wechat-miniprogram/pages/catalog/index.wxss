@@ -13,7 +13,7 @@
 
 .catalog-service {
   display: flex;
-  flex: 1 1 144px;
+  flex: 1 1 148px;
   min-width: 0;
   max-width: 100%;
   margin-right: auto;
@@ -51,15 +51,6 @@
   line-height: 20px;
   white-space: nowrap;
 }
-
-.catalog-utilities .utility-button {
-  flex-direction: column;
-  gap: 3px;
-  min-height: 48px;
-  font-size: 13px;
-  line-height: 18px;
-}
-.catalog-utilities .utility-button:active { color: var(--brand); opacity: .75; }
 
 .catalog-service-action {
   color: var(--brand);
@@ -253,7 +244,6 @@
 @media (max-width: 374px) {
   .catalog-utilities { column-gap: 6px; }
   .catalog-service { gap: 3px; }
-  .named-wechat-label { display: none; }
   .catalog-service-label, .catalog-service-action { font-size: 12px; }
   .catalog-service-id, .catalog-utilities .utility-button { font-size: 13px; }
   .catalog-utilities .utility-button { gap: 4px; }

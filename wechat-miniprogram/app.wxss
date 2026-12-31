@@ -205,6 +205,33 @@ input, textarea { caret-color: var(--brand); }
   line-height: 20px;
 }
 
+/* 会员中心的积分商城与鱼病分析共用同一版式。 */
+.points-nav { justify-content: center; }
+.points-nav .page-back-button { position: absolute; left: var(--gutter); }
+.points-nav .nav-label { font: 600 18px/25px var(--display); color: var(--engraving); letter-spacing: 1px; }
+.points-banner {
+  display: flex;
+  align-items: center;
+  height: min(29vw, 186px);
+  color: var(--engraving);
+}
+.points-banner .balance-fish { display: block; width: 43.5%; height: 100%; }
+.points-banner .balance-copy { min-width: 0; flex: 1; text-align: center; }
+.points-banner .balance-title { font: 600 16px/23px var(--display); letter-spacing: .16em; }
+.points-banner .balance-total {
+  margin-top: 3px;
+  font-family: var(--figures);
+  font-size: min(11vw, 48px, calc(90vw / var(--characters)), calc(556px / var(--characters)));
+  font-variant-numeric: lining-nums tabular-nums;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+@media (max-height: 680px) {
+  .points-banner { height: 15vh; }
+  .points-banner .balance-fish { width: min(43.5%, 22.5vh); }
+  .points-banner .balance-total { font-size: min(6.3vh, calc(78vw / var(--characters))); }
+}
+
 .page-back-arrow, .back-symbol, .minor-arrow, .record-arrow, .product-arrow, .search-result-arrow, .row-arrow {
   display: block;
   flex: 0 0 8px;

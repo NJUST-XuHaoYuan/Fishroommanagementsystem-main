@@ -1,16 +1,7 @@
-.analysis-content { max-width: 640px; padding: 0 var(--gutter); margin: 0 auto; }
-.analysis-plate {
-  --fish-width: min(37vw, 145px);
-  display: flex; flex-direction: column; justify-content: center;
-  position: relative; min-height: 108px; padding: 13px calc(var(--fish-width) + 4px) 13px 0; overflow: hidden;
-  border-top: 1px solid var(--engraving); border-bottom: var(--rule) solid var(--line);
-  color: var(--engraving);
-}
-.analysis-headline { font: 700 26px/36px var(--display); letter-spacing: 1px; }
-.analysis-credit { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 11px; margin-top: 6px; font-size: 13px; }
-.credit-number { font: 550 20px/22px var(--figures); }
-.remaining { color: var(--muted); }
-.analysis-fish { position: absolute; top: 0; right: 0; width: var(--fish-width); height: 100%; pointer-events: none; }
+.fish-analysis { max-width: 640px; margin: 0 auto; }
+.analysis-content { padding: 0 var(--gutter); }
+.analysis-fish { transform: scaleX(-1); }
+.case-price { margin-left: 10px; font: 400 13px/20px var(--ui); letter-spacing: 0; color: var(--muted); }
 .analysis-tabs, .label-row, .history-row, .report-head, .report-actions, .privacy-line, .case-notice {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
@@ -117,13 +108,7 @@
 .report-actions { padding-top: 10px; }
 .fish-analysis .remove-report { color: var(--coral); }
 @media (max-width: 359px) {
-  .analysis-plate { min-height: 95px; }
-  .analysis-headline { font-size: 23px; line-height: 30px; }
-  .analysis-credit { font-size: 12px; gap: 0 7px; }
   .media-choices { gap: 10px; }
   .privacy-line { gap: 8px; }
   .fee-tip { font-size: 12px; }
-}
-@media (min-width: 600px) {
-  .analysis-plate { --fish-width: 174px; min-height: 128px; }
 }

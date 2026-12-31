@@ -1,13 +1,13 @@
 <view class="safe-page shop {{tab === 'cart' && cart.rows.length ? 'with-bill' : ''}}">
-  <view class="page-back-row" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
+  <view class="page-back-row points-nav" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
     <text class="nav-label" role="heading">积分商城</text>
   </view>
   <view wx:if="{{notice}}" class="shop-notice" role="status">{{notice}}</view>
   <!-- Keep the native search input mounted when switching tabs in WeChat WebView. -->
   <view hidden="{{tab !== 'items'}}">
-    <view wx:if="{{!loading && !error}}" class="shop-balance">
-      <image class="shop-fish" src="/assets/shop-017.jpg" mode="aspectFit" aria-hidden="true" />
+    <view wx:if="{{!loading && !error}}" class="points-banner">
+      <image class="balance-fish" src="/assets/shop-017.jpg" mode="aspectFit" aria-hidden="true" />
       <view class="balance-copy">
         <view class="balance-title">可用积分</view>
         <view class="balance-total" style="--characters: {{points.length || 1}};">{{points}}</view>

@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 
 const read = file => readFile(new URL("../wechat-miniprogram/" + file, import.meta.url), "utf8");
-const [source, auth, media, tickets] = await Promise.all(["pages/fish-analysis/index.js", "utils/customer-auth.js",
-  "utils/fish-media.js", "utils/exchange-tickets.js"].map(read));
+const [source, auth, media, tickets, cart, navigation] = await Promise.all(["pages/fish-analysis/index.js", "utils/customer-auth.js",
+  "utils/fish-media.js", "utils/exchange-tickets.js", "utils/points-cart.js", "utils/navigation.js"].map(read));
 const event = (dataset, value) => ({ currentTarget: { dataset }, detail: { value } });
 const offer = { enabled: true, price: 50, revision: 2, provider: "DeepSeek", consentVersion: "fish-vision-20261231-v1" };
 const base = { offer, history: [], points: 200, bindingKey: "a".repeat(64) };
@@ -26,6 +26,10 @@ function fixture(initial = base) {
     getStorageSync: () => f.login, removeStorageSync: () => { f.login = null; },
     setStorageSync() { throw new Error("never cache private history or media"); },
     hideShareMenu() { f.private = true; },
+    getWindowInfo: () => ({ statusBarHeight: f.statusHeight ?? 47, windowWidth: 390 }),
+    getMenuButtonBoundingClientRect: () => ({ top: (f.statusHeight ?? 47) + 6, height: 32, left: 302 }),
+    navigateBack({ delta }) { f.back = delta; },
+    redirectTo({ url }) { f.redirect = url; },
     request(req) {
       calls.push(req);
       if (req.url.endsWith("/offer")) ok(req, { offer: f.initial.offer });
@@ -42,10 +46,11 @@ function fixture(initial = base) {
     compressVideo(opts) { opts.success({ tempFilePath: "wxfile://compressed.mp4", size: 54321 }); },
     pageScrollTo() {}, stopPullDownRefresh() {},
   };
-  const modules = { api: { getApiBaseUrl: () => "local", buildUrl: path => path }, navigation: { hasNativeBack: () => true } };
+  const modules = { api: { getApiBaseUrl: () => "local", buildUrl: path => path } };
   const require = name => modules[name.split("/").at(-1)];
-  for (const [name, script] of [["customer-auth", auth], ["fish-media", media], ["exchange-tickets", tickets]]) {
-    const ctx = { wx, require, module: { exports: {} } };
+  for (const [name, script] of [["customer-auth", auth], ["fish-media", media], ["exchange-tickets", tickets],
+    ["points-cart", cart], ["navigation", navigation]]) {
+    const ctx = { wx, require, getCurrentPages: () => f.stack, module: { exports: {} } };
     vm.runInNewContext(script, ctx);
     modules[name] = ctx.module.exports;
   }
@@ -64,17 +69,54 @@ function fixture(initial = base) {
   return f;
 }
 
-test("both analysis links share the care icon and the header shows the whole atlas 062 fish", async () => {
-  for (const page of ["catalog", "account"]) {
-    const entry = await read("pages/" + page + "/index.wxml");
-    assert.match(entry, /bindtap="onFishAnalysisTap"[^>]*>\s*<image\b[^>]*src="\/assets\/analysis-care\.svg"/);
-  }
+test("only the member center links to analysis, which shares the shop layout with its own atlas 062 fish", async () => {
+  const entry = await read("pages/account/index.wxml");
+  assert.match(entry, /bindtap="onFishAnalysisTap"[^>]*>\s*<image\b[^>]*src="\/assets\/analysis-care\.svg"/);
+  assert.equal(entry.match(/bindtap="onFishAnalysisTap"/g).length, 1);
+  assert.doesNotMatch(await read("pages/catalog/index.wxml"), /onFishAnalysisTap|analysis-care|鱼病分析/);
+  assert.doesNotMatch(await read("pages/catalog/index.js"), /onFishAnalysisTap|fish-analysis/);
   assert.match(await read("assets/analysis-care.svg"), /<svg\b/);
   const page = await read("pages/fish-analysis/index.wxml");
+  assert.equal(JSON.parse(await read("pages/fish-analysis/index.json")).navigationStyle, "custom");
+  for (const template of [page, await read("pages/points-shop/index.wxml")]) {
+    assert.match(template, /class="page-back-row points-nav"[\s\S]*?会员中心/);
+    assert.match(template, /class="points-banner"[\s\S]*?balance-fish[\s\S]*?可用积分[\s\S]*?balance-total/);
+  }
+  assert.match(page, /wx:if="{{member && offer}}" class="points-banner"/);
+  assert.match(page, /class="case-price">{{offer.price}} 积分 \/ 次/);
   assert.match(page, /<image\b[^>]*src="\/assets\/analysis-062\.jpg"[^>]*mode="aspectFit"/);
   assert.doesNotMatch(page, /\/assets\/families\//);
   const art = await readFile(new URL("../wechat-miniprogram/assets/analysis-062.jpg", import.meta.url));
   assert.ok(art.includes("Marine Forest atlas 062 ") && art.includes(" | full figure"));
+});
+
+test("analysis returns to membership both from the member stack and from a direct open", () => {
+  const f = fixture();
+  assert.equal(f.page.data.header.navigationHeight, 91);
+  f.statusHeight = 24;
+  f.page.onResize();
+  assert.equal(f.page.data.header.navigationHeight, 68);
+  f.stack = [{ route: "pages/catalog/index" }, { route: "pages/account/index" }, { route: "pages/fish-analysis/index" }];
+  f.page.onBackTap();
+  assert.equal(f.back, 1);
+  assert.equal(f.redirect, undefined);
+  f.stack = f.stack.slice(-1);
+  f.page.onBackTap();
+  assert.equal(f.redirect, "/pages/account/index");
+});
+
+test("analysis shows verified, grouped points even while closed and clears the balance on logout", async () => {
+  const f = fixture({ ...base, offer: { ...offer, enabled: false }, points: 12758 });
+  assert.equal(f.page.data.pointsText, "");
+  await f.page.onShow();
+  assert.equal(f.page.data.pointsText, "12,758");
+  f.initial.points = 0;
+  await f.page.onRetry();
+  assert.equal(f.page.data.pointsText, "0");
+  f.login = null;
+  await f.page.onShow();
+  assert.equal(f.page.data.pointsText, "");
+  assert.equal(f.page.data.member, false);
 });
 
 test("guests, unlinked members, closed service and insufficient points cannot upload", async () => {
@@ -121,6 +163,7 @@ test("consent precedes reads and disclosure, the quote is frozen and double taps
   assert.equal(p.data.files.length, 0);
   assert.equal(p.data.page, "report");
   assert.equal(p.data.points, 150);
+  assert.equal(p.data.pointsText, "150");
   assert.equal(p.data.report.date, "2026.12.31  09:10");
   assert.equal(p.data.report.priority, report.priority);
 });
@@ -157,6 +200,7 @@ test("unclear images cost nothing and remain editable, closed service retains re
   await p.onSubmit();
   assert.match(p.data.message, /未扣.*对焦/);
   assert.equal(p.data.points, 200);
+  assert.equal(p.data.pointsText, "200");
   assert.equal(p.data.files.length, 1);
   const id = "n".repeat(32);
   f.initial = { ...base, points: 150, offer: { ...offer, enabled: false }, history: [{ id, price: 50, species: "黄吊" }] };
@@ -165,6 +209,7 @@ test("unclear images cost nothing and remain editable, closed service retains re
   f.respond = (req, ok) => ok(req.method === "GET" ? detail(id) : { deleted: true });
   await p.onHistory(event({ id }));
   assert.equal(p.data.report.id, id);
+  assert.equal(p.data.pointsText, "150");
   f.agree = false;
   await p.onDelete();
   assert.equal(p.data.report.id, id);

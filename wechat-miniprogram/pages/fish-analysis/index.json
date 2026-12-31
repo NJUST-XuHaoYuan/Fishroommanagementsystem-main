@@ -1,4 +1,5 @@
 {
+  "navigationStyle": "custom",
   "navigationBarTitleText": "鱼病分析",
   "navigationBarBackgroundColor": "#ffffff",
   "navigationBarTextStyle": "black",

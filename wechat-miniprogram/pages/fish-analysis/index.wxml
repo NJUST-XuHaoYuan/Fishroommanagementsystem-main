@@ -1,19 +1,16 @@
 <view class="safe-page fish-analysis">
-  <view wx:if="{{!nativeBack}}" class="page-back-row">
-    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>分类目录</text></button>
+  <view class="page-back-row points-nav" style="height: {{header.navigationHeight || 48}}px; padding-top: {{header.statusBarHeight || 0}}px;">
+    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+    <text class="nav-label" role="heading">鱼病分析</text>
+  </view>
+  <view wx:if="{{member && offer}}" class="points-banner">
+    <image class="balance-fish analysis-fish" src="/assets/analysis-062.jpg" mode="aspectFit" aria-hidden="true" />
+    <view class="balance-copy">
+      <view class="balance-title">可用积分</view>
+      <view class="balance-total" style="--characters: {{pointsText.length || 1}};">{{pointsText}}</view>
+    </view>
   </view>
   <view class="analysis-content">
-    <view class="analysis-plate">
-      <view class="analysis-headline" role="heading">AI 鱼病分析</view>
-      <view class="analysis-credit" wx:if="{{offer}}">
-        <text wx:if="{{offer.enabled}}"><text class="credit-number">{{offer.price}}</text> 积分 / 次</text>
-        <text wx:else>影像观察与护理建议</text>
-        <text wx:if="{{member && offer.enabled}}" class="remaining">可用 {{points}} 分</text>
-      </view>
-      <view wx:else class="analysis-credit">{{loading ? '正在核对服务状态' : '未能连接分析服务'}}</view>
-      <image class="analysis-fish" src="/assets/analysis-062.jpg" mode="aspectFit" aria-hidden="true" />
-    </view>
-
     <view class="analysis-tabs" wx:if="{{member}}">
       <button size="mini" class="analysis-tab {{page === 'form' ? 'chosen' : ''}}" aria-pressed="{{page === 'form'}}"
         data-page="form" bindtap="onTab" disabled="{{submitting || working}}">新建分析</button>
@@ -98,14 +95,17 @@
       <view wx:if="{{!offer.enabled || guest || points < offer.price}}" class="access-note">
         <view class="section-title">{{!offer.enabled ? '分析服务暂未开放' : guest ? '会员可使用鱼病分析' : '可用积分不足'}}</view>
         <view class="body-copy" wx:if="{{!offer.enabled}}">当前不会上传影像或扣积分。{{member ? '以往的报告仍可在分析记录中查看。' : '已生成的报告可登录会员后查看。'}}</view>
-        <view class="body-copy" wx:elif="{{guest}}">登录并开通会员后，上传照片或视频，查看可能病因和治疗建议。</view>
-        <view class="body-copy" wx:else>还差 {{offer.price - points}} 分，可到会员中心签到或查看积分明细。</view>
-        <button wx:if="{{guest || offer.enabled}}" class="primary-button" bindtap="onAccount">进入会员中心</button>
+        <view class="body-copy" wx:elif="{{guest}}">登录并开通会员后，上传照片或视频，查看可能病因和治疗建议。成功生成报告扣 {{offer.price}} 积分。</view>
+        <view class="body-copy" wx:else>每次分析需 {{offer.price}} 积分，还差 {{offer.price - points}} 分，可到会员中心签到或查看积分明细。</view>
+        <button wx:if="{{guest || offer.enabled}}" class="primary-button" bindtap="onBackTap">进入会员中心</button>
       </view>
 
       <view class="media-section">
         <view class="label-row">
-          <view class="section-title" role="heading">{{offer.enabled && member && points >= offer.price ? '鱼只影像' : '拍摄建议'}}</view>
+          <view class="section-title" role="heading">
+            <block wx:if="{{offer.enabled && member && points >= offer.price}}">鱼只影像<text class="case-price">{{offer.price}} 积分 / 次</text></block>
+            <block wx:else>拍摄建议</block>
+          </view>
           <button wx:if="{{offer.enabled && member && points >= offer.price}}" size="mini" class="text-action" bindtap="onGuidance" aria-expanded="{{guidance}}">
             {{guidance ? '收起建议' : '拍摄建议'}}<view class="row-arrow {{guidance ? 'expanded' : 'down'}}" aria-hidden="true"></view>
           </button>
