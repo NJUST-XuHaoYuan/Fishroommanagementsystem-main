@@ -10,7 +10,8 @@ import { requiredProofEnv, uploadRequiredProof } from "./test-support/new-custom
 
 const ok = (result) => assert.equal(result.response.status, 200, JSON.stringify(result.body));
 const currentMonth = () => new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 7);
-const thisMonth = (day = "01") => `${currentMonth()}-${day}T09:00:00+08:00`;
+// On the first morning even 09:00 can still be in the future.
+const thisMonth = () => `${currentMonth()}-01T00:00:00+08:00`;
 const meKeys = ["ok", "month", "policyEffectiveDate", "personalAmount", "newCustomerAmount", "regularPersonalAmount"].sort();
 const commissionKeys = (value) => !value || typeof value !== "object" ? [] : Object.entries(value)
   .flatMap(([key, nested]) => [/commission/i.test(key) ? key : null, ...commissionKeys(nested)]).filter(Boolean);

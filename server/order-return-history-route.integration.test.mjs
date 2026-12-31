@@ -219,7 +219,8 @@ test("concurrent retry of the same return or refund writes once under the order 
 test("completed refund affects commission only after finance verifies it and never reopens the order", async (t) => {
   const s = await setup(t, (data) => {
     const order = data.state.orders.find((item) => item.id === "COMPLETED");
-    const now = new Date(Date.now() - 3_600_000).toISOString();
+    // Keep the receipt in this business month, even during its first hour.
+    const now = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
     Object.assign(order, { createdAt: now, date: now.slice(0, 10), source: "私域线上", customerId: "customer",
       paymentChannel: "cash", paymentAccount: "cash-qa", paymentMethodId: "pm-cash", paymentMethodName: "现金",
       payments: [{ id: "receipt", type: "balance", amount: 100, time: now, channel: "cash", account: "cash-qa",
