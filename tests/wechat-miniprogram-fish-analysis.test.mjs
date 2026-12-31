@@ -69,13 +69,14 @@ function fixture(initial = base) {
   return f;
 }
 
-test("only the member center links to analysis, which shares the shop layout with its own atlas 062 fish", async () => {
+test("only the member center links to analysis, which shares the shop layout with atlas 075 in close-up", async () => {
   const entry = await read("pages/account/index.wxml");
   assert.match(entry, /bindtap="onFishAnalysisTap"[^>]*>\s*<image\b[^>]*src="\/assets\/analysis-care\.svg"/);
   assert.equal(entry.match(/bindtap="onFishAnalysisTap"/g).length, 1);
   assert.doesNotMatch(await read("pages/catalog/index.wxml"), /onFishAnalysisTap|analysis-care|鱼病分析/);
   assert.doesNotMatch(await read("pages/catalog/index.js"), /onFishAnalysisTap|fish-analysis/);
-  assert.match(await read("assets/analysis-care.svg"), /<svg\b/);
+  const icon = await read("assets/analysis-care.svg");
+  assert.deepEqual([...new Set(icon.match(/#[\da-f]+/gi))].sort(), ["#203e75", "#fff"]);
   const page = await read("pages/fish-analysis/index.wxml");
   assert.equal(JSON.parse(await read("pages/fish-analysis/index.json")).navigationStyle, "custom");
   for (const template of [page, await read("pages/points-shop/index.wxml")]) {
@@ -84,10 +85,10 @@ test("only the member center links to analysis, which shares the shop layout wit
   }
   assert.match(page, /wx:if="{{member && offer}}" class="points-banner"/);
   assert.match(page, /class="case-price">{{offer.price}} 积分 \/ 次/);
-  assert.match(page, /<image\b[^>]*src="\/assets\/analysis-062\.jpg"[^>]*mode="aspectFit"/);
+  assert.match(page, /<image\b[^>]*src="\/assets\/analysis-075\.jpg"[^>]*mode="aspectFit"/);
   assert.doesNotMatch(page, /\/assets\/families\//);
-  const art = await readFile(new URL("../wechat-miniprogram/assets/analysis-062.jpg", import.meta.url));
-  assert.ok(art.includes("Marine Forest atlas 062 ") && art.includes(" | full figure"));
+  const art = await readFile(new URL("../wechat-miniprogram/assets/analysis-075.jpg", import.meta.url));
+  assert.ok(art.includes("Marine Forest atlas 075 ") && art.includes(" | member portrait"));
 });
 
 test("analysis returns to membership both from the member stack and from a direct open", () => {

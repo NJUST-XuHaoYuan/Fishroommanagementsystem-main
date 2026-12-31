@@ -31,8 +31,7 @@ function harness() {
         "/api/mini/config": { loginEnabled: true, privacyVersion: "2026-09-09" },
         "/api/mini/login": session("a"),
         "/api/mini/session": { customer: storage.get(authKey)?.customer },
-        "/api/mini/membership": { membership: { status: "active", points: 9, entries: [] } },
-        "/api/mini/profile": { profile: { revision: "v1", name: "A", wechat: "own_wechat", phone: "", address: "" } }
+        "/api/mini/membership": { membership: { status: "active", points: 9, entries: [] } }
       }[path];
       assert.ok(body, path);
       opts.success({ statusCode: 200, data: { ok: true, ...body } });
@@ -75,7 +74,8 @@ test("login shows the service name on account, home and privacy, copying only th
   account.onConsentChange({ detail: { value: ["privacy"] } });
   await account.onLoginTap();
   assert.equal(account.data.membership.points, 9);
-  assert.equal(account.data.profile.wechat, "own_wechat");
+  assert.ok(!h.requests.includes("/api/mini/profile"), "the member overview must not prefetch the customer's contact details");
+  assert.equal(account.data.profile, undefined);
   assert.equal(account.data.serviceWechatId, "");
   account.onCopyServiceAccount();
   assert.deepEqual(h.copied, [fallback], "never copy a stale or temporary number");

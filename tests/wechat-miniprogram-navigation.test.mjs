@@ -107,6 +107,37 @@ test("points store, detail and review have a single compact bar centered on the 
   }
 });
 
+test("profile uses a compact capsule bar and returns to the member center on push and direct entry", async () => {
+  assert.ok(JSON.parse(await read("app.json")).pages.includes("pages/profile/index"));
+  assert.equal(JSON.parse(await read("pages/profile/index.json")).navigationStyle, "custom");
+  assert.match(await read("pages/profile/index.wxml"), /bindtap="onBackTap"/);
+  const source = await read("pages/profile/index.js");
+  const profile = { route: "pages/profile/index" };
+  const account = { route: "pages/account/index" };
+  for (const stack of [[account, profile], [profile]]) {
+    const visits = [];
+    const wx = {
+      getWindowInfo: () => ({ statusBarHeight: 20, windowWidth: 320 }),
+      getMenuButtonBoundingClientRect: () => ({ top: 26, height: 32, left: 232 }),
+      navigateBack: ({ delta }) => visits.push(delta),
+      redirectTo: ({ url }) => visits.push(url),
+    };
+    const nav = navigation(stack, wx);
+    let page;
+    vm.runInNewContext(source, { Page: p => { page = p; },
+      require: p => p.endsWith("/navigation") ? nav : {}, wx });
+    page.setData = patch => Object.assign(page.data, patch);
+    page.onLoad({});
+    assert.equal(page.data.header.navigationHeight, 64);
+    wx.getWindowInfo = () => ({ statusBarHeight: 47, windowWidth: 390 });
+    wx.getMenuButtonBoundingClientRect = () => ({ top: 55, height: 32, left: 302 });
+    page.onResize();
+    assert.equal(page.data.header.navigationHeight, 95);
+    page.onBackTap();
+    assert.deepEqual(visits, [stack.length > 1 ? 1 : "/pages/account/index"]);
+  }
+});
+
 test("native back replaces the duplicate row only for an immediate, matching parent", async () => {
   const parent = { route: "pages/products/index", data: { categoryKey: "刺尾鱼科" } };
   const route = parent.route;
@@ -123,7 +154,7 @@ test("native back replaces the duplicate row only for an immediate, matching par
     assert.match(template, /wx:if="{{!nativeBack[^}]*}}" class="page-back-row"/);
     assert.notEqual(JSON.parse(await read("pages/" + screen + "/index.json")).navigationStyle, "custom");
   }
-  assert.match(await read("pages/account/index.wxml"), /!nativeBack \|\| profileDraft/);
+  assert.match(await read("pages/account/index.wxml"), /wx:if="{{!nativeBack}}" class="page-back-row"/);
 });
 
 test("membership and the points ledger distinguish a normal push from a direct or unrelated entry", async () => {

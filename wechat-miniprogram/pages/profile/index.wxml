@@ -1,0 +1,53 @@
+<view class="safe-page profile-page">
+  <view class="page-back-row points-nav" style="height: {{header.navigationHeight || 48}}px; padding-top: {{header.statusBarHeight || 0}}px;">
+    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+    <text class="nav-label" role="heading">个人资料</text>
+  </view>
+  <view class="points-banner">
+    <image class="balance-fish" src="/assets/profile-159.jpg" mode="aspectFit" aria-hidden="true" />
+    <view class="balance-copy">
+      <view class="balance-title">会员编号</view>
+      <view class="balance-total profile-number" user-select="{{true}}">{{checking || error ? '—' : memberNo || '—'}}</view>
+    </view>
+  </view>
+  <view wx:if="{{checking}}" class="state-panel" role="status">正在读取个人资料</view>
+  <view wx:elif="{{error}}" class="state-panel">
+    <view class="empty-text" role="alert">{{error}}</view>
+    <button class="primary-button" bindtap="refreshAccount">重新加载</button>
+  </view>
+  <view class="profile-section" hidden="{{checking || !!error || !profile}}">
+    <view class="profile-heading">
+      <view class="points-heading" role="heading">{{profileDraft ? '修改资料' : '基本信息'}}</view>
+      <button class="membership-link" size="mini" bindtap="onProfileAction" disabled="{{savingProfile}}">{{profileDraft ? '取消' : '修改资料'}}</button>
+    </view>
+    <view wx:if="{{profileNotice}}" class="profile-note" role="status">{{profileNotice}}</view>
+    <form hidden="{{!profileDraft}}" bindsubmit="onProfileSubmit">
+      <!-- One native editor follows the selected row. Keep all four values in the draft. -->
+      <view class="profile-fields">
+        <block wx:for="{{profileFields}}" wx:key="key">
+          <button wx:if="{{profileDraft && item.key !== activeField.key}}" class="profile-row profile-choice" style="order: {{index}}"
+            bindtap="onSelectField" data-key="{{item.key}}" disabled="{{savingProfile}}">
+            <text class="profile-label">{{item.label}}</text>
+            <text class="profile-value {{profileDraft[item.key] ? '' : 'profile-empty'}}">{{profileDraft[item.key] || item.hint}}</text>
+          </button>
+        </block>
+        <view class="profile-row profile-edit" style="order: {{activeIndex}}">
+          <label class="profile-label" for="profile-current">{{activeField.label}}</label>
+          <textarea id="profile-current" name="{{activeField.key}}" class="profile-input" auto-height="{{true}}" maxlength="-1"
+            value="{{profileDraft ? profileDraft[activeField.key] : ''}}" data-key="{{activeField.key}}" bindinput="onProfileInput"
+            focus="{{!!profileDraft && focusField && !checking}}" bindblur="onFieldBlur" confirm-type="done" disable-default-padding="{{true}}"
+            placeholder="{{activeField.hint}}" placeholder-class="membership-placeholder" aria-label="{{activeField.label}}" disabled="{{!profileDraft || savingProfile}}" />
+        </view>
+      </view>
+      <view class="profile-note">保存后将同步到海洋森林客户档案。已有订单如需变更收货信息，请联系客服确认。</view>
+      <view wx:if="{{profileError}}" class="profile-error" role="alert">{{profileError}}</view>
+      <button class="primary-button" form-type="submit" loading="{{savingProfile}}" disabled="{{savingProfile}}">{{savingProfile ? '正在保存' : '保存修改'}}</button>
+    </form>
+    <block wx:if="{{profile && !profileDraft}}">
+      <view wx:for="{{profileFields}}" wx:key="key" class="profile-row">
+        <text class="profile-label">{{item.label}}</text>
+        <text class="profile-value {{profile[item.key] ? '' : 'profile-empty'}}" user-select="{{true}}">{{profile[item.key] || '未填写'}}</text>
+      </view>
+    </block>
+  </view>
+</view>

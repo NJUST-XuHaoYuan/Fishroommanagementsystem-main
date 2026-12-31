@@ -12,7 +12,6 @@ const day = "2026-12-29", bindingKey = "d".repeat(64);
 const today = { day, bindingKey, days: 0, claimed: false, limited: false, reward: 1, tomorrow: 2, resetAfterMs: 13500 };
 const claimed = { ...today, days: 1, claimed: true };
 const member = { status: "active", points: 115, checkIn: today, memberNo: "MF10001002", entries: [{ kind: "gift", points: 5 }] };
-const profile = { revision: "v1", name: "测试", address: "", phone: "", wechat: "" };
 const session = id => ({ token: "mfs_" + id.repeat(43), customer: { id }, expiresAt: Date.now() + 3600000 });
 const row = { points: 1, kind: "checkin", days: 1, createdAt: "2026-12-31T16:01:00Z" };
 
@@ -58,7 +57,7 @@ function harness(source = account) {
     assert.equal(requests.at(-1).url, "/api/mini/membership");
     assert.equal(requests.at(-1).header["X-Fishroom-Membership"], "summary-v1");
     reply({ membership }); await tick();
-    if (membership?.status === "active") reply({ profile });
+    assert.deepEqual(requests.map(r => r.url), ["/api/mini/session", "/api/mini/membership"]);
     await done;
   };
   return { page, context, timers, requests, visited, messages, start, reply,
@@ -70,7 +69,7 @@ test("account uses one record link, no inline rows, and gates navigation and rew
   assert.doesNotMatch(wxml, /membership\.entries|points-entry|暂无积分记录|订单完成后/);
   assert.equal(wxml.match(/积分记录/g)?.length, 1);
   const [main, sheet] = wxml.split("<page-container ");
-  assert.match(main, /onHistoryTap[\s\S]+积分记录[\s\S]+明细[\s\S]+onPointsShopTap[\s\S]+onVouchersTap/);
+  assert.match(main, /onHistoryTap[\s\S]+积分记录[\s\S]+明细[\s\S]+onPointsShopTap[\s\S]+onVouchersTap[\s\S]+onProfileTap[\s\S]+onFishAnalysisTap/);
   assert.doesNotMatch(main, /reward-track|membership\.checkIn\.steps|class="daily"/);
   const card = main.split('class="member-card"')[1].split('class="member-links"')[0];
   assert.match(card, /class="checkin-claim"[^>]+bindtap="onCheckInTap"/);
@@ -87,10 +86,12 @@ test("account uses one record link, no inline rows, and gates navigation and rew
   for (const state of [null, { status: "pending", checkIn: today }, { status: "rejected" }]) {
     const h = harness();
     h.page.onHistoryTap();
+    h.page.onProfileTap();
     await h.start(state);
     h.page.onOpenCheckIn();
     assert.equal(h.page.data.checkInOpen, false);
     h.page.onHistoryTap();
+    h.page.onProfileTap();
     await h.page.onCheckInTap();
     assert.equal(h.requests.length, 2);
     assert.equal(h.timers.size, 0);
@@ -104,6 +105,39 @@ test("account uses one record link, no inline rows, and gates navigation and rew
   assert.ok(h.requests.every(r => r.method === "GET"));
   h.page.onHistoryTap();
   assert.deepEqual(h.visited, ["/pages/points-history/index"]);
+});
+
+test("profile navigation shares the member link lock and can retry after a failed push", async () => {
+  const h = harness(), pushes = [];
+  await h.start();
+  h.context.wx.navigateTo = options => pushes.push(options);
+  h.page.onProfileTap();
+  h.page.onProfileTap();
+  h.page.onHistoryTap();
+  assert.deepEqual(pushes.map(p => p.url), ["/pages/profile/index"]);
+  pushes[0].fail();
+  pushes[0].complete();
+  assert.match(h.messages[0], /个人资料/);
+  h.page.onProfileTap();
+  assert.deepEqual(pushes.map(p => p.url), ["/pages/profile/index", "/pages/profile/index"]);
+  assert.equal(h.requests.length, 2);
+});
+
+test("last visit's active membership cannot open the profile during revalidation or after access changes", async () => {
+  const h = harness();
+  await h.start();
+  h.page.onHide();
+  h.page.onShow();
+  h.page.onProfileTap();
+  h.reply({ customer: { id: "a" } });
+  await tick();
+  h.page.onProfileTap();
+  h.reply({ membership: { status: "pending" } });
+  await tick();
+  assert.equal(h.page.data.membership.status, "pending");
+  h.page.onProfileTap();
+  assert.deepEqual(h.visited, []);
+  assert.ok(!h.requests.some(r => r.url === "/api/mini/profile"));
 });
 
 test("opening the check-in sheet is read-only, and back, dismissal and hide restore the card", async () => {
@@ -125,7 +159,7 @@ test("opening the check-in sheet is read-only, and back, dismissal and hide rest
   h.page.onOpenCheckIn();
   assert.equal(h.page.data.checkInOpen, false);
   assert.equal(h.visited.length, 0);
-  assert.equal(h.requests.length, 3);
+  assert.equal(h.requests.length, 2);
   assert.ok(h.requests.every(r => r.method === "GET"));
 });
 
@@ -157,16 +191,15 @@ test("signing from the sheet switches to a read-only receipt and keeps day six h
   }
 });
 
-test("double tap emits just one deliberate POST, accepts authoritative points, and protects a profile draft", async () => {
+test("double tap emits one deliberate POST and blocks profile navigation until authoritative points arrive", async () => {
   const h = harness();
   await h.start();
-  h.page.onEditProfile();
-  h.page.onProfileInput({ currentTarget: { dataset: { key: "name" } }, detail: { value: "修改中" } });
   const click = h.page.onCheckInTap();
   h.page.onCheckInTap();
   h.page.onHistoryTap();
+  h.page.onProfileTap();
   await h.page.onPullDownRefresh();
-  assert.equal(h.requests.length, 4);
+  assert.equal(h.requests.length, 3);
   assert.equal(h.stopped, 1);
   assert.equal(h.visited.length, 0);
   const last = h.requests.at(-1);
@@ -179,12 +212,13 @@ test("double tap emits just one deliberate POST, accepts authoritative points, a
   await click;
   assert.equal(h.page.data.membership.points, 89);
   assert.equal(h.page.data.checkingIn, false);
-  assert.equal(h.page.data.profileDraft.name, "修改中");
   assert.equal(h.page.data.membership.checkIn.claimed, true);
   assert.match(h.messages[0], /成功.*1 积分/);
   assert.match(h.page.data.membership.checkIn.hint, /明天可领 2 分/);
   h.page.onCheckInTap();
-  assert.equal(h.requests.length, 4);
+  h.page.onProfileTap();
+  assert.deepEqual(h.visited, ["/pages/profile/index"]);
+  assert.equal(h.requests.length, 3);
   assert.equal(h.timers.size, 1);
   h.page.onHide();
   assert.equal(h.timers.size, 0);
@@ -246,7 +280,7 @@ test("capped and limited states, invalid payloads, stale logins and hidden pages
     h.page.onOpenCheckIn();
     assert.equal(h.page.data.checkInOpen, checkIn?.days === 50);
     h.page.onCheckInTap();
-    assert.equal(h.requests.length, 3);
+    assert.equal(h.requests.length, 2);
     if (checkIn?.days === 50) assert.ok(h.page.data.membership.checkIn.steps.every(s => s.done));
     else if (!checkIn?.limited) assert.equal(h.page.data.membership.checkIn, null);
   }

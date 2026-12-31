@@ -5,7 +5,11 @@ import { readFile } from "node:fs/promises";
 
 const read = path => readFile(new URL("../wechat-miniprogram/" + path, import.meta.url), "utf8");
 const script = await read("pages/account/index.js");
+const profileScript = await read("pages/profile/index.js");
+const profileTemplate = await read("pages/profile/index.wxml");
 const template = await read("pages/account/index.wxml");
+const fieldsModule = {};
+vm.runInNewContext(await read("utils/profile-fields.js"), { module: fieldsModule });
 const authSource = await read("utils/customer-auth.js");
 const sample = { name: "小鱼", wechat: "sample_user", phone: "13800000000", address: "示例地址", revision: "v1" };
 const active = { name: "申请昵称", points: 102, status: "active", entries: [] };
@@ -13,9 +17,9 @@ const responseError = status => Object.assign(new Error("保存失败"), { statu
 const submit = (page, value) => page.onProfileSubmit({ detail: { value } });
 const edit = (page, key, value) => page.onProfileInput({ currentTarget: { dataset: { key } }, detail: { value } });
 
-function harness(extra = {}) {
+function harness(extra = {}, source = script) {
   let page;
-  const calls = [], toasts = [], dialogs = [], copies = [], stops = [];
+  const visits = [], calls = [], toasts = [], dialogs = [], copies = [], stops = [];
   const auth = {
     currentCustomer: async () => ({ id: "self" }),
     currentMembership: async () => active,
@@ -26,10 +30,12 @@ function harness(extra = {}) {
     },
     ...extra
   };
-  vm.runInNewContext(script, {
-    require: id => id.endsWith("customer-auth") ? auth : id.endsWith("service-contact") ? { refreshServiceContact() {} } : {},
+  vm.runInNewContext(source, {
+    require: id => id.endsWith("profile-fields") ? fieldsModule.exports : id.endsWith("customer-auth") ? auth :
+      id.endsWith("service-contact") ? { refreshServiceContact() {} } :
+      id.endsWith("navigation") ? { returnToParent: path => visits.push(path), getNavigationMetrics: () => ({}) } : {},
     Page: p => { page = p; },
-    wx: { showToast: opts => toasts.push(opts.title), showModal: opts => dialogs.push(opts),
+    wx: { navigateTo: opts => visits.push(opts.url), showToast: opts => toasts.push(opts.title), showModal: opts => dialogs.push(opts),
       setClipboardData: opts => copies.push(opts), stopPullDownRefresh: () => stops.push(true) }
   });
   page.setData = obj => {
@@ -39,17 +45,16 @@ function harness(extra = {}) {
       else page.data[field] = value;
     }
   };
-  return { page, auth, calls, dialogs, toasts, copies, stops };
+  return { page, auth, calls, dialogs, toasts, copies, stops, visits };
 }
+
+const profileHarness = extra => harness(extra, profileScript);
 
 test("active stored-value members see exact yuan, including zero, separately from points and outside the profile editor", async () => {
   const { page, auth, calls } = harness();
-  const header = template.match(/<block wx:if="\{\{customer \|\| checking\}\}">([\s\S]*?)<\/block>/)?.[1];
-  assert.ok(header);
-  assert.match(header, /wx:if="\{\{checking\}\}"[^>]*role="status">正在确认账号状态</);
-  assert.match(header, /wx:elif="\{\{membership && membership\.storedBalanceText\}\}" class="account-status">储值会员</);
-  assert.match(header, /wx:else class="account-status">微信已登录</);
-  const summary = template.split('class="member-balance"')[1].split('class="profile-section"')[0];
+  assert.doesNotMatch(template, /account-plate|微信已登录|储值会员/);
+  assert.match(template, /role="status">正在确认账号状态</);
+  const summary = template.split('class="member-balance"')[1].split('membership.status === \'pending\'')[0];
   assert.match(summary, /会员编号[\s\S]*wx:if="\{\{membership\.storedBalanceText\}\}"[\s\S]*储值余额[\s\S]*\{\{membership\.storedBalanceText\}\}[\s\S]*当前积分/);
   for (const [balanceFen, expected] of [[0, "¥0.00"], [1, "¥0.01"], [805, "¥8.05"], [268050, "¥2,680.50"], [9999999999, "¥99,999,999.99"]]) {
     auth.currentMembership = async () => ({ ...active, memberNo: "MF10000123", storedValue: { balanceFen } });
@@ -59,10 +64,13 @@ test("active stored-value members see exact yuan, including zero, separately fro
     assert.equal(page.data.membership.points, 102);
     assert.ok(!("storedValue" in page.data.membership));
   }
-  page.onEditProfile();
-  assert.deepEqual(Object.keys(page.data.profileDraft).sort(), ["address", "name", "phone", "wechat"]);
-  await submit(page, { name: "小海", storedValue: { balanceFen: 100 }, balanceFen: 100, storedBalanceText: "¥1.00" });
-  assert.deepEqual(calls.at(-1), ["v1", { name: "小海" }]);
+  assert.deepEqual(calls, []);
+  const editor = profileHarness({ currentMembership: auth.currentMembership });
+  await editor.page.refreshAccount();
+  editor.page.onEditProfile();
+  assert.deepEqual(Object.keys(editor.page.data.profileDraft).sort(), ["address", "name", "phone", "wechat"]);
+  await submit(editor.page, { name: "小海", storedValue: { balanceFen: 100 }, balanceFen: 100, storedBalanceText: "¥1.00" });
+  assert.deepEqual(editor.calls.at(-1), ["v1", { name: "小海" }]);
   assert.equal(page.data.membership.storedBalanceText, "¥99,999,999.99");
 });
 
@@ -92,11 +100,11 @@ test("pull refresh replaces a linked balance and clears stale amounts on binding
   await refreshing;
   assert.equal(page.data.membership.storedBalanceText, "¥0.00");
   for (const status of [403, 409]) {
-    auth.currentProfile = async () => { throw responseError(status); };
+    auth.currentMembership = async () => { throw responseError(status); };
     await page.onPullDownRefresh();
-    assert.equal(page.data.membership.storedBalanceText, "");
+    assert.equal(page.data.membership, null);
   }
-  auth.currentProfile = async () => sample;
+  auth.currentMembership = async () => ({ ...active, storedValue: { balanceFen: 0 } });
   await page.onPullDownRefresh();
   assert.equal(page.data.membership.storedBalanceText, "¥0.00");
   auth.currentCustomer = async () => ({ id: "different" });
@@ -130,8 +138,7 @@ test("active member number is selectable above the balance and copies independen
   copies[1].success();
   copies[1].complete();
   assert.equal(toasts.at(-1), "已复制会员编号");
-  page.onEditProfile();
-  assert.ok(!("memberNo" in page.data.profileDraft));
+  assert.ok(!("profileDraft" in page.data));
   auth.currentCustomer = async () => ({ id: "second" });
   auth.currentMembership = async () => ({ status: "pending", reference: "DEF456" });
   await page.refreshAccount();
@@ -182,16 +189,20 @@ test("a delayed membership response cannot return the previous account's number 
 test("account hides logout and deletion actions, with working privacy access and explicit profile submit", async () => {
   assert.doesNotMatch(template, /退出登[录陆]|注销账号|onLogoutTap|onDeleteTap/);
   assert.match(template, /bindtap="onPrivacyTap"/);
-  assert.match(template, /bindtap="onEditProfile"/);
-  assert.match(template, /bindsubmit="onProfileSubmit"/);
-  assert.match(template, /form-type="submit"[\s\S]*保存修改/);
+  assert.match(profileTemplate, /bindtap="onProfileAction"/);
+  assert.equal(profileTemplate.match(/<(textarea|input)\b/g)?.length, 1);
+  assert.match(profileTemplate, /bindtap="onSelectField"/);
+  assert.match(profileTemplate, /<form hidden="{{!profileDraft}}"/);
+  assert.doesNotMatch(profileTemplate, /<textarea[^>]+wx:if/);
+  assert.match(profileTemplate, /bindsubmit="onProfileSubmit"/);
+  assert.match(profileTemplate, /form-type="submit"[\s\S]*保存修改/);
   const privacy = await read("pages/privacy/index.wxml");
   assert.match(privacy, /微信号、联系电话和地址/);
   assert.doesNotMatch(privacy, /可在会员中心注销/);
 });
 
-test("the four member actions use aligned pairs and only render profile details when expanded", async () => {
-  const area = template.split('class="member-links"')[1].split('class="profile-section"')[0];
+test("the four member actions use aligned pairs and open personal details on a separate page", async () => {
+  const area = template.split('class="member-links"')[1].split('membership.status === \'pending\'')[0];
   const links = Array.from(area.matchAll(/<button class="shop-link"[^>]*bindtap="(\w+)"[^>]*>[\s\S]*?<text>([^<]+)<\/text>[\s\S]*?<\/button>/g));
   assert.deepEqual(links.map(([, action, label]) => [action, label]), [
     ["onPointsShopTap", "积分商城"], ["onVouchersTap", "我的券包"],
@@ -201,62 +212,67 @@ test("the four member actions use aligned pairs and only render profile details 
     assert.match(markup, /class="shop-link-icon"/);
     assert.match(markup, /class="row-arrow/);
   }
-  assert.match(area, /aria-expanded="{{profileOpen}}"/);
-  assert.match(template, /wx:if="{{profileOpen}}" class="profile-section"/);
+  assert.doesNotMatch(template, /profileOpen|profileDraft|profile-section|onEditProfile/);
+  assert.doesNotMatch(script, /currentProfile|updateProfile/);
+  assert.match(profileTemplate, /class="points-banner"[\s\S]*?profile-159\.jpg[\s\S]*?会员编号/);
+  assert.equal(JSON.parse(await read("sitemap.json")).rules.find(r => r.page === "pages/profile/index").action, "disallow");
   const styles = await read("pages/account/index.wxss");
   assert.match(styles, /\.member-links\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
   assert.match(styles, /\.shop-link:nth-child\(even\)::before/);
 });
 
-test("profile disclosure protects drafts, stays open after saving and resets for the next member", async () => {
-  const { page, auth, dialogs, calls } = harness();
-  await page.refreshAccount();
-  assert.equal(page.data.profileOpen, false);
-  page.onProfileTap();
-  assert.equal(page.data.profileOpen, true);
+test("profile route carries no details and protects unsaved edits when returning", async () => {
+  const home = harness();
+  await home.page.refreshAccount();
+  home.page.onProfileTap();
+  assert.deepEqual(home.calls, []);
+  assert.deepEqual(home.visits, ["/pages/profile/index"]);
+  const { page, dialogs, visits, stops } = profileHarness({
+    currentMembership: async () => ({ ...active, memberNo: "MF10000123" })
+  });
+  await page.onShow();
+  assert.equal(page.data.memberNo, "MF10000123");
   page.onEditProfile();
+  assert.ok(!("memberNo" in page.data.profileDraft));
   edit(page, "name", "新昵称");
-  page.onProfileTap();
-  dialogs[0].success({ confirm: false });
-  assert.equal(page.data.profileOpen, true);
+  await page.onPullDownRefresh();
+  assert.equal(stops.length, 1);
+  page.onBackTap();
+  dialogs.at(-1).success({ confirm: false });
+  assert.deepEqual(visits, []);
   assert.equal(page.data.profileDraft.name, "新昵称");
-  page.onProfileTap();
-  dialogs[1].success({ confirm: true });
-  assert.equal(page.data.profileOpen, false);
-  assert.equal(page.data.profileDraft, null);
-  assert.deepEqual(calls, ["read"]);
-  page.onProfileTap();
-  page.onEditProfile();
-  await submit(page, { name: "新昵称" });
-  assert.equal(page.data.profileOpen, true);
-  assert.equal(page.data.profile.name, "新昵称");
-  auth.currentCustomer = async () => ({ id: "another" });
-  await page.refreshAccount();
-  assert.equal(page.data.profileOpen, false);
+  page.onBackTap();
+  dialogs.at(-1).success({ confirm: true });
+  assert.deepEqual(visits, ["pages/account/index"]);
 });
 
-test("a failed profile read can be reopened and retried without exposing other accounts", async () => {
-  const { page, auth } = harness({ currentProfile: async () => { throw responseError(503); } });
-  await page.refreshAccount();
-  page.onProfileTap();
-  page.onProfileTap();
-  page.onProfileTap();
-  assert.ok(page.data.profileError);
-  auth.currentProfile = async () => sample;
-  await page.refreshAccount();
-  assert.equal(page.data.profileOpen, true);
-  assert.equal(page.data.profileError, "");
+test("late profile responses after backgrounding cannot restore another member’s data", async () => {
+  let finish, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const { page, auth } = profileHarness({
+    currentProfile: () => new Promise(resolve => { finish = resolve; started(); })
+  });
+  const loading = page.onShow();
+  await ready;
+  page.onHide();
+  auth.currentCustomer = async () => ({ id: "second" });
+  auth.currentProfile = async () => ({ ...sample, name: "第二人" });
+  await page.onShow();
+  finish(sample);
+  await loading;
+  assert.equal(page.data.profile.name, "第二人");
   page.onEditProfile();
-  edit(page, "phone", "123");
-  auth.currentMembership = async () => ({ ...active, memberNo: "MF00000999" });
-  await page.refreshAccount();
-  assert.equal(page.data.profileOpen, false);
+  edit(page, "wechat", "draft");
+  page.onHide();
+  auth.currentCustomer = async () => ({ id: "third" });
+  await page.onShow();
   assert.equal(page.data.profileDraft, null);
+  assert.equal(page.data.customer.id, "third");
 });
 
 test("guests, unbound, pending, rejected users and failed membership lookups never request contact details", async () => {
   for (const state of ["guest", null, "pending", "rejected", "error"]) {
-    const { page, calls } = harness({
+    const { page, calls } = profileHarness({
       currentCustomer: async () => state === "guest" ? null : { id: "self" },
       currentMembership: async () => {
         if (state === "error") throw responseError(503);
@@ -264,8 +280,6 @@ test("guests, unbound, pending, rejected users and failed membership lookups nev
       }
     });
     await page.refreshAccount();
-    page.onProfileTap();
-    assert.equal(page.data.profileOpen, false);
     page.onEditProfile();
     await submit(page, { name: "x" });
     assert.equal(page.data.profile, null);
@@ -275,10 +289,10 @@ test("guests, unbound, pending, rejected users and failed membership lookups nev
 });
 
 test("active member sees four customer fields independent of the original nickname, edits only changed fields and clears optionals", async () => {
-  const { page, calls, toasts } = harness();
+  const { page, calls, toasts } = profileHarness();
   await page.refreshAccount();
   assert.equal(page.data.profile.name, sample.name);
-  assert.equal(page.data.membership.name, active.name);
+  assert.notEqual(page.data.profile.name, active.name);
   page.onEditProfile();
   const { revision, ...fields } = sample;
   assert.deepEqual({ ...page.data.profileDraft }, fields);
@@ -290,20 +304,19 @@ test("active member sees four customer fields independent of the original nickna
   assert.equal(page.data.profile.name, "小海");
   assert.equal(page.data.profile.phone, sample.phone);
   assert.equal(page.data.profileDraft, null);
-  assert.equal(page.data.membership.points, 102);
   assert.deepEqual(toasts, ["资料已更新"]);
 });
 
 test("empty or long names and unchanged drafts are blocked, cancel protects unsaved input", async () => {
-  const { page, calls, dialogs } = harness();
+  const { page, calls, dialogs } = profileHarness();
   await page.refreshAccount();
-  page.onEditProfile();
+  page.onProfileAction();
   for (const name of [" ", "鱼".repeat(61), sample.name]) {
     await submit(page, { name });
     assert.ok(page.data.profileError);
   }
   edit(page, "phone", "123456");
-  page.onCancelProfile();
+  page.onProfileAction();
   const dialog = dialogs.at(-1);
   dialog.success({ confirm: false });
   assert.equal(page.data.profileDraft.phone, "123456");
@@ -314,7 +327,7 @@ test("empty or long names and unchanged drafts are blocked, cancel protects unsa
 
 test("temporary saving error retains input, duplicate submission is ignored and success uses server response", async () => {
   let count = 0;
-  const { page, toasts } = harness({ updateProfile: async () => {
+  const { page, toasts } = profileHarness({ updateProfile: async () => {
     if (++count === 1) throw responseError(503);
     return { ...sample, phone: "123456", revision: "v3" };
   } });
@@ -333,8 +346,30 @@ test("temporary saving error retains input, duplicate submission is ignored and 
   assert.equal(page.data.profileError, "");
 });
 
+test("one editor can switch between all four rows without losing edits or posting unrelated fields", async () => {
+  const { page, calls } = profileHarness();
+  await page.onShow();
+  page.onProfileAction();
+  const select = key => page.onSelectField({ currentTarget: { dataset: { key } } });
+  assert.equal(page.data.activeField.key, "name");
+  edit(page, "name", "小海");
+  for (const [key, value] of [["wechat", "test"], ["phone", "123"], ["address", "示例地址 2"]]) {
+    select(key);
+    assert.equal(page.data.activeField.key, key);
+    assert.equal(page.data.profileFields[page.data.activeIndex].key, key);
+    edit(page, key, value);
+    page.onFieldBlur();
+  }
+  select("memberNo");
+  assert.equal(page.data.activeField.key, "address");
+  select("name");
+  assert.equal(page.data.profileDraft.name, "小海");
+  await submit(page, { name: "小海", memberNo: "MF00000000" });
+  assert.deepEqual(calls, ["read", ["v1", { name: "小海", wechat: "test", phone: "123", address: "示例地址 2" }]]);
+});
+
 test("foreground refresh preserves drafts only for the same binding and profile revision", async () => {
-  const { page, auth } = harness();
+  const { page, auth } = profileHarness();
   await page.refreshAccount();
   page.onEditProfile();
   edit(page, "name", "草稿");
@@ -354,7 +389,7 @@ test("foreground refresh preserves drafts only for the same binding and profile 
 
 test("expired, unlinked and conflicting saves clear stale data and never retry the write", async () => {
   for (const status of [401, 403, 409]) {
-    const { page, auth, toasts } = harness({ updateProfile: async () => { throw responseError(status); } });
+    const { page, auth, toasts } = profileHarness({ updateProfile: async () => { throw responseError(status); } });
     await page.refreshAccount();
     page.onEditProfile();
     auth.currentProfile = async () => ({ ...sample, name: "客服已更新", revision: "v4" });
@@ -371,15 +406,14 @@ test("expired, unlinked and conflicting saves clear stale data and never retry t
   }
 });
 
-test("failed profile loads do not hide points, expired credentials clear the whole page", async () => {
-  const { page, auth } = harness({ currentProfile: async () => { throw responseError(503); } });
+test("failed profile reads show a retry, expired credentials clear all details", async () => {
+  const { page, auth } = profileHarness({ currentProfile: async () => { throw responseError(503); } });
   await page.refreshAccount();
-  assert.equal(page.data.membership.points, 102);
   assert.equal(page.data.profile, null);
-  assert.ok(page.data.profileError);
+  assert.ok(page.data.error);
   auth.currentProfile = async () => { throw responseError(401); };
   await page.refreshAccount();
-  assert.equal(page.data.membership, null);
+  assert.equal(page.data.memberNo, "");
   assert.equal(page.data.customer, null);
   assert.match(page.data.error, /过期/);
 });

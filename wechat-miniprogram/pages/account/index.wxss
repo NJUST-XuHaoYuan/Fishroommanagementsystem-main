@@ -78,38 +78,13 @@
   .login-form .login-consent .login-privacy-link { font-size: 13px; }
 }
 
-/* Compact signed-in masthead, separate from the illustrated login cover. */
-.account-plate {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 14px;
-  padding: 16px var(--gutter) 0;
-  background: var(--surface);
-}
-.account-logo { width: clamp(70px, 20vw, 84px); height: clamp(70px, 20vw, 84px); }
-.account-plate + .account-error { margin: 8px var(--gutter) 0; text-align: center; }
+.account-checking { padding: 40px var(--gutter); color: var(--muted); text-align: center; }
+.account-page > .account-error { margin: 12px var(--gutter) 0; text-align: center; }
 .account-brand-name {
   color: var(--engraving);
   font-family: var(--display);
   font-weight: 700;
 }
-.account-identity { text-align: center; }
-.account-identity .account-brand-name {
-  font-size: clamp(22px, 6vw, 25px);
-  line-height: 1.35;
-  letter-spacing: .12em;
-  padding-left: .12em;
-}
-.account-status {
-  margin-top: 3px;
-  color: var(--brand-dark);
-  font: 500 13px/20px var(--ui);
-  letter-spacing: .18em;
-  padding-left: .18em;
-}
-.account-checking { letter-spacing: 0; padding-left: 0; }
-
 .consent-label,
 .login-consent .login-privacy-link,
 .membership-panel .membership-link {
@@ -147,13 +122,13 @@
   overflow-wrap: anywhere;
 }
 .account-error { color: var(--coral); }
-.membership-heading, .points-heading {
+.membership-heading {
   color: var(--engraving);
   font: 600 21px/30px var(--display);
   letter-spacing: 1px;
 }
 .membership-heading { margin-bottom: 8px; }
-.application-heading, .profile-heading, .membership-reference {
+.application-heading, .membership-reference {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -333,7 +308,6 @@
 .member-links .shop-link:nth-child(even)::before { position: absolute; left: 0; width: var(--rule); height: 22px; content: ""; background: var(--line); }
 .shop-link-icon { flex: none; width: 20px; height: 20px; }
 .shop-link .row-arrow, .account-row .row-arrow { margin-left: auto; }
-.shop-link .profile-expanded { transform: rotate(135deg); color: var(--brand); }
 .wallet-count {
   flex: none;
   margin: 0 -3px;
@@ -347,14 +321,9 @@
   text-align: center;
 }
 
-/* The display and edit states keep the same baseline and left column. */
-.profile-section { padding-top: 9px; border-top: var(--rule) solid var(--line-soft); }
-.profile-heading { margin-bottom: 5px; }
-.profile-heading .membership-link { min-width: 44px; justify-content: flex-end; }
 .profile-row { display: flex; align-items: flex-start; min-height: 43px; padding: 10px 0; gap: 14px; }
 .profile-label { flex: 0 0 68px; color: var(--muted); font: 400 14px/23px var(--ui); }
-.profile-value { flex: 1; min-width: 0; color: var(--ink); font: 400 15px/23px var(--ui); white-space: pre-wrap; overflow-wrap: anywhere; }
-.profile-empty, .membership-placeholder { color: var(--muted); }
+.membership-placeholder { color: var(--muted); }
 .profile-edit { padding: 0; border-bottom: var(--rule) solid var(--line); }
 .profile-edit:focus-within { border-bottom-color: var(--brand); }
 .profile-edit .profile-label { padding: 15px 0 14px; }
@@ -369,7 +338,6 @@
 }
 .profile-address { height: auto; min-height: 54px; padding: 15px 0 14px; }
 .profile-input.application-invalid { color: var(--coral); border-bottom: 1px solid var(--coral); }
-.profile-edit + .profile-note { margin-top: 16px; }
 .account-actions { margin: 0 var(--gutter); }
 .account-actions .account-row {
   display: flex;

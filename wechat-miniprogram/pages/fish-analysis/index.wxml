@@ -4,7 +4,7 @@
     <text class="nav-label" role="heading">鱼病分析</text>
   </view>
   <view wx:if="{{member && offer}}" class="points-banner">
-    <image class="balance-fish analysis-fish" src="/assets/analysis-062.jpg" mode="aspectFit" aria-hidden="true" />
+    <image class="balance-fish" src="/assets/analysis-075.jpg" mode="aspectFit" aria-hidden="true" />
     <view class="balance-copy">
       <view class="balance-title">可用积分</view>
       <view class="balance-total" style="--characters: {{pointsText.length || 1}};">{{pointsText}}</view>

@@ -128,24 +128,23 @@ test("guest login stays inside the cover and reading the privacy notice is separ
   // WeChat's default full-size button would push the checkbox into the illustration.
   assert.match(cover, /<\/checkbox-group>\s*<button [^>]*size="mini"[^>]*bindtap="onPrivacyTap"/);
   assert.match(cover, /bindtap="onLoginTap" disabled="\{\{busy \|\| !accepted\}\}" loading="\{\{busy\}\}"/);
-  assert.match(account, /<view wx:if="\{\{customer \|\| checking \|\| showCustomerTools\}\}" class="account-actions">/);
-  assert.match(account, /<button wx:if="\{\{customer \|\| checking\}\}" class="account-row" bindtap="onPrivacyTap"/);
+  assert.match(account, /<view wx:if="{{!checking && \(customer \|\| showCustomerTools\)}}" class="account-actions">/);
+  assert.match(account, /<button wx:if="{{customer}}" class="account-row" bindtap="onPrivacyTap"/);
 });
 
-test("signed-in accounts and loading use a compact brand mark while guests keep the illustrated login cover", async () => {
+test("only guests see the illustrated brand cover and session checks use a plain status line", async () => {
   const account = await readFile(new URL("../account/index.wxml", base), "utf8");
-  const header = account.match(/<block wx:if="\{\{customer \|\| checking\}\}">([\s\S]*?)<\/block>/)?.[1];
-  assert.ok(header);
-  assert.match(header, /^\s*<view class="account-plate">\s*<image class="account-logo" src="\/assets\/brand-logo\.jpg" mode="aspectFit"/);
-  assert.match(header, /class="account-logo"[\s\S]*class="account-brand-name"[\s\S]*class="account-status/);
-  assert.equal((header.match(/class="account-plate"/g) || []).length, 1);
-  assert.equal((header.match(/<image\b/g) || []).length, 1);
-  assert.doesNotMatch(header, /stored-engraving|account-print|marine-engraving|account-reef|account-edge|https?:\/\//);
+  assert.match(account, /wx:if="{{checking}}"[^>]*role="status">正在确认账号状态<\/view>/);
+  assert.doesNotMatch(account, /account-plate|account-logo|account-status|微信已登录|stored-engraving|account-print|account-reef|account-edge/);
+  const [header, guest] = account.split('wx:elif="{{!customer}}" class="cover-frame');
+  assert.doesNotMatch(header, /<image\b|account-brand-name|https?:\/\//);
+  assert.match(guest, /class="cover-logo" src="\/assets\/brand-logo\.jpg"[\s\S]*class="account-brand-name">海洋森林/);
+  assert.equal((account.match(/class="account-brand-name"/g) || []).length, 1);
+  assert.equal((account.match(/src="\/assets\/brand-logo\.jpg"/g) || []).length, 1);
   assert.ok(!(await readdir(new URL("../../assets/", base))).includes("stored-engraving.jpg"));
   assert.match(account, /class="account-cover">\s*<image class="cover-art" src="\/assets\/marine-engraving\.jpg"/);
   const accountStyles = await readFile(new URL("../account/index.wxss", base), "utf8");
-  assert.match(accountStyles, /\.account-plate\s*\{[^}]*justify-content: center;[^}]*align-items: center;/);
-  assert.doesNotMatch(accountStyles, /\.account-print\b/);
+  assert.doesNotMatch(accountStyles, /\.account-(?:print|plate|logo|status)\b/);
 });
 
 test("category tap preserves the existing product route and encodes category keys", async () => {

@@ -39,6 +39,7 @@ test("customer tools are disabled in real page data and hide every consultation 
   assert.equal(config.showCustomerTools, false);
   const dependencies = {
     "../../utils/config": config,
+    "../../utils/profile-fields": [],
     "../../utils/api": {},
     "../../utils/catalog": {},
     "../../utils/card-video-preview": {},

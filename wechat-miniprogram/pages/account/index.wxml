@@ -1,20 +1,10 @@
 <view class="safe-page account-page {{customer || checking ? '' : 'guest-page'}}">
-  <view wx:if="{{!nativeBack || profileDraft}}" class="page-back-row">
+  <view wx:if="{{!nativeBack}}" class="page-back-row">
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>分类目录</text></button>
   </view>
-  <block wx:if="{{customer || checking}}">
-    <view class="account-plate">
-      <image class="account-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
-      <view class="account-identity">
-        <view class="account-brand-name">海洋森林</view>
-        <view wx:if="{{checking}}" class="account-status account-checking" role="status">正在确认账号状态</view>
-        <view wx:elif="{{membership && membership.storedBalanceText}}" class="account-status">储值会员</view>
-        <view wx:else class="account-status">微信已登录</view>
-      </view>
-    </view>
-    <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
-  </block>
-  <view wx:else class="cover-frame {{nativeBack ? 'native-cover' : ''}}">
+  <view wx:if="{{checking}}" class="account-checking" role="status">正在确认账号状态</view>
+  <view wx:elif="{{customer && error}}" class="account-error" role="alert">{{error}}</view>
+  <view wx:elif="{{!customer}}" class="cover-frame {{nativeBack ? 'native-cover' : ''}}">
     <view wx:if="{{error}}" class="account-error" role="alert">{{error}}</view>
     <view class="account-cover">
       <image class="cover-art" src="/assets/marine-engraving.jpg" mode="aspectFit" aria-hidden="true" />
@@ -38,7 +28,7 @@
       </view>
     </view>
   </view>
-  <view wx:if="{{customer && !checking}}" class="membership-panel {{membership && membership.status === 'active' && !profileOpen ? 'member-overview' : ''}}">
+  <view wx:if="{{customer && !checking}}" class="membership-panel {{membership && membership.status === 'active' ? 'member-overview' : ''}}">
     <block wx:if="{{membershipError}}">
       <view class="account-error" role="alert">{{membershipError}}</view>
       <button class="membership-link" bindtap="refreshAccount">重新查询</button>
@@ -62,7 +52,7 @@
             <text>储值余额</text><text class="stored-amount">{{membership.storedBalanceText}}</text>
           </view>
           <view class="points-summary {{membership.pointsText.length > 14 ? 'long-number' : ''}}">
-            <button class="balance-figure" size="mini" bindtap="onHistoryTap" disabled="{{savingProfile || checkingIn}}"
+            <button class="balance-figure" size="mini" bindtap="onHistoryTap" disabled="{{checkingIn}}"
               aria-label="当前积分 {{membership.pointsText}} 分，查看积分记录">
               <view class="balance-caption">当前积分<view class="balance-detail">明细<view class="row-arrow" aria-hidden="true"></view></view></view>
               <view class="points-total" style="--digits: {{membership.pointsText.length || 1}};">{{membership.pointsText}} <text class="points-unit">分</text></view>
@@ -70,7 +60,7 @@
             <block wx:if="{{membership.checkIn}}">
               <view wx:if="{{checkingIn || checkInError}}" class="checkin-state" role="status">
                 <text wx:if="{{checkingIn}}">确认中…</text>
-                <button wx:else class="checkin-retry" size="mini" bindtap="onCheckInTap" disabled="{{savingProfile || busy}}">
+                <button wx:else class="checkin-retry" size="mini" bindtap="onCheckInTap" disabled="{{busy}}">
                   <text>重新查询</text><text class="checkin-hint">{{checkInError}}</text>
                 </button>
               </view>
@@ -78,16 +68,16 @@
                 <text>今日已签</text><text class="checkin-hint">{{membership.checkIn.hint}}</text>
               </view>
               <button wx:elif="{{membership.checkIn.claimed}}" class="checkin-status" size="mini" bindtap="onOpenCheckIn"
-                disabled="{{savingProfile || busy}}" aria-label="今日已签，已连签 {{membership.checkIn.days}} 天，{{membership.checkIn.hint}}，查看签到规则">
+                disabled="{{busy}}" aria-label="今日已签，已连签 {{membership.checkIn.days}} 天，{{membership.checkIn.hint}}，查看签到规则">
                 <view class="checkin-streak"><view class="checkin-tick" aria-hidden="true"></view>已连签 {{membership.checkIn.days}} 天</view>
                 <view class="checkin-hint">{{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view></view>
               </button>
               <view wx:else class="checkin-actions">
-                <button class="checkin-claim" size="mini" bindtap="onCheckInTap" disabled="{{savingProfile || busy}}"
+                <button class="checkin-claim" size="mini" bindtap="onCheckInTap" disabled="{{busy}}"
                   aria-label="签到领 {{membership.checkIn.reward}} 分">
                   <view class="claim-label"><image class="claim-icon" src="/assets/checkin-calendar.svg" aria-hidden="true" />签到 +{{membership.checkIn.reward}} 分</view>
                 </button>
-                <button class="checkin-info" size="mini" bindtap="onOpenCheckIn" disabled="{{savingProfile || busy}}"
+                <button class="checkin-info" size="mini" bindtap="onOpenCheckIn" disabled="{{busy}}"
                   aria-label="查看签到规则和奖励进度">
                   {{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view>
                 </button>
@@ -96,56 +86,25 @@
           </view>
         </view>
         <view class="member-links">
-          <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{savingProfile || checkingIn}}">
+          <button class="shop-link" size="mini" bindtap="onPointsShopTap" disabled="{{checkingIn}}">
             <image class="shop-link-icon" src="/assets/mall-bag.svg" aria-hidden="true" />
             <text>积分商城</text><view class="row-arrow" aria-hidden="true"></view>
           </button>
-          <button class="shop-link" size="mini" bindtap="onVouchersTap" disabled="{{savingProfile || checkingIn}}">
+          <button class="shop-link" size="mini" bindtap="onVouchersTap" disabled="{{checkingIn}}">
             <image class="shop-link-icon" src="/assets/mall-tickets.svg" aria-hidden="true" />
             <text>我的券包</text>
             <text wx:if="{{membership.voucherCount}}" class="wallet-count">{{membership.voucherCount > 99 ? '99+' : membership.voucherCount}}</text>
             <view class="row-arrow" aria-hidden="true"></view>
           </button>
-          <button class="shop-link" size="mini" bindtap="onProfileTap" disabled="{{savingProfile || checkingIn}}" aria-expanded="{{profileOpen}}">
+          <button class="shop-link" size="mini" bindtap="onProfileTap" disabled="{{checkingIn}}">
             <image class="shop-link-icon" src="/assets/user-round.svg" aria-hidden="true" />
-            <text>个人资料</text><view class="row-arrow {{profileOpen ? 'profile-expanded' : ''}}" aria-hidden="true"></view>
+            <text>个人资料</text><view class="row-arrow" aria-hidden="true"></view>
           </button>
-          <button class="shop-link" size="mini" bindtap="onFishAnalysisTap" disabled="{{savingProfile || checkingIn}}" aria-label="AI 鱼病分析与记录">
+          <button class="shop-link" size="mini" bindtap="onFishAnalysisTap" disabled="{{checkingIn}}" aria-label="AI 鱼病分析与记录">
             <image class="shop-link-icon" src="/assets/analysis-care.svg" aria-hidden="true" />
             <text>鱼病分析</text><view class="row-arrow" aria-hidden="true"></view>
           </button>
         </view>
-      </view>
-      <view wx:if="{{profileOpen}}" class="profile-section">
-        <view class="profile-heading">
-          <view class="points-heading" role="heading">{{profileDraft ? '修改个人资料' : '个人资料'}}</view>
-          <button wx:if="{{profileDraft}}" class="membership-link" size="mini" bindtap="onCancelProfile" disabled="{{savingProfile}}">取消</button>
-          <button wx:elif="{{profile}}" class="membership-link" size="mini" bindtap="onEditProfile" disabled="{{busy}}">修改资料</button>
-          <button wx:elif="{{profileError}}" class="membership-link" size="mini" bindtap="refreshAccount">重新加载</button>
-        </view>
-        <view wx:if="{{profileNotice}}" class="profile-note" role="status">{{profileNotice}}</view>
-        <form wx:if="{{profileDraft}}" bindsubmit="onProfileSubmit">
-          <view wx:for="{{profileFields}}" wx:key="key" class="profile-row profile-edit">
-            <label class="profile-label" for="profile-{{item.key}}">{{item.label}}</label>
-            <textarea wx:if="{{item.key === 'address'}}" id="profile-address" name="address" class="profile-input profile-address"
-              auto-height="{{true}}" maxlength="-1" value="{{profileDraft.address}}" data-key="address" bindinput="onProfileInput"
-              placeholder="{{item.hint}}" placeholder-class="membership-placeholder" aria-label="地址" disabled="{{savingProfile}}" />
-            <input wx:else id="profile-{{item.key}}" name="{{item.key}}" class="profile-input" type="text"
-              maxlength="-1" value="{{profileDraft[item.key]}}" data-key="{{item.key}}" bindinput="onProfileInput"
-              placeholder="{{item.hint}}" placeholder-class="membership-placeholder" aria-label="{{item.label}}" disabled="{{savingProfile}}" />
-          </view>
-          <view class="profile-note">保存后将同步到海洋森林客户档案。已有订单如需变更收货信息，请联系客服确认。</view>
-          <view wx:if="{{profileError}}" class="account-error" role="alert">{{profileError}}</view>
-          <button class="account-primary {{savingProfile ? 'is-disabled' : ''}}" form-type="submit" loading="{{savingProfile}}" disabled="{{savingProfile || checkingIn}}">{{savingProfile ? '正在保存' : '保存修改'}}</button>
-        </form>
-        <block wx:elif="{{profile}}">
-          <view wx:for="{{profileFields}}" wx:key="key" class="profile-row">
-            <text class="profile-label">{{item.label}}</text>
-            <text class="profile-value {{profile[item.key] ? '' : 'profile-empty'}}" user-select="{{true}}">{{profile[item.key] || '未填写'}}</text>
-          </view>
-        </block>
-        <view wx:elif="{{profileError}}" class="account-error" role="alert">{{profileError}}</view>
-        <view wx:else class="membership-copy" role="status">正在读取个人资料</view>
       </view>
     </block>
     <block wx:elif="{{membership && membership.status === 'pending'}}">
@@ -206,7 +165,7 @@
       <button class="account-primary {{busy || applying || !applicationAccepted ? 'is-disabled' : ''}}" form-type="submit" disabled="{{busy || applying || !applicationAccepted}}" loading="{{applying}}">提交会员申请</button>
     </form>
   </view>
-  <view wx:if="{{customer || checking || showCustomerTools}}" class="account-actions">
+  <view wx:if="{{!checking && (customer || showCustomerTools)}}" class="account-actions">
     <button wx:if="{{showCustomerTools}}" class="account-row" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
       <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text><text class="row-arrow" aria-hidden="true">›</text>
     </button>
@@ -219,7 +178,7 @@
       </view>
       <button class="account-copy" size="mini" bindtap="onCopyServiceAccount" disabled="{{copyingServiceWechat}}" aria-label="复制{{personalService ? '专属客服' : '公共'}}微信号 {{serviceWechatId}}">{{copyingServiceWechat ? '复制中' : '复制'}}</button>
     </view>
-    <button wx:if="{{customer || checking}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
+    <button wx:if="{{customer}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
   </view>
   <page-container wx:if="{{customer && !checking && membership && membership.status === 'active' && membership.checkIn}}"
     show="{{checkInOpen}}" position="bottom" round="{{false}}" bind:leave="onCloseCheckIn">
@@ -248,7 +207,7 @@
         </view>
         <view class="reward-note">每天签一次，按北京时间零点更新。奖励逐日翻倍，<text class="reward-phrase">第 6 天起</text>每天 32 分，漏签后从 1 分重新开始。</view>
         <button wx:if="{{!membership.checkIn.claimed && !membership.checkIn.limited}}" class="account-primary"
-          bindtap="onCheckInTap" disabled="{{checkingIn || savingProfile || busy}}">签到领 {{membership.checkIn.reward}} 分</button>
+          bindtap="onCheckInTap" disabled="{{checkingIn || busy}}">签到领 {{membership.checkIn.reward}} 分</button>
       </view>
     </scroll-view>
   </page-container>

@@ -76,7 +76,7 @@ test("native contact stays available to guests; detail sends current product con
   assert.match(detail, /send-message-path="\{\{contactCard.path\}\}"/);
   assert.match(detail, /disabled="\{\{refreshing \|\| !contactCard\}\}"/);
   const account = await readFile(new URL("pages/account/index.js", root), "utf8");
-  assert.match(account, /wx\.showModal/);
+  assert.match(await readFile(new URL("pages/profile/index.js", root), "utf8"), /wx\.showModal/);
   const config = await readFile(new URL("utils/config.js", root), "utf8");
   const configContext = { module: { exports: {} } };
   vm.runInNewContext(config, configContext);

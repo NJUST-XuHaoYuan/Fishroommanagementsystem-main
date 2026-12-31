@@ -1,0 +1,56 @@
+.profile-page { max-width: 640px; margin: 0 auto; }
+.profile-page .profile-number {
+  font-size: min(6.7vw, 38px);
+  letter-spacing: .015em;
+  margin-top: 6px;
+}
+.profile-section { margin: 0 var(--gutter); border-top: var(--rule) solid var(--line-soft); }
+.profile-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 0 0 8px;
+  border-bottom: var(--rule) solid var(--brand);
+}
+.points-heading { font: 600 20px/28px var(--display); color: var(--engraving); letter-spacing: .08em; }
+.profile-heading .membership-link {
+  min-width: 48px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--brand);
+  font: 500 15px/44px var(--ui);
+  text-align: right;
+}
+.profile-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--grid-gap);
+  padding: 17px 0;
+  font-size: 16px;
+  line-height: 24px;
+  border-bottom: var(--rule) solid var(--line-soft);
+}
+.profile-label { flex: 0 0 4.8em; color: var(--muted); font-size: 14px; }
+.profile-value { flex: 1; min-width: 0; overflow-wrap: anywhere; word-break: break-all; }
+.profile-empty, .membership-placeholder { color: var(--muted); }
+.profile-fields { display: flex; flex-direction: column; }
+.profile-choice { width: 100%; text-align: left; }
+.profile-edit { padding: 0; border-bottom-color: var(--brand-border); }
+.profile-edit:focus-within { border-bottom-color: var(--brand); }
+.profile-edit .profile-label { padding: 17px 0; }
+.profile-input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 58px;
+  padding: 17px 0;
+  height: auto;
+  font: 400 16px/24px var(--ui);
+  color: var(--ink);
+}
+.profile-note, .profile-error { margin: 16px 0; color: var(--muted); font-size: 14px; line-height: 23px; }
+.profile-error { color: var(--coral); }
+.profile-section .primary-button { margin-top: 24px; }

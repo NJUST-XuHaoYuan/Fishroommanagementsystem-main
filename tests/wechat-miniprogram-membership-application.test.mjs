@@ -5,6 +5,8 @@ import vm from "node:vm";
 
 const read = path => readFile(new URL("../wechat-miniprogram/" + path, import.meta.url), "utf8");
 const pageSource = await read("pages/account/index.js");
+const fieldsModule = {};
+vm.runInNewContext(await read("utils/profile-fields.js"), { module: fieldsModule });
 const authSource = await read("utils/customer-auth.js");
 const sample = { name: "小鱼", wechat: "xiaoyu_demo", phone: "138 0000 0000", address: "南京市示例路 18 号" };
 const pending = { status: "pending", reference: "1234567890ABCDEF" };
@@ -34,7 +36,8 @@ function harness() {
   vm.runInNewContext(authSource, context);
   const auth = context.module.exports;
   vm.runInNewContext(pageSource, {
-    wx, require: id => id.endsWith("customer-auth") ? auth : id.endsWith("service-contact") ? { refreshServiceContact() {} } : {},
+    wx, require: id => id.endsWith("profile-fields") ? fieldsModule.exports : id.endsWith("customer-auth") ? auth :
+      id.endsWith("service-contact") ? { refreshServiceContact() {} } : {},
     Page: definition => { page = definition; }
   });
   page.setData = patch => {

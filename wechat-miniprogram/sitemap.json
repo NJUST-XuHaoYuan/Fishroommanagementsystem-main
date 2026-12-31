@@ -2,6 +2,10 @@
   "rules": [
     {
       "action": "disallow",
+      "page": "pages/profile/index"
+    },
+    {
+      "action": "disallow",
       "page": "pages/fish-analysis/index"
     },
     {

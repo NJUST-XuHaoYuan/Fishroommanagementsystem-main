@@ -1,6 +1,5 @@
 .fish-analysis { max-width: 640px; margin: 0 auto; }
 .analysis-content { padding: 0 var(--gutter); }
-.analysis-fish { transform: scaleX(-1); }
 .case-price { margin-left: 10px; font: 400 13px/20px var(--ui); letter-spacing: 0; color: var(--muted); }
 .analysis-tabs, .label-row, .history-row, .report-head, .report-actions, .privacy-line, .case-notice {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

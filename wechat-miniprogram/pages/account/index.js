@@ -3,13 +3,7 @@ const { showCustomerTools, serviceWechatId } = require("../../utils/config");
 const { refreshServiceContact, clearServiceContact, copyServiceWechat } = require("../../utils/service-contact");
 const { returnToParent, hasNativeBack } = require("../../utils/navigation");
 
-const profileFields = [
-  { key: "name", label: "用户名", limit: 60, hint: "填写用户名" },
-  { key: "wechat", label: "微信号", limit: 64, hint: "填写微信号（选填）" },
-  { key: "phone", label: "联系电话", limit: 32, hint: "填写联系电话（选填）" },
-  { key: "address", label: "地址", limit: 300, hint: "填写详细地址（选填）" }
-];
-const emptyProfile = { profile: null, profileDraft: null, profileError: "", profileNotice: "", savingProfile: false };
+const profileFields = require("../../utils/profile-fields");
 const applicationLabels = { name: "昵称", wechat: "微信号", phone: "手机号", address: "收货地址" };
 
 function emptyApplication() {
@@ -78,7 +72,6 @@ function copyMembershipCode(page, value, label) {
 
 Page({
   data: {
-    profileFields, ...emptyProfile, profileOpen: false,
     showCustomerTools, serviceWechatId, serviceName: "", personalService: false, copyingServiceWechat: false,
     customer: null, membership: null,
     checking: true, checkingIn: false, checkInOpen: false, checkInError: "", busy: false, applying: false, accepted: false, error: "",
@@ -88,18 +81,17 @@ Page({
   onShow() { this._contactHidden = false; this.refreshAccount(); },
   async onPullDownRefresh() {
     try {
-      if (this.data.customer && !this.data.profileDraft && !this.data.checkInOpen) await this.refreshAccount();
+      if (this.data.customer && !this.data.checkInOpen) await this.refreshAccount();
     } finally { wx.stopPullDownRefresh(); }
   },
   onHide() { this._contactHidden = true; this.stopCheckIn(); clearServiceContact(this); },
   onUnload() { this._contactHidden = true; this.stopCheckIn(); this._contactRequest = null; },
   onBackTap() {
     if (this.data.checkInOpen) return this.onCloseCheckIn();
-    if (this.data.savingProfile) return;
-    this.confirmDiscard(() => returnToParent("pages/catalog/index"));
+    returnToParent("pages/catalog/index");
   },
   async refreshAccount() {
-    if (this.refreshingAccount || this._activityRequest || this.data.busy || this.data.applying || this.data.savingProfile || this.refreshingConflict) {
+    if (this.refreshingAccount || this._activityRequest || this.data.busy || this.data.applying) {
       if (this.data.customer) refreshServiceContact(this);
       return;
     }
@@ -128,38 +120,15 @@ Page({
       const result = await auth.currentMembership();
       const membership = displayMembership(result);
       this.stopCheckIn();
-      const previous = this.data.profile;
-      const draft = this.data.profileDraft;
-      const profileOpen = this.data.profileOpen && membership?.status === "active" &&
-        membership.memberNo === this.data.membership?.memberNo;
       const resetApplication = membership && membership.status !== "rejected";
-      this.setData({ membership, membershipError: "", checkingIn: false, checkInError: "", ...emptyProfile, profileOpen,
+      this.setData({ membership, membershipError: "", checkingIn: false, checkInError: "",
         ...(resetApplication ? emptyApplication() : {}) });
-      if (membership?.status === "active") {
-        if (membership.checkIn) this.watchCheckIn(result.checkIn);
-        try {
-          const profile = await auth.currentProfile();
-          // 微信切回前台时先复核绑定，档案未变化才恢复未提交的输入。
-          const restore = profileOpen && draft && previous?.revision === profile.revision;
-          this.setData({
-            profile, profileDraft: restore ? draft : null,
-            profileNotice: draft && !restore ? "资料已更新，请核对后重新修改。" : ""
-          });
-        } catch (error) {
-          if (error.status === 401) throw error;
-          // A binding can change between the membership and profile reads.
-          if (error.status === 403 || error.status === 409) {
-            this.stopCheckIn();
-            this.setData({ "membership.storedBalanceText": "", "membership.checkIn": null });
-          }
-          this.setData({ profileError: error.message || "暂时无法读取个人资料" });
-        }
-      }
+      if (membership?.status === "active" && membership.checkIn) this.watchCheckIn(result.checkIn);
     } catch (error) {
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
       else {
         this.stopCheckIn();
-        this.setData({ ...emptyProfile, profileOpen: false, membership: null, membershipError: error.message });
+        this.setData({ membership: null, membershipError: error.message });
       }
     }
   },
@@ -168,82 +137,20 @@ Page({
     this.stopCheckIn();
     this.setData({
       serviceWechatId, serviceName: "", personalService: false,
-      ...emptyProfile, profileOpen: false, customer: null, membership: null, accepted: false, error, membershipError: "",
+      customer: null, membership: null, accepted: false, error, membershipError: "",
       checkingIn: false, checkInError: "",
       ...emptyApplication()
     });
   },
-  onProfileTap() {
-    const { customer, membership, profileOpen, profile, checking, checkingIn, savingProfile } = this.data;
-    if (!customer || membership?.status !== "active" || checking || checkingIn || savingProfile) return;
-    if (!profileOpen) return this.setData({ profileOpen: true });
-    this.confirmDiscard(() => this.setData({
-      profileOpen: false, profileDraft: null, profileNotice: "", ...(profile ? { profileError: "" } : {})
-    }));
-  },
-  onEditProfile() {
-    const { customer, membership, profile, profileDraft, busy, checking, savingProfile } = this.data;
-    if (!customer || membership?.status !== "active" || !profile || profileDraft || busy || checking || savingProfile) return;
-    const { name, wechat, phone, address } = profile;
-    this.setData({ profileOpen: true, profileDraft: { name, wechat, phone, address }, profileError: "", profileNotice: "" });
-  },
-  onProfileInput(event) {
-    const key = event.currentTarget.dataset.key;
-    if (!this.data.profileDraft || this.data.savingProfile || !profileFields.some(field => field.key === key)) return;
-    this.setData({ ["profileDraft." + key]: event.detail.value, profileError: "" });
-  },
-  confirmDiscard(proceed) {
-    const { profile, profileDraft } = this.data;
-    if (!profileDraft || !profileFields.some(({ key }) => profileDraft[key] !== profile[key])) return proceed();
-    wx.showModal({
-      title: "放弃修改？", content: "本次修改还没有保存。", cancelText: "继续编辑", confirmText: "放弃修改",
-      confirmColor: "#93483f", success: result => { if (result.confirm) proceed(); }
-    });
-  },
-  onCancelProfile() {
-    if (this.data.savingProfile) return;
-    this.confirmDiscard(() => this.setData({ profileDraft: null, profileError: "" }));
-  },
-  async onProfileSubmit(event) {
-    const { customer, membership, profile, profileDraft, savingProfile, busy, checking } = this.data;
-    if (!customer || membership?.status !== "active" || !profile || !profileDraft || savingProfile || busy || checking || this._activityRequest) return;
-    const values = event.detail.value;
-    const changes = {};
-    for (const { key, label, limit } of profileFields) {
-      const raw = typeof values[key] === "string" ? values[key] : profileDraft[key];
-      if (raw === profile[key]) continue;
-      const value = (key === "address" ? raw.replace(/[\r\n]+/g, " ") : raw).trim();
-      if (key === "name" && !value) return this.setData({ profileError: "请填写用户名" });
-      if (Array.from(value).length > limit) return this.setData({ profileError: label + "不能超过 " + limit + " 个字符" });
-      if (value !== profile[key]) changes[key] = value;
-    }
-    if (!Object.keys(changes).length) return this.setData({ profileError: "资料没有变化" });
-    this.setData({ savingProfile: true, profileError: "" });
-    try {
-      const saved = await auth.updateProfile(profile.revision, changes);
-      this.setData({ ...emptyProfile, profile: saved });
-      wx.showToast({ title: "资料已更新", icon: "success", duration: 1800 });
-    } catch (error) {
-      if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
-      else if (error.status === 403 || error.status === 409) {
-        this.refreshingConflict = true;
-        this.setData({ ...emptyProfile, checking: true });
-        await this.refreshMembership();
-        this.refreshingConflict = false;
-        this.setData({ checking: false, profileNotice: "档案或会员关联已变更，本次未保存。请核对最新资料。" });
-      } else this.setData({ profileError: error.message || "未能保存，请重试" });
-    } finally {
-      this.setData({ savingProfile: false });
-    }
-  },
+  onProfileTap() { this.openMemberPage("profile", "个人资料"); },
   onConsentChange(event) { this.setData({ accepted: event.detail.value.includes("privacy") }); },
   onPrivacyTap() { wx.navigateTo({ url: "/pages/privacy/index" }); },
   onFishAnalysisTap() { this.openMemberPage("fish-analysis", "鱼病分析"); },
   onHistoryTap() { this.openMemberPage("points-history", "积分记录"); },
   onOpenCheckIn() {
-    const { customer, membership, checking, checkingIn, checkInError, savingProfile, busy } = this.data;
+    const { customer, membership, checking, checkingIn, checkInError, busy } = this.data;
     if (!customer || membership?.status !== "active" || !membership.checkIn || membership.checkIn.limited
-      || !this._daily || this._contactHidden || checking || checkingIn || checkInError || savingProfile || busy) return;
+      || !this._daily || this._contactHidden || checking || checkingIn || checkInError || busy) return;
     this.setData({ checkInOpen: true });
   },
   onCloseCheckIn() {
@@ -263,10 +170,10 @@ Page({
   },
   onCheckInTap() { return this.syncCheckIn(!this.data.checkInError); },
   async syncCheckIn(submit) {
-    const { membership, customer, savingProfile, checking, busy } = this.data;
+    const { membership, customer, checking, busy } = this.data;
     const daily = this._daily;
     if (!daily || this._contactHidden || this._activityRequest || !customer || membership?.status !== "active") return;
-    if (savingProfile || checking || busy) {
+    if (checking || busy) {
       if (!submit) this._midnight = setTimeout(() => this.syncCheckIn(false), 2000);
       return;
     }
@@ -316,7 +223,7 @@ Page({
       if (error.status === 401) this.clearAccount("登录已过期，请重新登录");
       else if (error.status === 403 || error.status === 409) {
         this.stopCheckIn();
-        this.setData({ checkingIn: false, membership: null, ...emptyProfile, profileOpen: false });
+        this.setData({ checkingIn: false, membership: null });
         await this.refreshAccount();
       } else this.setData({ checkInError: "暂时无法确认签到状态" });
     } finally {
@@ -329,8 +236,8 @@ Page({
   onPointsShopTap() { this.openMemberPage("points-shop", "积分商城"); },
   onVouchersTap() { this.openMemberPage("vouchers", "我的券包"); },
   openMemberPage(path, title) {
-    const { customer, membership, checking, savingProfile } = this.data;
-    if (!customer || checking || savingProfile || this._activityRequest || membership?.status !== "active" || this.openingShop) return;
+    const { customer, membership, checking } = this.data;
+    if (!customer || checking || this.data.checkingIn || this._activityRequest || membership?.status !== "active" || this.openingShop) return;
     this.openingShop = true;
     wx.navigateTo({
       url: "/pages/" + path + "/index",
