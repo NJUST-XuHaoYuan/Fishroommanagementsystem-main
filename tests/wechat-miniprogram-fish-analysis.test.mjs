@@ -64,6 +64,19 @@ function fixture(initial = base) {
   return f;
 }
 
+test("both analysis links share the care icon and the header shows the whole atlas 062 fish", async () => {
+  for (const page of ["catalog", "account"]) {
+    const entry = await read("pages/" + page + "/index.wxml");
+    assert.match(entry, /bindtap="onFishAnalysisTap"[^>]*>\s*<image\b[^>]*src="\/assets\/analysis-care\.svg"/);
+  }
+  assert.match(await read("assets/analysis-care.svg"), /<svg\b/);
+  const page = await read("pages/fish-analysis/index.wxml");
+  assert.match(page, /<image\b[^>]*src="\/assets\/analysis-062\.jpg"[^>]*mode="aspectFit"/);
+  assert.doesNotMatch(page, /\/assets\/families\//);
+  const art = await readFile(new URL("../wechat-miniprogram/assets/analysis-062.jpg", import.meta.url));
+  assert.ok(art.includes("Marine Forest atlas 062 ") && art.includes(" | full figure"));
+});
+
 test("guests, unlinked members, closed service and insufficient points cannot upload", async () => {
   for (const state of ["guest", "unlinked", "closed", "insufficient", "stale-policy"]) {
     const f = fixture({ ...base, points: state === "insufficient" ? 49 : 200,

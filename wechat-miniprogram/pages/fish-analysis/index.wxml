@@ -11,7 +11,7 @@
         <text wx:if="{{member && offer.enabled}}" class="remaining">可用 {{points}} 分</text>
       </view>
       <view wx:else class="analysis-credit">{{loading ? '正在核对服务状态' : '未能连接分析服务'}}</view>
-      <image class="face" src="/assets/families/008.jpg" mode="aspectFill" aria-hidden="true" />
+      <image class="analysis-fish" src="/assets/analysis-062.jpg" mode="aspectFit" aria-hidden="true" />
     </view>
 
     <view class="analysis-tabs" wx:if="{{member}}">

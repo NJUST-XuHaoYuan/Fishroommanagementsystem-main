@@ -7,6 +7,8 @@
 
 ## AI 鱼病分析
 
+首页和会员中心共用鱼形护理图标 `assets/analysis-care.svg`。页头单独使用海森铜版画 062 北斗神仙 V03，按原比例完整显示背鳍和尾鳍。图版来自「03 刻线基准库」，据[原始实拍](https://commons.wikimedia.org/wiki/File:Pomacanthus_semicirculatus,_Timor_Este.jpg)绘制，图录署名 Kevin Lino NOAA/NMFS/PIFSC/ESD。刺盖鱼科仍使用 008 皇后神仙。为满足 200 KiB 媒体预算，手册封面从原始文件按相同的 656 × 928 尺寸重新编码。
+
 - 首页和会员中心进入 `pages/fish-analysis/index`。已绑定的正式会员能提交影像，按当次报价确认。先在本机选择 1 到 3 张照片或 1 段 1 到 15 秒的视频，压缩后合计不超过 7 MB。建议白光拍摄并避免出现人脸或联系方式。上线前在微信后台核对选取、拍摄照片或视频及第三方处理的隐私指引，使用相应 AppID 检查相册、相机、拒绝授权和网络恢复。
 - 通过原有受信任 HTTPS 请求域名提交。原片不存入鱼单附件库。服务器将处理后的照片或抽帧与鱼况文字发给 DeepSeek。小程序无模型密钥、投稿、文章或对外分享入口。使用前请阅读 `pages/privacy/index.wxml`。撤回报告后仅保留结算与防重信息。
 - `GET /api/mini/fish-analysis/offer` 只返回公开报价及版本。会员使用 `GET /api/mini/fish-analysis` 取个人历史，带 `id` 核对单次结果。`POST` 到同路径提交，`POST /api/mini/fish-analysis/delete` 删除本人报告。若提交结果未知，只按原编号查询。服务停用期间仍可查看原报告。报告仅作辅助观察，需要及时就诊的情况不能等待系统回复。
