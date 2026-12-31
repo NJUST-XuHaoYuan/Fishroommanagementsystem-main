@@ -29,6 +29,12 @@ test("the standalone points shop uses customer update permission for both naviga
       { value: { state: { ...initialState, user }, activeSiteId: "nanjing" } },
       createElement(Layout, { view, setView() {}, saveStatus: "idle" })));
     const nav = html.match(/<nav\b[\s\S]*?<\/nav>/)[0];
+    const section = nav.split('class="fishroom-nav-title">AI 中心</div>')[1]?.split('class="fishroom-nav-title">')[0];
+    assert.ok(section);
+    assert.match(section, /<span>AI 助手<\/span>/);
+    assert.doesNotMatch(section, /客户管理|订单管理/);
+    assert.equal(section.includes("AI 客服试聊"), namedAdmin);
+    assert.equal(section.includes("AI 鱼病分析"), user.role === "admin");
     assert.equal((nav.match(/AI 客服试聊/g) ?? []).length, namedAdmin ? 1 : 0);
     assert.equal((nav.match(/AI 鱼病分析/g) ?? []).length, user.role === "admin" ? 1 : 0);
     assert.equal((nav.match(/抵扣券管理/g) ?? []).length, allowed ? 1 : 0);
@@ -90,4 +96,48 @@ test("finance retains its personal home without gaining the administrator dashbo
   assert.equal(canAccessDashboard(finance), true);
   assert.equal(canAccessAdminDashboard(finance), false);
   assert.equal(resolveDashboardView("dashboard", finance), "dashboard");
+});
+
+test("legacy AI links move to a fixed HTTPS site without forwarding session or location parameters", async () => {
+  const { secureAiEntry, aiViewFromHash, aiHash } = await server.ssrLoadModule("/src/app/utils/aiNavigation.ts");
+  const legacy = "http://129.211.211.201:8787";
+  for (const [view, hash] of [["serviceTrial", "#ai/service-trial"], ["fishAnalysis", "#ai/fish-analysis"]]) {
+    assert.equal(secureAiEntry(legacy, view), "https://marineforest.com.cn/" + hash);
+    assert.equal(aiHash(view), hash);
+    assert.equal(aiViewFromHash(hash), view);
+    for (const origin of ["https://test.marineforest.com.cn", "https://marineforest.com.cn", "https://www.marineforest.com.cn", "http://127.0.0.1:8787"])
+      assert.equal(secureAiEntry(origin, view), null);
+  }
+  assert.equal(secureAiEntry(legacy, "orders"), null);
+  assert.equal(aiViewFromHash("#ai/service-trial?test=true"), null);
+  assert.equal(aiViewFromHash("#ai/other"), null);
+});
+
+test("trial checks the iframe cookie after same-origin restoration and distinguishes expiry and access", async t => {
+  const { checkTrialSession } = await server.ssrLoadModule("/src/app/components/ServiceTrial.tsx");
+  const previous = globalThis.window;
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  globalThis.window = { localStorage: { getItem: () => JSON.stringify({ username: "admin", role: "admin",
+    expiresAt: Date.now() + 60000, token: "synthetic-qa" }) } };
+  let replies = [], requests = [];
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    requests.push([path, options.method || "GET", Boolean(options.headers.Authorization)]);
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.headers["X-Haisen"], "studio");
+    const status = replies.shift();
+    assert.ok(status);
+    return Response.json({ integrated: true }, { status });
+  });
+  for (const [codes, expected] of [
+    [[200], "ready"], [[401,200,200], "ready"], [[403,200,200], "ready"],
+    [[401,200,401], "cookie"], [[401,401], "login"], [[403,403], "denied"], [[503], "unavailable"],
+  ]) {
+    replies = [...codes]; requests = [];
+    assert.equal(await checkTrialSession(new AbortController().signal), expected);
+    assert.equal(replies.length, 0);
+    const status = ["/api/dsh-trial/api/management/status", "GET", false];
+    assert.deepEqual(requests, [status, ["/api/dsh-trial/session", "POST", true], status].slice(0, codes.length));
+  }
 });

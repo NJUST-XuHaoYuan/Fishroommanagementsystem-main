@@ -23,6 +23,7 @@ import {
   Waves,
   ContactRound,
   MessagesSquare,
+  Bot,
   type LucideIcon,
   ChevronRight,
   ChevronDown,
@@ -86,7 +87,7 @@ export type ViewKey =
   | "profile"
   | "operationLogs";
 
-type NavItem = { key: ViewKey; icon: LucideIcon; label: string; adminOnly?: boolean };
+type NavItem = { key: ViewKey | "assistant"; icon: LucideIcon; label: string; adminOnly?: boolean };
 type NavSection = { title: string; items: NavItem[] };
 
 const NAV: NavSection[] = [
@@ -114,13 +115,19 @@ const NAV: NavSection[] = [
     ],
   },
   {
+    title: "AI 中心",
+    items: [
+      { key: "serviceTrial", icon: MessagesSquare, label: "AI 客服试聊", adminOnly: true },
+      { key: "fishAnalysis", icon: ScanLine, label: "AI 鱼病分析", adminOnly: true },
+      { key: "assistant", icon: Bot, label: "AI 助手" },
+    ],
+  },
+  {
     title: "销售管理",
     items: [
       { key: "customers", icon: ContactRound, label: "客户管理" },
       { key: "pointsShop", icon: Store, label: "积分商城" },
       { key: "voucherWallet", icon: Ticket, label: "抵扣券管理" },
-      { key: "serviceTrial", icon: MessagesSquare, label: "AI 客服试聊", adminOnly: true },
-      { key: "fishAnalysis", icon: ScanLine, label: "AI 鱼病分析", adminOnly: true },
       { key: "orders", icon: ShoppingBag, label: "订单管理" },
       { key: "catalogManagement", icon: BookOpen, label: "鱼单管理", adminOnly: true },
     ],
@@ -185,6 +192,7 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
   const isMobile = useIsMobile();
   const user = state.user!;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const notificationUnreadCount = useNotificationUnreadCount(user.username);
   const sites = visibleSitesForUser(user, state);
   const activeSiteName = sites.find((site) => site.id === normalizeSiteId(activeSiteId))?.name ?? siteName(state, activeSiteId);
@@ -341,11 +349,16 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
             <div key={section.title} className="fishroom-nav-section">
               <div className="fishroom-nav-title">{section.title}</div>
               {section.items.filter((item) =>
-                (!item.adminOnly || user.role === "admin") && resolveDashboardView(item.key, user) === item.key
+                (!item.adminOnly || user.role === "admin") && (item.key === "assistant" || resolveDashboardView(item.key, user) === item.key)
               ).map((item) => (
                 <button
                   key={item.key}
-                  onClick={() => navigate(item.key)}
+                  onClick={() => {
+                    if (item.key !== "assistant") return navigate(item.key);
+                    setMobileNavOpen(false);
+                    setAssistantOpen(true);
+                  }}
+                  aria-haspopup={item.key === "assistant" ? "dialog" : undefined}
                   aria-current={view === item.key ? "page" : undefined}
                   className={navButtonClass(view === item.key)}
                 >
@@ -512,7 +525,8 @@ export function Layout({ view, setView, children, saveStatus }: Props) {
             <div className="fishroom-mobile-save-status">
               <SaveStatus saveStatus={saveStatus} />
             </div>
-            {view !== "catalogManagement" && <AIAssistantPanel />}
+            <AIAssistantPanel key={user.username} open={assistantOpen} onOpenChange={setAssistantOpen}
+              showShortcut={view !== "catalogManagement"} />
             {view !== "staffSchedule" && <label className="fishroom-control relative flex max-w-[34vw] items-center gap-2 rounded-lg border px-3 text-sm text-muted-foreground">
               <MapPin className="size-4 shrink-0 text-primary" />
               <span className="hidden shrink-0 lg:inline">当前场地</span>

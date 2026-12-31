@@ -799,6 +799,12 @@ const miniProgramAuth = createMiniProgramAuth({
 const handleTrial = createTrial({
   secret: authTokenSecret, tokenFor: bearerTokenFromRequest, readBody,
   revalidate: authenticateApiRequest, cloudTest: cloudTestEnabled,
+  restoreCookie(req) {
+    const token = bearerTokenFromRequest(req);
+    const payload = verifyAuthToken(token);
+    if (!payload || token.split(".").length !== 2) return null;
+    return authCookieHeader(token, payload.exp);
+  },
   socketPath: process.env.NODE_ENV === "test" ? process.env.FISHROOM_TRIAL_TEST_SOCKET : undefined,
   async snapshot(req, priorVersion) {
     if (priorVersion) {

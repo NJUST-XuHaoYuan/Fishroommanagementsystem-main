@@ -36,6 +36,7 @@ test("only the named administrator can use the service trial, with current and m
   assert.equal(login.status, 200);
   const cookie = login.headers.get("set-cookie").split(";")[0];
   const auth = {cookie, "X-Haisen": "studio"};
+  const bearer = { Authorization: "Bearer " + (await login.json()).token, "X-Haisen": "studio" };
   const call = async (path, headers, body, status = 200) => {
     const r = await fetch(root + path, {method: body ? "POST" : "GET",
       headers: {origin: app.base, "Content-Type": "application/json", ...headers},
@@ -51,9 +52,26 @@ test("only the named administrator can use the service trial, with current and m
     return path === "/admin/" ? data : JSON.parse(data);
   };
   await call("/admin/", {}, null, 401);
+  await call("/session", {}, {}, 401);
+  await call("/session", auth, {}, 403);
+  await call("/session", { ...bearer, origin: "https://other.invalid" }, {}, 403);
+  await call("/session", { ...bearer, "sec-fetch-site": "cross-site" }, {}, 403);
+  await call("/session", { Authorization: bearer.Authorization }, {}, 403);
+  await call("/session", bearer, null, 404);
+  const restored = await fetch(root + "/session", {
+    method: "POST", headers: { ...bearer, origin: app.base },
+  });
+  assert.equal(restored.status, 200);
+  const restoredCookie = restored.headers.get("set-cookie");
+  assert.ok(restoredCookie?.split(";")[0] === cookie, "reuse the existing signed session only");
+  assert.match(restoredCookie, /HttpOnly; SameSite=Lax; Path=\//);
+  assert.match(restored.headers.get("cache-control"), /no-store/);
+  assert.deepEqual(await restored.json(), { ok: true });
+  assert.equal(calls.length, 0);
   for (const index of [1,2,3,4]) {
     const headers = {Authorization: "Bearer " + await app.login(index), "X-Haisen": "studio"};
     await call("/admin/", headers, null, 403);
+    await call("/session", headers, {}, 403);
     await call("/admin/main.js", headers, null, 403);
     for (const op of ["answer","learn","replay","management/customers","change"]) {
       await call("/api/" + op, headers, { role:"admin", username:"admin" }, 403);
@@ -92,5 +110,6 @@ test("only the named administrator can use the service trial, with current and m
   await call("/api/answer",auth,question,403);
   const logs = calls.length;
   await call("/api/state",auth,null,401);
+  await call("/session",bearer,{},401);
   assert.equal(calls.length,logs);
 });

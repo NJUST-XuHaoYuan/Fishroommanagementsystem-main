@@ -1,3 +1,4 @@
+import { aiHash, aiViewFromHash, secureAiEntry } from "./utils/aiNavigation";
 import {
   Dashboard,
   MobileWorkbenchView,
@@ -653,7 +654,8 @@ function AdminApp() {
   const isMobileWorkbench = useIsMobile();
   const [isPublicSite] = useState(() => isPublicSiteHost());
   const [state, setStateBase] = useState<Store>(initialState);
-  const [requestedView, setView] = useState<ViewKey>("dashboard");
+  const [requestedView, setView] = useState<ViewKey>(() =>
+    typeof window === "undefined" ? "dashboard" : aiViewFromHash(window.location.hash) ?? "dashboard");
   // Resolve during render, before either page rendering or page-data effects run.
   // This also closes the first-frame gap when restoring or switching accounts.
   const view = resolveDashboardView(requestedView, state.user);
@@ -2524,8 +2526,35 @@ function AdminApp() {
     if (returnView) setView(returnView);
   }
 
+  // Keep a direct AI link through the standard login flow. Resolve permissions
+  // before rendering. Links never authorize an account or preselect a customer.
+  useEffect(() => {
+    if (isPublicSite || inventoryOnly) return;
+    const followLink = () => {
+      const linked = aiViewFromHash(window.location.hash);
+      if (!linked) return;
+      const secure = secureAiEntry(window.location.origin, linked);
+      if (secure) window.location.replace(secure);
+      else setView(linked);
+    };
+    window.addEventListener("hashchange", followLink);
+    return () => window.removeEventListener("hashchange", followLink);
+  }, [isPublicSite, inventoryOnly]);
+  useEffect(() => {
+    if (isPublicSite || !state.user || inventoryOnly) return;
+    const link = aiHash(view);
+    if (!link && !aiViewFromHash(window.location.hash)) return;
+    if (link !== window.location.hash)
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + link);
+  }, [view, requestedView, isPublicSite, inventoryOnly, state.user]);
+
   const handleSetView = (nextView: ViewKey) => {
     const allowedView = resolveDashboardView(nextView, state.user);
+    const secure = secureAiEntry(window.location.origin, allowedView);
+    if (secure) {
+      window.location.assign(secure);
+      return;
+    }
     if (allowedView !== "orders") setOpenOrderRequest(null);
     if (allowedView !== "finance") setOpenFinanceOrderRequest(null);
     if (allowedView === viewRef.current) {

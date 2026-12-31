@@ -69,7 +69,7 @@ function privateRequest(socketPath, path, owner, generation, body, signal) {
   });
 }
 
-export function createTrial({ secret, tokenFor, readBody, revalidate, snapshot, cloudTest = false,
+export function createTrial({ secret, tokenFor, readBody, revalidate, snapshot, restoreCookie, cloudTest = false,
   socketPath = "/run/fishroom-dsh/desk.sock" }) {
   const sessions = new Map();
   const digest = value => createHmac("sha256", secret).update(value).digest("hex");
@@ -102,6 +102,19 @@ export function createTrial({ secret, tokenFor, readBody, revalidate, snapshot, 
     };
     const fail = (status, error) => send(status, { error });
     if (!allowed(req.auth) || !sameSite(req, cloudTest)) return fail(403, "此账号不能访问客服试聊。");
+    // An already authenticated, same-origin admin may have lost only the
+    // browser cookie. Mirror the same signed session, never extend its expiry
+    // or let the embedded app receive credentials.
+    if (path === "/session" && req.method === "POST" && !url.search) {
+      if (!req.headers.origin || req.headers["x-haisen"] !== "studio" ||
+          !/^Bearer /i.test(req.headers.authorization || "") || !restoreCookie) {
+        return fail(403, "请从管理系统打开试聊。");
+      }
+      const header = restoreCookie(req);
+      if (!header) return fail(401, "登录状态已过期。");
+      res.setHeader("Set-Cookie", header);
+      return send(200, { ok: true });
+    }
     const asset = /^\/admin\/[a-z-]+\.(?:css|js)$/.test(path);
     const isPost = req.method === "POST";
     if (url.search || !(isPost ? post.has(path) : req.method === "GET" && (get.has(path) || asset)))

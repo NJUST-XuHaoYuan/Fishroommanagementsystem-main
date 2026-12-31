@@ -39,9 +39,10 @@ function statusBadge(config: AssistantConfig | null) {
   return { label: "AI 未配置", tone: "secondary" as const };
 }
 
-export function AIAssistantPanel() {
+export function AIAssistantPanel({ open, onOpenChange, showShortcut }: {
+  open: boolean; onOpenChange: (open: boolean) => void; showShortcut: boolean;
+}) {
   const { state, activeSiteId } = useStore();
-  const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<AssistantMessage[]>([
     {
@@ -149,19 +150,19 @@ export function AIAssistantPanel() {
 
   return (
     <>
-      <Button
+      {showShortcut && <Button
         type="button"
         variant="ghost"
-        aria-label="AI 助手"
+        aria-label="打开 AI 助手"
         className="size-11 text-primary sm:h-10 sm:w-auto"
-        onClick={() => setOpen(true)}
+        onClick={() => onOpenChange(true)}
         title="AI 助手"
       >
         <Bot className="size-5" />
         <span className="hidden sm:inline">AI 助手</span>
-      </Button>
+      </Button>}
 
-      <Sheet open={open} onOpenChange={setOpen}>
+      <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent side="right" className="w-[92vw] max-w-[440px] gap-0 p-0">
           <SheetHeader className="border-b pr-12">
             <div className="flex items-center gap-2">
