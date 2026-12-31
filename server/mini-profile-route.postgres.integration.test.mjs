@@ -27,7 +27,7 @@ function ok(result) {
   return result.body;
 }
 
-async function startFixture(t, setup) {
+async function startFixture(t, setup, testVision = false) {
   const tag = `fishroom-profile-qa-${randomUUID()}`, password = randomUUID();
   const uploads = await mkdtemp(join(tmpdir(), "fishroom-profile-qa-"));
   let created = false, pool, child, output = "";
@@ -78,9 +78,11 @@ async function startFixture(t, setup) {
   const port = socket.address().port;
   await new Promise(resolve => socket.close(resolve));
   url.searchParams.set("application_name", tag);
-  child = spawn(process.execPath, [fileURLToPath(new URL("./local-server.mjs", import.meta.url))], {
+  const preload = testVision ? ["--import", new URL("../tests/fish-analysis-provider.fixture.mjs", import.meta.url).href] : [];
+  child = spawn(process.execPath, [...preload, fileURLToPath(new URL("./local-server.mjs", import.meta.url))], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "test",
       HOST: "127.0.0.1", PORT: String(port), DATABASE_URL: url.href, AUTH_SESSION_SECRET: randomUUID(),
+      ...(testVision ? { PERSONNEL_DATA_KEYRING_JSON: JSON.stringify({ activeKid: "local", keys: { local: randomBytes(32).toString("base64") } }) } : {}),
       WECHAT_MINIPROGRAM_APP_ID: appId, UPLOAD_DIR: uploads, FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -103,6 +105,10 @@ async function startFixture(t, setup) {
     if (response.ok && (endpoint.startsWith("/api/customers/stored-value") ||
         endpoint.startsWith("/api/orders/stored-value") || endpoint === "/api/mini/membership")) {
       assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+    }
+    if (endpoint.includes("fish-analysis")) {
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+      assert.doesNotMatch(JSON.stringify(result.body), /PRIVATE_|mfs_|apiKey|credential|customer_id|mini_id/);
     }
     if (endpoint === path) {
       assert.match(response.headers.get("cache-control") ?? "", /no-store/);
@@ -857,4 +863,136 @@ test("stored value: manual order payments and approvals are atomic on isolated P
     assert.deepEqual((await data()).orders, orders);
     assert.deepEqual(await balance(), { balanceFen: 3 });
   });
+});
+
+test("fish analysis: vision probe, private media, receipts, races and account isolation", {
+  skip: process.env.FISHROOM_TEST_REAL_POSTGRES !== "1", timeout: 120000,
+}, async t => {
+  const { pool, admin, request, member, data } = await startFixture(t, null, true);
+  const path = "/api/mini/fish-analysis", settings = "/api/fish-analysis/settings";
+  const user = await member("main"), other = await member("peer"), guest = await member(null, { role: null });
+  const staff = ok(await request("/api/auth/login", null, { username: "pricing-editor", password: PRICING_TEST_PASSWORD })).token;
+  const get = async (suffix = "", token = user) => ok(await request(path + suffix, token));
+  const set = async body => ok(await request(settings, admin, body)).settings;
+  const initial = await set();
+  assert.equal(initial.price, 50);
+  assert.equal(initial.enabled, false);
+  assert.equal((await get("/offer", null)).offer.enabled, false);
+  status(await request(settings), 401);
+  status(await request(settings, staff), 403);
+  status(await request(settings, user), 401);
+  status(await request(path, admin), 401);
+  status(await request(path, guest), 403);
+  status(await request(path, user, {}), 409);
+  status(await request(settings, admin, { action: "save", enabled: true, price: 50, revision: 0 }), 409);
+  status(await request(settings, admin, { action: "save", enabled: false, price: 0, revision: 0 }), 400);
+  const apiKey = randomBytes(32).toString("hex");
+  const linked = await set({ action: "connect", apiKey, revision: 0 });
+  assert.equal(linked.configured, true);
+  assert.equal(linked.enabled, false);
+  const encrypted = (await pool.query("SELECT credential FROM fish_analysis_settings")).rows[0].credential;
+  assert.ok(encrypted && !encrypted.includes(apiKey));
+  assert.equal(JSON.stringify(await data()).includes(apiKey), false);
+  const opened = await set({ action: "save", enabled: true, price: 50, revision: linked.revision });
+  status(await request(settings, admin, { action: "remove", revision: linked.revision }), 409);
+  assert.equal((await get("/offer", null)).offer.enabled, true);
+  const deposit = async (customerId, points) => pool.query(`INSERT INTO mini_customer_point_gifts
+    (state_id,mutation_id,customer_id,points,reason,granted_by,granted_by_id)
+    VALUES ('main',$1,$2,$3,'fixture','test','test')`, [randomUUID(), customerId, points]);
+  await deposit("main", 250);
+  const screen = await get();
+  assert.equal(screen.points, 250);
+  const photo = (await run("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=480x320", "-frames:v", "1",
+    "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], { encoding: "buffer" })).stdout.toString("base64");
+  const clip = (await run("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=480x320:r=12",
+    "-t", "3", "-c:v", "libx264", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"],
+  { encoding: "buffer" })).stdout.toString("base64");
+  const { price, revision, consentVersion } = screen.offer;
+  const build = (changes = {}) => ({ requestId: randomUUID(), bindingKey: screen.bindingKey, consentVersion, price,
+    revision, consent: true, files: [photo], kind: "photo", species: "黄吊", symptoms: "尾鳍边缘缺口，偶尔急喘", ...changes });
+  for (const [change, expected] of [
+    [{ consent: false }, 409], [{ price: 1 }, 409], [{ revision: 0 }, 409], [{ customerId: "peer" }, 400],
+    [{ bindingKey: "f".repeat(64) }, 409], [{ files: ["https://invalid.example/1"] }, 400],
+    [{ files: [Buffer.alloc(72).toString("base64")] }, 415], [{ symptoms: "电话 13800000000" }, 400],
+  ]) status(await request(path, user, build(change)), expected);
+  status(await request(path, other, build({ bindingKey: (await get("", other)).bindingKey })), 409);
+  const once = build({ symptoms: "等待，尾鳍有缺口，偶尔急喘" });
+  const launched = request(path, user, once);
+  const waitForStart = async id => {
+    for (let i = 0; i < 80; i++) {
+      if ((await pool.query("SELECT 1 FROM mini_fish_cases WHERE request_id=$1 AND status='pending'", [id])).rowCount) return;
+      await sleep(25);
+    }
+    assert.fail("no pending analysis");
+  };
+  await waitForStart(once.requestId);
+  assert.equal((await get()).points, 250);
+  status(await request(path, user, once), 429);
+  const first = ok(await launched);
+  assert.equal(first.result.report.urgent, true);
+  assert.equal(first.result.charged, 50);
+  assert.equal(first.points, 200);
+  const retry = ok(await request(path, user, once));
+  assert.equal(retry.repeated, true);
+  assert.equal(retry.points, 200);
+  assert.equal(ok(await request(path, user, { ...once, requestId: randomUUID() })).result.id, once.requestId);
+  status(await request(path, user, { ...once, symptoms: "变更内容" }), 409);
+  const detail = "?id=" + once.requestId;
+  assert.deepEqual((await get(detail)).result, first.result);
+  status(await request(path + detail, other), 404);
+  status(await request(path + "/delete", other, { bindingKey: (await get("", other)).bindingKey, requestId: once.requestId }), 404);
+  assert.equal((await get("", other)).history.length, 0);
+  assert.equal((await get()).history.length, 1);
+  const history = () => request("/api/mini/points-history?direction=out", user).then(ok);
+  assert.equal((await history()).entries[0].kind, "analysis");
+  assert.equal((await history()).entries[0].points, -50);
+  assert.equal(ok(await request("/api/mini/points-shop", user)).points, 200);
+  assert.equal(ok(await request("/api/mini/membership", user)).membership.points, 200);
+  const video = ok(await request(path, user, build({ kind: "video", files: [clip], symptoms: "视频中有蹭缸" })));
+  assert.equal(video.result.status, "completed");
+  assert.equal(video.points, 150);
+  const unclear = ok(await request(path, user, build({ symptoms: "模糊不清" })));
+  assert.equal(unclear.result.status, "insufficient");
+  assert.equal(unclear.result.charged, 0);
+  for (const symptoms of ["模型故障", "空白回答"]) status(await request(path, user, build({ symptoms })), 503);
+  assert.equal((await get()).points, 150);
+  const racing = build({ symptoms: "等待期间调价" });
+  const repriced = request(path, user, racing);
+  await waitForStart(racing.requestId);
+  const changed = await set({ action: "save", enabled: true, price: 60, revision: opened.revision });
+  status(await repriced, 409);
+  assert.equal((await get()).points, 150);
+  const quote = { price: 60, revision: changed.revision };
+  const noMoney = build({ ...quote, symptoms: "等待期间余额变化" });
+  const spent = request(path, user, noMoney);
+  await waitForStart(noMoney.requestId);
+  await pool.query("UPDATE mini_customer_point_gifts SET points=100 WHERE customer_id='main'");
+  status(await spent, 409);
+  assert.equal((await get()).points, 0);
+  await deposit("main", 150);
+  const deletion = { requestId: once.requestId, bindingKey: screen.bindingKey };
+  assert.equal(ok(await request(path + "/delete", user, deletion)).deleted, true);
+  status(await request(path + detail, user), 410);
+  assert.equal((await get()).points, 150);
+  assert.equal((await history()).entries.length, 2);
+  await pool.query(`ALTER TABLE mini_fish_reports ADD CONSTRAINT fixture_failure CHECK(species <> 'fault')`);
+  status(await request(path, user, build({ ...quote, species: "fault", symptoms: "写入异常" })), 503);
+  assert.equal((await get()).points, 150);
+  const switched = build({ ...quote, symptoms: "等待期间换绑" });
+  const rebound = request(path, user, switched);
+  await waitForStart(switched.requestId);
+  await pool.query("UPDATE mini_memberships SET reviewed_at=clock_timestamp(),customer_id='target' WHERE customer_id='main'");
+  status(await rebound, 409);
+  assert.equal((await get()).history.length, 0);
+  status(await request(path + "?id=" + video.result.id, user), 404);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM mini_fish_cases WHERE status='completed'")).rows[0].n, 2);
+  const summary = (await pool.query("SELECT * FROM mini_fish_cases")).rows;
+  assert.ok(!JSON.stringify(summary).includes(photo.slice(4, 90)));
+  assert.ok(!JSON.stringify(summary).includes("等待期间"));
+  const removed = await set({ action: "remove", revision: changed.revision });
+  assert.equal(removed.enabled, false);
+  assert.equal(removed.configured, false);
+  ok(await request("/api/mini/account/delete", user, {}));
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM mini_fish_reports")).rows[0].n, 0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM mini_fish_cases WHERE status='completed'")).rows[0].n, 2);
 });

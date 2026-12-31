@@ -94,6 +94,7 @@ export const LossRecordsView = viewModule(() => import("./components/LossRecords
 export const OrdersView = viewModule(() => import("./components/OrdersView").then(m => m.OrdersView));
 export const CatalogManagementView = viewModule(() => import("./components/CatalogManagementView").then(m => m.CatalogManagementView));
 export const CustomersView = viewModule(() => import("./components/CustomersView").then(m => m.CustomersView));
+export const FishAnalysisSettings = viewModule(() => import("./components/FishAnalysisSettings").then(m => m.FishAnalysisSettings));
 export const PointsShop = viewModule(() => import("./components/PointsShop").then(m => m.PointsShop));
 export const FinanceView = viewModule(() => import("./components/FinanceView").then(m => m.FinanceView));
 export const PersonnelAdminView = viewModule(() => import("./components/PersonnelAdminView").then(m => m.PersonnelAdminView));
@@ -127,6 +128,7 @@ const modules: Partial<Record<ViewKey, { preload(): Promise<unknown> }>> = {
   customers: CustomersView,
   pointsShop: PointsShop,
   voucherWallet: PointsShop,
+  fishAnalysis: FishAnalysisSettings,
   finance: FinanceView,
   permissions: PersonnelAdminView,
   operationLogs: OperationLogsView,

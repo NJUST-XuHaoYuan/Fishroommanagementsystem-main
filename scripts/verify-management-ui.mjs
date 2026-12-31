@@ -83,6 +83,32 @@ async function visit(p, name, phone = false) {
   await button(p,name).click();
 }
 
+async function fishSettings(p, uid, phone) {
+  const title = "AI 鱼病分析", path = "/api/fish-analysis/settings";
+  assert.ok(!requests.get(p).includes(path));
+  if (uid !== 0) {
+    if (phone) await button(p,"打开菜单").click();
+    assert.equal(await button(p,title).count(),0);
+    console.log("PASS fish analysis settings hidden for staff",uid);
+    return;
+  }
+  await visit(p,title,phone);
+  const price = p.locator("#analysis-price");
+  const submit = button(p,"保存服务设置");
+  await price.waitFor();
+  assert.equal(await price.inputValue(), phone ? "55" : "50");
+  assert.equal(await p.getByRole("switch",{name:"开启小程序分析"}).isDisabled(),true);
+  await price.fill("0");
+  assert.ok(await submit.isDisabled());
+  await price.fill(phone ? "50" : "55");
+  p.once("dialog", d => d.accept());
+  await submit.click();
+  await p.getByText("设置已保存，服务处于关闭状态。").waitFor();
+  assert.ok(await submit.isDisabled());
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  console.log("PASS fish analysis price read and write with service closed",phone ? "mobile" : "desktop");
+}
+
 async function notifications(p) {
   const paths = requests.get(p);
   const badge = p.getByLabel("1 条未读站内信").first();
@@ -485,6 +511,10 @@ try {
     try { await fn(p,uid,phone); assert.deepEqual(failures,[]); }
     finally { await p.context().close(); }
   };
+  await run(0,false,fishSettings);
+  await run(0,true,fishSettings);
+  await run(1,true,fishSettings);
+  await run(2,false,fishSettings);
   await run(0,false,notifications);
   await run(0,true,staleInbox);
   await run(0,false,inventory);

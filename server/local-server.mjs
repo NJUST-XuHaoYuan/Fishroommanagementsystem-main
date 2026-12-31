@@ -29,6 +29,7 @@ import { limitMemberMatches, normalizeMembershipRelinkRequest, normalizeMembersh
 import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit } from "./mini-membership-points.mjs";
 import { useOrderVoucher, releaseOrderVoucher } from "./customer-vouchers.mjs";
 import { DAILY_CHECKIN_SCHEMA } from "./mini-points-activity.mjs";
+import { createFishAnalysis } from "./fish-analysis.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { canReadApproval } from "./approval-inbox.mjs";
 import { REST_NOTICE, scheduleApprovalDetail, pendingScheduleApprovals } from "./schedule-notifications.mjs";
@@ -768,7 +769,15 @@ const pointsShop = createPointsShop({
   readPoints: miniMemberships.readPoints, readJson: (req, limit) => readMembershipBody(req, readBody, limit),
   refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
 });
+const fishAnalysis = createFishAnalysis({
+  pool, appId: miniProgramAppId, keyring: personnelDataKeyring, isolated: process.env.FISHROOM_CLOUD_TEST === "true",
+  accounts: pointsShop.accounts, sendJson, refreshAuth: refreshLockedMutationAuth,
+  ensure: () => miniMemberships.ensureSchema(miniProgramAuth.ensureSchema),
+  readJson: (req, limit) => readMembershipBody(req, readBody, limit),
+  media: { ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH },
+});
 const miniProgramAuth = createMiniProgramAuth({
+  fishAnalysis,
   pool,
   appId: miniProgramAppId,
   appSecret: process.env.WECHAT_MINIPROGRAM_APP_SECRET || "",
@@ -9938,6 +9947,7 @@ async function handleApi(req, res, url) {
   if (await handleSchedule(req, res, url)) return;
   if (await handleStoredValue(req, res, url)) return;
   if (await pointsShop.handle(req, res, url, true)) return;
+  if (await fishAnalysis.handleAdmin(req, res, url)) return;
   if (await handleCustomerService(req, res, url)) return;
   if (await handleMembershipCustomerDetail(req, res, url)) return;
   if (await handleMiniMembershipManagement(req, res, url)) return;

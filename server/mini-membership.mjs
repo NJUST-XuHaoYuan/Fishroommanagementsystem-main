@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createMembershipPointReader, MINI_GIFT_POINTS_SCHEMA } from "./mini-membership-points.mjs";
+import { FISH_ANALYSIS_SCHEMA } from "./fish-analysis-schema.mjs";
 import { DAILY_CHECKIN_SCHEMA, checkInView, pointBindingKey } from "./mini-points-activity.mjs";
 import { availableVoucherSql } from "./customer-vouchers.mjs";
 import { POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
@@ -66,6 +67,7 @@ const schema = `
     ON mini_order_point_awards (state_id, customer_id, created_at DESC);
   ${MINI_GIFT_POINTS_SCHEMA}
   ${DAILY_CHECKIN_SCHEMA}
+  ${FISH_ANALYSIS_SCHEMA}
   ${POINTS_SHOP_SCHEMA}
   ${MINI_POINT_REQUESTS_SCHEMA}
   ${MINI_MEMBERSHIP_RELINKS_SCHEMA}
@@ -358,6 +360,8 @@ export function createMiniMemberships({ pool, stateId, appId, calculateOrderPoin
       UNION ALL SELECT customer_id FROM mini_daily_checkins WHERE state_id = $1 AND customer_id = ANY($2::text[])
       UNION ALL SELECT customer_id FROM mini_customer_point_requests WHERE state_id = $1 AND customer_id = ANY($2::text[])
       UNION ALL SELECT customer_id FROM mini_points_redemptions WHERE state_id = $1 AND customer_id = ANY($2::text[])
+      UNION ALL SELECT customer_id FROM mini_fish_cases WHERE state_id = $1 AND customer_id = ANY($2::text[])
+        AND status IN ('pending','completed')
     ) AS point_history LIMIT 1`, [stateId, customerIds]);
     return rowCount > 0;
   }

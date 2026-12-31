@@ -63,7 +63,7 @@ export function createMembershipPointReader(stateId, calculate) {
       (SELECT count(*) = 1 AND bool_and(item->'id' = to_jsonb(($2::text[])[1]))
        FROM jsonb_array_elements(fields.customers) item
        WHERE btrim(item->>'id', E' \\t\\r\\n\\f') = ($2::text[])[1]) AS unique_archive,` : "";
-    // Orders, shipments, gifts, check-ins and redemptions must use one snapshot.
+    // Resolve every credit and debit, including completed analyses, from one snapshot.
     const { rows: [source] } = await client.query(`
       WITH clock AS (
         SELECT statement_timestamp() AT TIME ZONE 'Asia/Shanghai' AS local_time
@@ -100,7 +100,12 @@ export function createMembershipPointReader(stateId, calculate) {
         ARRAY(SELECT to_jsonb(r) FROM (
           SELECT customer_id, points, item_name, created_at, status, completed_at
           FROM mini_points_redemptions WHERE state_id = $1 AND customer_id = ANY($2::text[]) ORDER BY created_at DESC, id
-        ) r) AS redemptions
+        ) r) AS redemptions,
+        ARRAY(SELECT to_jsonb(a) FROM (
+          SELECT customer_id,price,finished_at FROM mini_fish_cases
+          WHERE state_id=$1 AND customer_id=ANY($2::text[]) AND status='completed'
+          ORDER BY finished_at DESC,request_id
+        ) a) AS analyses
       FROM (VALUES ($1::text)) AS scope(id)
       LEFT JOIN app_state s ON s.id = scope.id
       LEFT JOIN LATERAL jsonb_to_record(s.data) AS fields(orders jsonb, shipments jsonb${checkInFor ? ", customers jsonb" : ""}) ON true
@@ -155,6 +160,11 @@ export function createMembershipPointReader(stateId, calculate) {
       if (summary.giftEntries.length < 50) summary.giftEntries.push({
         id: gift.mutation_id, points: gift.points, reason: gift.reason, createdAt: gift.created_at, grantedBy: gift.granted_by,
       });
+    }
+    for (const analysis of source.analyses ?? []) {
+      const summary = summaries.get(analysis.customer_id);
+      summary.points -= analysis.price;
+      summary.entries.push({ orderNo: "", reason: "AI 鱼病分析", points: -analysis.price, kind: "analysis", createdAt: analysis.finished_at });
     }
     for (const record of source.redemptions ?? []) {
       const summary = summaries.get(record.customer_id);

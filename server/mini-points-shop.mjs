@@ -636,5 +636,7 @@ export function createPointsShop({ pool, stateId, appId, ensure, readPoints, rea
     return true;
   }
 
-  return { customer, handle, activity: createPointActivity({ stateId, transaction, member, readPoints }) };
+  // All paid member services must lock the same account boundary as checkout.
+  const accounts = { stateId, transaction, member, readPoints };
+  return { customer, handle, accounts, activity: createPointActivity(accounts) };
 }

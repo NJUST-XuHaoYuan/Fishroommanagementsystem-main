@@ -98,6 +98,16 @@ curl -fsS http://127.0.0.1:8787/api/health
 
 `/api/version` 返回的 `revision` 必须与 `.release-revision` 一致。人员敏感数据密钥缺失时，生产后端会拒绝启动，避免以明文模式降级运行。
 
+## AI 鱼病分析
+
+更新管理系统后，`GET /api/mini/fish-analysis/offer` 可核对单价、是否开放和同意版本。首次安装默认关闭，每份有效报告 50 积分，界面可改为 1 到 100000 的整数。员工无配置权限，云测不允许连接外部模型。后台与小程序分开发版。
+
+1. 管理员通过 HTTPS 进入「销售管理 → AI 鱼病分析」。在正式环境填写 DeepSeek API 密钥，选择「测试连接并保存」。服务器使用固定的 [DeepSeek 图像理解接口](https://api-docs.deepseek.com/zh-cn/guides/vision/) 和一张随机生成的双色测试图。调用可能产生模型费用，不扣会员积分。密钥只在通过测试后加密保存，后续页面不回显。
+2. 核对单价、开启「小程序分析服务」并「保存服务设置」。换新密钥后须重新开启。留空测试现有密钥会保留原开关状态。改价、重新测试或停用均更新配置版本，处理中的旧报价不能结算。失败与信息不足不扣会员积分，但上游调用仍可能产生费用。
+3. 需要小程序 AppID、已有人员加密密钥环、FFmpeg 和 ffprobe。服务使用独立用途的派生密钥。切换密钥环 activeKid 后，保留旧密钥，在本页留空重测以重加密并确认可用。备份仍须保留对应解密密钥。密钥不可读时禁止新分析。不要将密钥写入小程序、源码、发布包或工单。
+4. 处理前检查会员身份和积分，模型处理期间不占用业务写锁。处理后重新检查会话、绑定、余额及版本。每位会员与客户每小时最多 12 次，全站每小时 200 次，单进程同时最多处理 2 次。相同编号幂等，相同内容在 10 分钟内优先复用已有报告。原片存于本机私有临时目录，转码清除声音和拍摄元数据，完成转换或失败后清理。视频仅提供按时间排序的帧。参考 [MSD 观赏鱼管理](https://www.msdvetmanual.com/exotic-and-laboratory-animals/aquarium-fish/management-of-aquarium-fish)，影像与饲养史不等同于确诊，具体用药须由水生动物兽医评估。
+5. 数据库增量增加 `fish_analysis_settings`、`fish_analysis_events`、`mini_fish_cases`、`mini_fish_reports`。积分按 `completed` 的结算记录汇总。删除报告或注销账号不会返还积分。回退小程序不影响后台账本。后台回退前先关闭服务、确认没有进行中的分析。如已有已完成记录，必须保留新版积分读取逻辑，不能直接切到忽略该支出的版本。回退应用不删除表，也不回灌旧库。
+
 ## Domain and HTTPS
 
 The production domain uses host-level Nginx while the Docker frontend remains
