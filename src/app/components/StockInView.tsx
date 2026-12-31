@@ -294,6 +294,8 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
   const [receiving, setReceiving] = useState<{ subTankId: string } | null>(null);
   useEffect(() => { setReceiving(null); }, [activeSiteId, state.user?.username]);
   const permission = usePermission("stockIn");
+  const inventoryOnly = state.user?.account?.inventoryOnly === true;
+  const [inspectionId, inspect] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<StockItem | null>(null);
@@ -319,6 +321,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<StockViewMode>("tank");
 
+  const inspection = inspectionId ? state.stock.find(item => item.id === inspectionId) : null;
   const today = businessDate();
   const inventoryHiddenStockIds = useMemo(
     () => getInventoryOutStockIds(state),
@@ -805,7 +808,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
           </ToggleGroup>
         </div>
         <div className="fr-stock-actions flex flex-wrap items-center gap-2">
-          <StockTransferPoolButton refreshKey={state.stock} />
+          {!inventoryOnly && <StockTransferPoolButton refreshKey={state.stock} />}
           {(permission.canCreate || permission.canDelete) && <InventoryAdjustmentDialog />}
           {permission.canCreate && <Button onClick={() => setReceiving({ subTankId: "" })}><Plus aria-hidden="true" />从批次入库</Button>}
         </div>
@@ -822,7 +825,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
               className="w-full pl-9"
             />
           </div>
-          <FishArchiveSearch initialQuery={q} orders={allOrders} onOpenOrder={onOpenOrder} />
+          {!inventoryOnly && <FishArchiveSearch initialQuery={q} orders={allOrders} onOpenOrder={onOpenOrder} />}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <StatusLegend />
@@ -1017,6 +1020,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
+                                        if (inventoryOnly) return inspect(s.id);
                                         if (selectMode) {
                                           if (!locked) toggleSelected(s.id);
                                           return;
@@ -1030,8 +1034,9 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                                       className={`relative size-10 touch-manipulation overflow-hidden rounded bg-muted text-left transition-opacity hover:opacity-80 sm:size-9 ${
                                         selected ? "ring-2 ring-emerald-500 ring-offset-2" : statusRingClass(s.status, s.sold)
                                       } ${selectMode && locked ? "cursor-not-allowed opacity-50 hover:opacity-50" : ""}`}
-                                      title={`${p?.name ?? ""}${s.code ? ` · 编号：${s.code}` : ""} · 售价：¥${Number(s.basePrice ?? 0).toFixed(2)}${isSpecialPrice(s) ? "（特殊价格）" : ""} · ${statusMeta[s.status].label}${s.sold && !selectMode ? " · 点击查看关联订单" : ""}${selectMode && locked ? ` · ${lockReason}` : ""}`}
+                                      title={`${p?.name ?? ""}${s.code ? ` · 编号：${s.code}` : ""} · 售价：¥${Number(s.basePrice ?? 0).toFixed(2)}${isSpecialPrice(s) ? "（特殊价格）" : ""} · ${statusMeta[s.status]?.label ?? "待确认"}${!inventoryOnly && s.sold && !selectMode ? " · 点击查看关联订单" : ""}${selectMode && locked ? ` · ${lockReason}` : ""}`}
                                       aria-label={
+                                        inventoryOnly ? `查看${p?.name ?? "该鱼"}的库存明细` :
                                         s.sold && !selectMode
                                           ? `查看${p?.name ?? "该鱼"}的关联订单`
                                           : `${selectMode ? "选择" : "编辑"}${p?.name ?? "库存记录"}`
@@ -1076,7 +1081,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
         </div>
       ) : (
         <>
-          <p className="text-sm leading-6 text-muted-foreground">在缸数量包含未售和已售待出库的鱼；已出库、已损耗不计入。展开商品的“已售待出库”可查看单鱼和关联订单。</p>
+          <p className="text-sm leading-6 text-muted-foreground">在缸数量包含未售和已售待出库的鱼；已出库、已损耗不计入。{inventoryOnly ? "展开已售待出库商品可查看单鱼库存。" : "展开商品的“已售待出库”可查看单鱼和关联订单。"}</p>
           {speciesStockGroups.length === 0 ? (
             <Card className="p-6 text-center text-sm text-muted-foreground">
               暂无匹配的在缸库存
@@ -1149,6 +1154,7 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
                         <SpeciesStockProductRow key={`${group.speciesId}/${row.productId}/${q}`} row={row}
                           imageUrl={productById.get(row.productId)?.imageUrl}
                           tankLabel={(item) => tankMetaById.get(item.subTankId)?.label ?? "未知缸位"}
+                          onInspect={inventoryOnly ? item => inspect(item.id) : undefined}
                           onOpenOrders={(item) => setLinkedStockItem({ ...item })} />
                       ))}
                     </div>
@@ -1160,6 +1166,24 @@ export function StockInView({ allOrders, onOpenOrder }: StockInViewProps = {}) {
         </>
       )}
 
+      {inventoryOnly && inspection && (
+        <Dialog open onOpenChange={open => { if (!open) inspect(null); }}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{product(inspection.productId)?.name ?? "单鱼库存"}</DialogTitle>
+              <DialogDescription>{tankMetaById.get(inspection.subTankId)?.label} · {inspection.sold ? "已售待出库" : "未售"}</DialogDescription>
+            </DialogHeader>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-3 text-sm">
+              <dt className="text-muted-foreground">鱼只编号</dt><dd className="break-all">{inspection.code || "—"}</dd>
+              <dt className="text-muted-foreground">规格</dt><dd>{product(inspection.productId)?.size || "—"}</dd>
+              <dt className="text-muted-foreground">状态</dt><dd>{statusMeta[inspection.status]?.label ?? "待确认"}</dd>
+              <dt className="text-muted-foreground">售价</dt><dd>¥{inspection.basePrice.toFixed(2)}</dd>
+              <dt className="text-muted-foreground">入库日期</dt><dd>{inspection.inDate || "—"}</dd>
+              <dt className="text-muted-foreground">库存 ID</dt><dd className="break-all">{inspection.id}</dd>
+            </dl>
+          </DialogContent>
+        </Dialog>
+      )}
       <Dialog open={!!linkedStockItem} onOpenChange={(nextOpen) => !nextOpen && setLinkedStockItem(null)}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>

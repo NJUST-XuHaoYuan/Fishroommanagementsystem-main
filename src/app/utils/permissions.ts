@@ -65,7 +65,7 @@ export function permissionStateForUser(user: User): {
   const enabled = account?.accountEnabled === true &&
     account.username === user.username &&
     account.accessRole === user.role;
-  const permissions = enabled ? permissionsForRole(user.role, account.permissions) : emptyPermissions();
+  const permissions = enabled && !account.inventoryOnly ? permissionsForRole(user.role, account.permissions) : emptyPermissions();
   // Personnel/account administration is server-side admin-only even if legacy
   // records happen to contain an accounts permission bit for a staff account.
   permissions.accounts = emptyPermissions().accounts;

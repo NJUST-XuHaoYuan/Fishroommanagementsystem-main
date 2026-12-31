@@ -36,6 +36,7 @@ export type ModulePermission = Record<PermissionAction, boolean>;
 export type PermissionSet = Record<PermissionModule, ModulePermission>;
 
 export type AuthAccountPermissionSummary = {
+  inventoryOnly?: boolean;
   personnelId: string;
   username: string;
   accessRole: Role;
@@ -1176,6 +1177,7 @@ export type PersonnelSelfProfile = PersonnelSelfProfileForm & {
 };
 
 export type Personnel = {
+  inventoryOnly?: boolean;
   id: string;
   personnelNo?: string;
   name: string;

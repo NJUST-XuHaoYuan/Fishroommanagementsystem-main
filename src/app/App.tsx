@@ -33,6 +33,7 @@ import { toast } from "sonner";
 import { StoreContext, initialState, DEFAULT_FISH_LIST_FOOTER_TEXT, DEFAULT_ORDER_PACKAGING_FEE, DEFAULT_PAYMENT_METHOD_SETTINGS, DEFAULT_SHIPPING_CARRIER_SETTINGS, DEFAULT_WATER_QUALITY_PARAMETERS, BioRecordSaveChange, BioRecordSaveResult, DailyLog, MaintenanceSaveChange, MaintenanceSaveResult, OperationLog, PaymentRecord, PermissionSet, Personnel, Product, ProductDeleteResult, StockChangeRequest, StockChangeResult, StockItem, Store, TankGroup, SubTank, User, WaterQualityParameterSetting, WaterQualityRecord, WaterQualityTankGroupAssignment, isPersonnelAccountEnabled, normalizePaymentMethodSettings, normalizeShippingCarrierSettings, normalizeSpeciesCategoryMajorMap, normalizeWaterQualityParameters, waterQualityParameterIdsForGroup, uid } from "./store";
 import type { AuthAccountPermissionSummary, LossReasonSaveChange, OffTankTreatmentChange, OffTankTreatmentSaveResult } from "./store";
 import { Login } from "./components/Login";
+import { InventoryOnlyPage } from "./components/InventoryOnlyPage";
 import { LogoLoader } from "./components/LogoLoader";
 import { Layout, ViewKey } from "./components/Layout";
 import { NotificationCenterView } from "./components/NotificationCenter";
@@ -338,6 +339,7 @@ function normalizeAuthAccountPermissionSummary(
     username,
     accessRole,
     accountEnabled: source.accountEnabled === true,
+    ...(source.inventoryOnly === true ? { inventoryOnly: true } : {}),
     permissions: normalizePermissions(source.permissions as Partial<PermissionSet> | undefined),
   };
 }
@@ -476,6 +478,7 @@ function normalizePersistedState(data: any, currentUser: User): Store {
           username,
           password: typeof person.password === "string" ? person.password : "",
           accountEnabled: Boolean(username) && !resigned && person.accountEnabled !== false,
+          ...(person.inventoryOnly === true ? { inventoryOnly: true } : {}),
           accessRole,
           visibleSiteIds: accessRole === "admin"
             ? []
@@ -717,6 +720,7 @@ function AdminApp() {
   const currentUserKeyRef = useRef(currentUserKey);
   const previousUserKeyRef = useRef(currentUserKey);
   currentUserKeyRef.current = currentUserKey;
+  const inventoryOnly = state.user?.account?.inventoryOnly === true;
   const permissionSummaryReady = !state.user || state.user.role === "admin" || Boolean(
     state.user.account?.accountEnabled &&
     state.user.account.username === state.user.username &&
@@ -2233,7 +2237,7 @@ function AdminApp() {
 
   // ── Load only the current page's business data after a successful login. ──
   useEffect(() => {
-    if (!state.user || !permissionSummaryReady || stateLoaded || stateLoadStarted.current) return;
+    if (inventoryOnly || !state.user || !permissionSummaryReady || stateLoaded || stateLoadStarted.current) return;
     const requestedUserKey = currentUserKeyRef.current;
     const requestEpoch = stateRequestEpochRef.current;
     const requestId = ++pageLoadRequestRef.current;
@@ -2269,10 +2273,10 @@ function AdminApp() {
     return () => {
       cancelled = true;
     };
-  }, [currentUserKey, permissionSummaryReady, stateLoaded, stateLoadAttempt]);
+  }, [currentUserKey, inventoryOnly, permissionSummaryReady, stateLoaded, stateLoadAttempt]);
 
   useEffect(() => {
-    if (!state.user || !stateLoaded) return;
+    if (inventoryOnly || !state.user || !stateLoaded) return;
     if (saveStatusRef.current === "saving") return;
     if (loadedViewRef.current === view) return;
     const requestedView = view;
@@ -2305,10 +2309,10 @@ function AdminApp() {
     return () => {
       cancelled = true;
     };
-  }, [view, currentUserKey, stateLoaded, stateLoadAttempt, saveStatus]);
+  }, [view, currentUserKey, inventoryOnly, stateLoaded, stateLoadAttempt, saveStatus]);
 
   useEffect(() => {
-    if (!state.user || !stateLoaded) return;
+    if (inventoryOnly || !state.user || !stateLoaded) return;
     let lastRefreshAt = 0;
     let refreshTimer = 0;
     let reconcileTimer = 0;
@@ -2353,7 +2357,7 @@ function AdminApp() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.clearTimeout(refreshTimer);
     };
-  }, [currentUserKey, stateLoaded]);
+  }, [currentUserKey, inventoryOnly, stateLoaded]);
 
   const setState: Dispatch<SetStateAction<Store>> = (value) => {
     invalidateStateReadRequests();
@@ -2556,7 +2560,7 @@ function AdminApp() {
     </div>
   ) : renderView();
 
-  if (loading) {
+  if (loading || !permissionSummaryReady) {
     return (
       <div className="size-full min-h-screen flex items-center justify-center bg-slate-50">
         <LogoLoader label="正在加载登录信息…" />
@@ -2570,6 +2574,10 @@ function AdminApp() {
         <ViewBoundary><Suspense fallback={<LogoLoader label="正在加载…" />}><PublicCatalogPage /></Suspense></ViewBoundary>
       ) : !state.user ? (
         <Login />
+      ) : inventoryOnly ? (
+        <ViewBoundary>
+          <InventoryOnlyPage key={currentUserKey} emptyState={EMPTY_PERSISTED_STATE} />
+        </ViewBoundary>
       ) : (
         <Layout view={view} setView={handleSetView} saveStatus={saveStatus}>
           <div key={`${activeSiteId}:${view}`}>

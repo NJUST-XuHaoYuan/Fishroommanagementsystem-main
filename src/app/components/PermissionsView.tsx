@@ -84,7 +84,7 @@ export function PermissionsView({ embedded = false }: { embedded?: boolean } = {
     [selected?.permissions, selected?.accessRole]
   );
   const permissions = draftPermissions ?? savedPermissions;
-  const canEditPermissions = Boolean(selected && !selectedResigned && selected.accessRole !== "admin");
+  const canEditPermissions = Boolean(selected && !selected.inventoryOnly && !selectedResigned && selected.accessRole !== "admin");
   const canEditModuleAction = (module: keyof PermissionSet, action: PermissionAction) => canEditPermissions &&
     (module !== "finance" || (selected?.accessRole === "finance" && action === "delete"));
   const canEditModule = (module: keyof PermissionSet) => ACTIONS.some(action => canEditModuleAction(module, action));
@@ -222,7 +222,7 @@ export function PermissionsView({ embedded = false }: { embedded?: boolean } = {
   const renderAccountBadges = (person: Personnel) => (
     <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
       <Badge variant={person.accessRole === "admin" ? "default" : "secondary"} className="text-xs">
-        {person.accessRole === "admin" ? "管理员" : person.accessRole === "finance" ? "财务" : "普通账号"}
+        {person.inventoryOnly ? "仅查看库存明细" : person.accessRole === "admin" ? "管理员" : person.accessRole === "finance" ? "财务" : "普通账号"}
       </Badge>
       {!isPersonnelAccountEnabled(person) && (
         <Badge variant="outline" className="border-amber-300 text-xs text-amber-700">已停用</Badge>
@@ -342,13 +342,15 @@ export function PermissionsView({ embedded = false }: { embedded?: boolean } = {
                 <p className="mt-2 text-sm text-muted-foreground">
                   {selectedResigned
                     ? "该人员已离职，账号和权限均不再生效。"
+                    : selected?.inventoryOnly
+                    ? "该账号仅可查看指定场地的库存明细。其他模块和修改操作已关闭。"
                     : selected?.accessRole === "admin"
                     ? "管理员默认拥有全部权限，权限开关不可修改。"
                     : !selectedAccountEnabled
                     ? `账号当前已停用，所配权限暂不生效；当前已选 ${permissionCount}/${totalPermissionCount} 项。`
                     : `先勾选需要的权限，再一次保存。当前已选 ${permissionCount}/${totalPermissionCount} 项。`}
                 </p>
-                {selected?.accessRole !== "admin" && (
+                {!selected?.inventoryOnly && selected?.accessRole !== "admin" && (
                   <p className="mt-2 text-xs leading-5 text-muted-foreground">
                     {selected?.accessRole === "finance"
                       ? "财务账号可登记和核验款项，删除财务记录需单独授权。其他业务按下方配置，与普通账号一致。"

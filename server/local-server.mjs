@@ -1,3 +1,4 @@
+import { inventoryOnlyView, isInventoryOnly } from "./inventory-only.mjs";
 import { stopFishWorkForMutation } from "./maintenance-fish-exit.mjs";
 import { businessDate } from "./business-calendar.mjs";
 import { checkInventoryDraftVersion, readInventoryDraftState, versionInventoryDraft, writeInventoryDrafts } from "./inventory-draft-storage.mjs";
@@ -2580,10 +2581,10 @@ function publicUserFromAccount(account = {}, state = null) {
   if (!isPersonnelAccountEnabled(account)) return null;
   const username = String(account.username ?? "").trim();
   const role = normalizeAccountRole(account.accessRole);
-  if (!username) return null;
+  if (!username || (isInventoryOnly(account) && account.accessRole !== "staff")) return null;
   if (role === "admin") return { username, role };
   const sites = state && Array.isArray(state.sites) ? getSitesFromState(state) : [];
-  const visibleSiteIds = normalizeVisibleSiteIds(account.visibleSiteIds, sites);
+  const visibleSiteIds = normalizeVisibleSiteIds(isInventoryOnly(account) ? account.inventoryOnlySiteIds : account.visibleSiteIds, sites);
   return visibleSiteIds.length > 0 ? { username, role, visibleSiteIds } : null;
 }
 
@@ -2601,7 +2602,7 @@ function authAccountPermissionSummary(account = {}) {
     username,
     accessRole,
     accountEnabled: true,
-    permissions,
+    ...(isInventoryOnly(account) ? { inventoryOnly: true, permissions: emptyPermissionsValue() } : { permissions }),
   };
 }
 
@@ -2614,7 +2615,12 @@ function sanitizePersonnelRecordForResponse(person = {}, req, options = {}) {
   const username = String(person.username ?? "");
   const isAdmin = req?.auth?.account?.accessRole === "admin";
   const isCurrentUser = username && username === req?.auth?.user?.username;
-  const { password, sessionVersion, ...safePerson } = person;
+  const { password, sessionVersion, inventoryOnlySiteIds, ...safePerson } = person;
+  if (isInventoryOnly(person)) {
+    safePerson.inventoryOnly = true;
+    safePerson.visibleSiteIds = inventoryOnlySiteIds;
+    safePerson.permissions = emptyPermissionsValue();
+  }
   safePerson.missingProfileFields = missingPersonnelRecordFields(person);
   safePerson.profileComplete = safePerson.missingProfileFields.length === 0;
   safePerson.accountEnabled = isPersonnelAccountEnabled(safePerson);
@@ -2914,9 +2920,11 @@ async function normalizePersonnelInput(input = {}, existing = null, state = {}) 
   const accountEnabled = hasAccount && !resigned && (source.accountEnabled ?? existing?.accountEnabled ?? true) !== false;
   const accessRole = hasAccount ? normalizeAccountRole(source.accessRole ?? existing?.accessRole) : "staff";
   const sites = getSitesFromState(state);
+  const inventoryOnly = isInventoryOnly(existing);
+  if (inventoryOnly && accessRole !== "staff") throw new Error("仅查看库存明细的账号不能切换角色");
   const visibleSiteIds = accessRole === "admin"
     ? []
-    : normalizeVisibleSiteIds(source.visibleSiteIds ?? existing?.visibleSiteIds, sites);
+    : normalizeVisibleSiteIds(source.visibleSiteIds ?? (inventoryOnly ? existing.inventoryOnlySiteIds : existing?.visibleSiteIds), sites);
   const siteIds = normalizeVisibleSiteIds(source.siteIds ?? existing?.siteIds, sites);
   const department = normalizedPersonnelText(source.department ?? existing?.department, "部门", 80);
   const role = normalizedPersonnelText(source.role ?? existing?.role, "岗位", 80);
@@ -2962,10 +2970,10 @@ async function normalizePersonnelInput(input = {}, existing = null, state = {}) 
     sessionVersion: sessionVersionForAccount(existing) + (securityStateChanged ? 1 : 0),
     accountEnabled,
     accessRole,
-    visibleSiteIds,
+    ...(inventoryOnly ? { visibleSiteIds: [], inventoryOnlySiteIds: visibleSiteIds } : { visibleSiteIds }),
     employmentStatus: resigned ? "resigned" : "active",
     resignedAt: resigned ? existing?.resignedAt : undefined,
-    permissions: !hasAccount
+    permissions: !hasAccount || inventoryOnly
       ? emptyPermissionsValue()
       : accessRole === "admin"
       ? fullPermissionsValue()
@@ -8918,7 +8926,7 @@ async function backfillPersonnelProfiles() {
       let visibleSiteIds = accessRole === "admin" ? [] : normalizeVisibleSiteIds(person.visibleSiteIds, sites);
       // Before this migration an empty staff scope meant all sites. Persist that legacy
       // meaning explicitly so all future empty scopes can safely fail closed.
-      if (accountEnabled && accessRole === "staff" && visibleSiteIds.length === 0) {
+      if (!isInventoryOnly(person) && accountEnabled && accessRole === "staff" && visibleSiteIds.length === 0) {
         visibleSiteIds = [...allSiteIds];
       }
       const existingPersonnelNo = String(person.personnelNo ?? "").trim();
@@ -9944,6 +9952,32 @@ async function handleApi(req, res, url) {
       return;
     }
     req.auth = auth;
+  }
+
+  // Deny by default before dispatching any management module, including
+  // general state slices, exports, attachments and future mutation handlers.
+  if (isInventoryOnly(req.auth?.account) && !isPublicApiRoute(req, url)) {
+    if (req.method === "GET" && url.pathname === "/api/inventory/readonly") {
+      const fields = ["personnel", "sites", "tankGroups", "stock", "products", "species", "orders", "shipments"];
+      const { rows } = await pool.query(`SELECT fields.* ${stateProjection(fields)}`, [stateId]);
+      const state = normalizePickupShipmentsForState(rows[0]);
+      const account = refreshLockedMutationAuth(req, state);
+      const sites = getSitesFromState(state);
+      const visible = normalizeVisibleSiteIds(account.inventoryOnlySiteIds, sites);
+      if (!isInventoryOnly(account) || !visible.length) {
+        sendJson(req, res, 403, { error: "当前账号无可见库存" });
+        return;
+      }
+      sendJson(req, res, 200, {
+        personnelId: account.id,
+        inventory: inventoryOnlyView(state, sites, visible, shippedOutStockIds(state)),
+      });
+      return;
+    }
+    if (req.method !== "GET" || url.pathname !== "/api/auth/me") {
+      sendJson(req, res, 403, { error: "当前账号仅可查看库存明细" });
+      return;
+    }
   }
 
   if (await handleSchedule(req, res, url)) return;
@@ -12554,6 +12588,7 @@ async function handleApi(req, res, url) {
       if (!target) throw new Error("人员不存在或已被删除");
       if (!hasPersonnelAccount(target)) throw new Error("该人员尚未开通登录账号");
       if (isPersonnelResigned(target)) throw new Error("离职账号不能修改权限");
+      if (isInventoryOnly(target)) throw new Error("仅查看库存明细的账号不能配置其他权限");
       const nextPermissions = target.accessRole === "admin"
         ? fullPermissionsValue()
         : permissionsForAccountRole(target.accessRole, normalizePermissionsForStorage(body.permissions));

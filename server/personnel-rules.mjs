@@ -45,6 +45,7 @@ const SENSITIVE_PROFILE_FIELDS = [
 ];
 
 const ACCOUNT_SECURITY_FIELDS = [
+  "inventoryOnly",
   "username",
   "accessRole",
   "visibleSiteIds",
