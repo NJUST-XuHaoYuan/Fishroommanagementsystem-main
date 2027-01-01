@@ -24,7 +24,7 @@ const signs = [
     "留意是局部附着，还是成片扩展或脱落。", ["mucus","brooklynella","flukes","bacterial"]],
   ["attachment", "表面附着物", /附着物|异物|圆柱(?:状|形)|片状物|突出物|附着的|粘附物/,
     "换角度核对是在鱼体上、玻璃上还是水中，先别按病灶处理。", []],
-  ["lumps", "结节或疣状物", /菜花状|疣状|结节|肉疙瘩|疙瘩状/,
+  ["lumps", "结节或赘生物", /菜花状|疣状|结节|肉疙瘩|疙瘩状|赘生物/,
     "固定角度比较隆起的位置、大小和数量。", ["lymphocystis","mucus"]],
   ["erosion", "头部或侧线凹损", /(?:头部|头顶|侧线).{0,7}(?:侵蚀|凹坑|小坑|凹洞|凹损|糜烂)/,
     "同位置复拍头部及侧线，比较凹损范围是否扩大。", ["hlle","injury"]],
@@ -43,6 +43,7 @@ const signs = [
 // Suppress a corrected observation only for that sign. A corrected appetite
 // must not remove an unrelated wound, and vice versa.
 const changed = [
+  ["lumps", /菜花状|疣状|结节|肉疙瘩|疙瘩状|赘生物/],
   ["spots", /白点|白色颗粒|小白粒|盐粒/],
   ["wound", /红斑|血斑|伤口|擦伤|破皮|掉鳞|溃疡/],
   ["fin", /烂鳍|烂尾|(?:鳍|尾巴|尾部).{0,5}(?:缺口|破损|缺损|撕裂|开裂|破了)|(?:背|尾|胸|臀|腹)鳍(?=(?:已经|也|都|已)?(?:好了|恢复(?:正常|了)))/],
@@ -91,7 +92,7 @@ export const subject = part => part.match(/(?:左侧|右侧|左边|右边|前方
 const eyeSide = /(?:另(?:外)?一|一|[左右])(?:侧|只|边)?(?:的)?眼/;
 const finSite = /(?:[左右](?:侧|边)?)?(?:背|尾|胸|腹|臀)鳍|尾巴/;
 function site(key, text) {
-  if (key === "eye") return text.match(eyeSide)?.[0].replace(/外|侧|只|边|的/g, "") || "";
+  if (key === "eye" || key === "profile") return text.match(eyeSide)?.[0].replace(/外|侧|只|边|的/g, "") || "";
   if (["breathing","balance","intake","assisted"].includes(key)) return "";
   return text.match(finSite)?.[0].replace("尾巴", "尾鳍").replace(/侧|边/g, "") ||
     text.match(/头顶|头部|体侧|腹部|背部|尾柄/)?.[0] || "";
@@ -107,7 +108,7 @@ export function corrections(parts, past, updates) {
   ])].filter(Boolean));
   const group = names.size > 1 || [...names].some(n => /另[一1]条|第[二三四234]条/.test(n));
   const changes = new Map();
-  const keys = ["eye","breathing","balance","intake","assisted", ...changed.map(([k]) => k)];
+  const keys = ["eye","profile","breathing","balance","intake","assisted", ...changed.map(([k]) => k)];
   const id = (key, who, place) => key + "|" + who + "|" + place;
   const aliases = new Map();
   for (const side of ["左", "右"]) {

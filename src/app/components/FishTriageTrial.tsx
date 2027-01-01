@@ -103,7 +103,7 @@ function Welcome({ identify }: { identify: boolean }) {
     </div>
     <h3 className="text-xl font-semibold tracking-tight">这是什么鱼？</h3>
     <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
-      先发照片或视频，尽量拍清侧面全身和尾鳍。<br />同框有多条鱼时，我会按位置分别说明识别依据和不确定的地方。
+      先发照片或视频，尽量拍清侧面全身和尾鳍。<br />我会按位置逐条看鱼，对照海森品种库的实拍图，再回看原画面核对相似种。
     </p>
   </div>;
   return <div className="m-auto w-full max-w-xl py-4 text-center sm:py-8">
@@ -233,7 +233,9 @@ export function FishTriageTrial({ mode, active, onLostAccess }: {
     if (!check()) { lostAccess(); return; }
     if ((!turns.length || items.length) && !confirmWrite(items.length ? "确认发送这次的画面和消息？" : "确认开始本次对话？",
       (video ? "视频会临时上传到管理系统，分段选取画面。文字和选中画面会交给 DeepSeek，不提交声音。较长视频会增加分析时间和模型费用。" :
-        "对话文字和选中的照片将交给 DeepSeek 分析，可能产生模型费用。") + "不扣会员积分。请先移除人脸、联系方式等隐私信息。管理系统不保存病例或报告。")) return;
+        "对话文字和选中的照片将交给 DeepSeek 分析，可能产生模型费用。") +
+      (identify ? "识别时还会将少量海水鱼品种库参考图和鉴别特征交给 DeepSeek，多次比对会增加模型费用。" : "") +
+      "不扣会员积分。请先移除人脸、联系方式等隐私信息。管理系统不保存病例或报告。")) return;
     const controller = new AbortController();
     task.current = controller;
     const timer = window.setTimeout(() => controller.abort(), video ? 900000 : 125000);
@@ -321,7 +323,7 @@ export function FishTriageTrial({ mode, active, onLostAccess }: {
             <p role="status" className="flex items-center gap-2 pb-2 text-sm text-primary">
               <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden />
               {video && progress < 100 ? "正在上传视频 " + progress + "%" :
-                identify ? items.length ? "正在对照鱼体轮廓、花纹和鳍形…" : "正在结合前面的识别结果核对…" :
+                identify ? items.length ? "正在看原片、比对海森品种库实拍图…" : "正在结合前面的识别结果核对…" :
                 video ? "已上传，正在分段检查鱼体和动作，复核相邻画面…" :
                 items.length ? "正在逐张检查整条鱼和周围环境…" : "正在结合前面的情况分析…"}
             </p>
@@ -387,7 +389,7 @@ export function FishTriageTrial({ mode, active, onLostAccess }: {
       <p className={hint + " px-1 text-center"}>
         {needMedia && draft.trim() ? "首次识别请先添加照片或视频。" :
           items.length || !turns.length ? "最多 3 张照片（共 7 MB）或 1 段视频（1 秒至 3 分钟，300 MB）。" : ""}
-        <span className="inline-block">{identify ? "DeepSeek 只看所选画面与文字，不接收音频，不扣会员积分" : "DeepSeek 分析 · 仅供初步判断"}</span>
+        <span className="inline-block">{identify ? "DeepSeek 对照品种库参考图，不接收音频，不扣会员积分" : "DeepSeek 分析 · 仅供初步判断"}</span>
       </p>
     </form>
 

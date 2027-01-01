@@ -32,6 +32,7 @@ import { useOrderVoucher, releaseOrderVoucher } from "./customer-vouchers.mjs";
 import { DAILY_CHECKIN_SCHEMA } from "./mini-points-activity.mjs";
 import { createTrial } from "./dsh-trial.mjs";
 import { createTriageTrial } from "./fish-triage-trial.mjs";
+import { createFishAtlas } from "./fish-atlas.mjs";
 import { createFishAnalysis } from "./fish-analysis.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { canReadApproval } from "./approval-inbox.mjs";
@@ -773,6 +774,14 @@ const pointsShop = createPointsShop({
   refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
 });
 const triageTrial = createTriageTrial({
+  atlas: createFishAtlas({
+    pool, stateId, media: { ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH },
+    mirror: cloudTestEnabled ? "/run/cloud-test-media/fish-atlas" : undefined,
+    signed: async url => {
+      const key = cosKeyFromUrl(url);
+      return key ? signedCosObjectUrl(key, { expires: 120 }) : "";
+    },
+  }),
   production: process.env.NODE_ENV === "production" && process.env.FISHROOM_ADMIN_TRIAGE === "production",
   cloudTest: cloudTestEnabled, readBody, sendJson, revalidate: authenticateApiRequest, sessionToken: bearerTokenFromRequest,
   testSocket: process.env.NODE_ENV === "test" ? process.env.FISHROOM_TRIAGE_TEST_SOCKET : undefined,

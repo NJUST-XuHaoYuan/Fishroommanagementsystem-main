@@ -1,6 +1,8 @@
 import { request } from "node:http";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { readVideoUpload } from "./fish-triage-video.mjs";
+import { windows } from "./fish-identification.mjs";
+import { detailViews } from "./fish-atlas.mjs";
 import { TRIAL_BODY_LIMIT, decodeMedia, extractFrames } from "./fish-analysis-media.mjs";
 import { analysisError as fail, analysisText, onlyFields } from "./fish-analysis-schema.mjs";
 
@@ -56,8 +58,11 @@ function runTrial(socketPath, input, signal) {
         if (res.statusCode !== 200 || res.headers["content-type"] !== "application/json") throw Error("TRIAGE_UNAVAILABLE");
         const { report } = JSON.parse(Buffer.concat(parts).toString());
         if (input.mode === "identify") {
-          if (report?.mode !== "identify" || !report.version || !report.answer || !Array.isArray(report.fish) ||
-              typeof report.followUp !== "string") throw Error("IDENTIFICATION_INVALID");
+          const scan = !input.review && input.frames.length && Array.isArray(report?.observations) &&
+            report.observations.length > 0 && report.observations.length <= 12 && typeof report.clipped === "boolean";
+          if (report?.mode !== "identify" || !report.version || (!scan &&
+              (!report.answer || !Array.isArray(report.fish) || typeof report.followUp !== "string" ||
+              Object.hasOwn(report,"observations")))) throw Error("IDENTIFICATION_INVALID");
         } else if (!["possible", "insufficient"].includes(report?.status) || !Array.isArray(report.possibilities) ||
             typeof report.urgent !== "boolean" || !report.version) throw Error("TRIAGE_INVALID");
         resolve(report);
@@ -104,7 +109,7 @@ function conversations() {
 
 // Deliberately outside the membership/price/ledger paths. No session data
 // crosses the socket, even when the same user also has a service trial open.
-export function createTriageTrial({ cloudTest = false, production = false, readBody, sendJson, revalidate, media, testSocket,
+export function createTriageTrial({ cloudTest = false, production = false, readBody, sendJson, revalidate, media, atlas, testSocket,
   prepare = extractFrames, run = runTrial, sessionToken = req => req.headers.authorization || req.headers.cookie }) {
   const thread = conversations();
   // Select the site from server configuration only. Conflicting flags fail closed.
@@ -185,7 +190,24 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
       const input = { context, frames };
       if (identify) input.mode = "identify";
       if (kind) input.dialogue = { kind, turns, timeline, ...(nearby.length ? { nearby } : {}) };
-      const report = await run(fixture ? testSocket : socket, input, signal);
+      const address = fixture ? testSocket : socket;
+      let report = await run(address, input, signal);
+      if (identify && report.observations) {
+        await check();
+        signal.throwIfAborted();
+        const { observations, clipped } = report;
+        const details = await detailViews(observations, windows(frames,input.dialogue), media, signal);
+        const gallery = await atlas(observations, signal, kind === "photo" ? frames : [], details);
+        await check();
+        signal.throwIfAborted();
+        report = await run(address, { ...input, review: { observations, clipped, ...gallery, details } }, signal);
+        if (report.observations) throw Error("IDENTIFICATION_INVALID");
+        // Return each reference thumbnail once, after the socket has finished.
+        // Never re-fetch by id in the browser. In particular an old tab must
+        // not silently substitute a new photo for the one the reviewer saw.
+        const used = new Set(report.fish.flatMap(f => f.references || []).map(r => r.id));
+        report.previews = gallery.images.filter(r => used.has(r.id)).map(({ id, frame }) => ({ id, frame }));
+      }
       await check();
       signal.throwIfAborted();
       if (!kind) return reply(200, { ok: true, report });

@@ -93,6 +93,7 @@ services:
       - ${UPLOADS_DIR:?UPLOADS_DIR must be a stable absolute path}:/app/uploads
       - dsh-socket:/run/fishroom-dsh:ro
       - triage-socket:/run/fishroom-triage:ro
+      - atlas-visual:/run/fishroom-atlas:ro
     depends_on:
       database:
         condition: service_healthy
@@ -123,6 +124,8 @@ services:
 volumes:
   dsh-socket:
     name: fishroom-dsh-production
+  atlas-visual:
+    name: fishroom-atlas-v1-production
   triage-socket:
     name: fishroom-triage-production
   fishroom-postgres-data:

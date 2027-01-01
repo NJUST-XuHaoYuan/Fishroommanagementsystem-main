@@ -4,12 +4,15 @@ import { createServer, request } from "node:http";
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { analyzeTriage, triageVersion } from "./fish-triage-skill.mjs";
+import { validReview } from "./fish-identification.mjs";
 
 const socketPath = "/run/fishroom-triage/triage.sock";
 const keyPath = "/run/triage-credential";
 // Private socket only. The transcode stage caps bytes for anchors *and*
 // candidate neighbours together. The original video never crosses here.
 const maxBody = 12 * 1024 * 1024;
+// The second pass can add 36 stripped JPEGs of at most 48 KiB, plus indices.
+const reviewBody = maxBody + 36 * 65536 + 12 * 131072 + 128 * 1024;
 const jpeg = frame => typeof frame === "string" && frame.length <= 1398104 &&
   frame.startsWith("/9j/") && /^[a-zA-Z0-9+/]+=*$/.test(frame);
 function validInput({ context, frames, dialogue }) {
@@ -56,7 +59,7 @@ export function createTriageService({ getKey, analyze = analyzeTriage }) {
     }
     if (req.method !== "POST" || req.url !== "/triage" || req.headers["content-type"] !== "application/json") return reply(404);
     if (running) return reply(429);
-    if (!(Number(req.headers["content-length"]) <= maxBody)) return reply(413);
+    if (!(Number(req.headers["content-length"]) <= reviewBody)) return reply(413);
     const controller = new AbortController();
     res.once("close", () => controller.abort());
     running = true;
@@ -64,14 +67,17 @@ export function createTriageService({ getKey, analyze = analyzeTriage }) {
       const parts = [];
       let size = 0;
       for await (const chunk of req) {
-        if ((size += chunk.length) > maxBody) return reply(413);
+        if ((size += chunk.length) > reviewBody) return reply(413);
         parts.push(chunk);
       }
       const input = JSON.parse(Buffer.concat(parts).toString("utf8"));
       const identify = input?.mode === "identify";
-      if (!input || Object.keys(input).length !== (identify ? 4 : input.dialogue ? 3 : 2) ||
+      const reviewing = identify && Object.hasOwn(input,"review");
+      if (!reviewing && size > maxBody) return reply(413);
+      if (!input || Object.keys(input).length !== (reviewing ? 5 : identify ? 4 : input.dialogue ? 3 : 2) ||
           !validInput(input) || (identify && (!input.dialogue ||
             (input.dialogue.kind === "text" && !input.dialogue.turns.length)))) return reply(400);
+      if (reviewing && (input.dialogue.kind === "text" || !validReview(input))) return reply(400);
       const report = await analyze(input, getKey(), controller.signal);
       reply(200, { report });
     } catch {

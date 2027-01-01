@@ -46,7 +46,7 @@ export function decodeMedia(kind, files, { trialDetail = false } = {}) {
 // Force the demuxer before decoding. A playlist disguised as an image must not
 // open other files or a network connection. Never forward EXIF or an audio track.
 export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe",
-  trialDetail = false, timeline, nearby, signal } = {}) {
+  trialDetail = false, atlasThumbnail = false, timeline, nearby, signal } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "marine-observation-"));
   const options = { timeout: 12000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, signal };
   const frames = [];
@@ -91,7 +91,8 @@ export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath 
         timed ? { ...options, timeout: 25000 } : options);
       };
       const detailed = !clip && trialDetail && Math.max(width, height) > 1024;
-      await render(detailed ? 1536 : 1024);
+      if (atlasThumbnail && !clip) await render(400, 5);
+      else await render(detailed ? 1536 : 1024);
       const names = (await readdir(dir)).filter(name => name.startsWith(`frame-${i}-`)).sort();
       if (names.length < (clip ? 3 : 1)) analysisError(400, "没有提取到足够的清晰画面，请换一段影像");
       if (timed) {

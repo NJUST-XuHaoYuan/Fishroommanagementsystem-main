@@ -543,3 +543,55 @@ test("unsupported observations are removed without losing independent intake evi
   assert.match(r.answer, /吞咽/);
   assert.doesNotMatch(r.answer, /白便/);
 });
+
+test("a fixed mark is not a report of an immobile fish, and an eye correction reaches subsequent turns", async () => {
+  const calls = [];
+  const recorded = vision(photo(1, { profile: "possible" }));
+  const first = await chat("这鱼咋了", { count: 1, sweep: recorded, detail: recorded });
+  assert.ok(first.issues.some(i=>i.key==="eye"));
+  const update = "正常吃，感觉没有凸出，没有白点和破鳍";
+  const second = await chat(update, { calls, turns: first.nextTurns, result: {
+    reply: "照片里眼球明显外凸。", question:"眼睛是否外凸？", checks:["eyes"],
+    possibilities:[{id:"eye",basis:"旧照片里疑似突眼。"}],
+  } });
+  assert.doesNotMatch(second.answer+second.question,/明显外凸|是否外凸/);
+  assert.equal(calls.at(-1).evidence.current, update);
+  assert.match(calls.at(-1).evidence.clarification,/眼球没有凸出/);
+  assert.ok(!second.issues.some(i=>i.key==="eye"));
+  assert.ok(!second.possibilities.some(p=>p.id==="eye"));
+  const third = await chat("尾鳍没有缺口", { turns: second.nextTurns });
+  const fourth = await chat("你看脸上的赘生物是啥", { turns: third.nextTurns, result: {
+    question: "这些浅色小点是固定在鱼身上，还是随鱼游动位置会变？",
+  } });
+  assert.deepEqual(fourth.issues.map(i=>i.key),["lumps"]);
+  const fifth = await chat("不动", { calls, turns: fourth.nextTurns, result: {
+    reply: "你说的鱼不动，需要先关注游姿。", question: "鱼不动有多久了？",
+  } });
+  assert.equal(calls.at(-1).evidence.current,"不动");
+  assert.match(calls.at(-1).evidence.clarification,/局部标记/);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).evidence.earlierMedia), /突眼|外凸/);
+  assert.equal(fifth.nextTurns.at(-1).user,"不动");
+  assert.doesNotMatch(fifth.answer + fifth.question,/鱼不动|趴缸|游姿/);
+  assert.deepEqual(fifth.issues.map(i=>i.key),["lumps"]);
+  assert.ok(!fifth.possibilities.some(p=>p.id==="eye"));
+  const notMark = await chat("这条鱼", { result: { question: "这条鱼是否还会游动？" } });
+  await chat("不动", { calls, turns:notMark.nextTurns });
+  assert.equal(calls.at(-1).evidence.clarification, undefined);
+});
+
+test("an eye contour denial does not remove eye surface findings, the other fish, or an unrelated mouth finding", async () => {
+  const recorded = vision(photo(1, { profile:"possible", surface:"cloudy" }));
+  const start = await chat("想看看眼睛",{count:1,sweep:recorded,detail:recorded});
+  const calls=[];
+  const reply = await chat("眼睛看上去没有凸出",{calls,turns:start.nextTurns});
+  assert.deepEqual(reply.issues.map(i=>i.key),["eye"]);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).evidence.earlierMedia), /突眼|外凸/);
+  assert.ok(reply.possibilities.some(p=>p.id==="eye"));
+  const a = await chat("左侧黄鱼眼球突出，右侧蓝鱼眼球突出。");
+  const b = await chat("右侧蓝鱼眼球没有突出。",{turns:a.nextTurns});
+  assert.deepEqual(b.issues.map(i=>[i.key,i.who]),[["eye","左侧黄鱼"]]);
+  const x = await chat("眼球外凸", { result: {question:"嘴巴有凸出吗？"} });
+  const y = await chat("感觉没有凸出",{turns:x.nextTurns,calls});
+  assert.ok(y.issues.some(i=>i.key==="eye"));
+  assert.equal(calls.at(-1).evidence.clarification, undefined);
+});

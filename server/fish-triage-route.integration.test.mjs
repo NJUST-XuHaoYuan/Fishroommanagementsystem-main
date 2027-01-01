@@ -229,3 +229,30 @@ test("identification requires admin and media, isolates continuations and never 
   assert.equal(revoked.data.continuation, undefined);
   assert.doesNotMatch(app.logs(), /左边的鱼|尾巴是什么颜色|Paracanthurus/);
 });
+
+test("identification only passes a fresh server-side catalog to review, an empty one cannot identify a fish", { timeout: 60000 }, async t => {
+  const observation = { window: 0, position: "右侧", body: "蓝", features: "尾鳍发黄", frames: [1], marks: ["黄尾"],
+    guesses: ["蓝吊"], group: "刺尾鱼", other: "", box: [530,230,930,710], quality: "clear" };
+  const { app, admin, calls, fetchTrial, png, snapshot, verifyUnchanged } = await startTrial(t, input => {
+    if (!input.review) return { version: "fixture", mode: "identify", observations: [observation], clipped: false };
+    return analyzeTriage(input, "fixture", new AbortController().signal, () => assert.fail("no usable references"));
+  });
+  const body = { mode: "identify", kind: "photo", message: "", files: [png], consent: true };
+  assert.equal((await app.request(settings, admin)).status, 200);
+  for (const field of ["review","observations","images","choices","details"]) {
+    assert.equal((await fetchTrial(admin, { ...body, [field]: [] })).status, 400);
+  }
+  const before = await snapshot();
+  const r = await fetchTrial(admin, body);
+  assert.equal(r.status, 200);
+  assert.match(r.cache, /no-store/);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].frames, calls[1].frames);
+  assert.equal(calls[0].review, undefined);
+  assert.deepEqual(calls[1].review.observations, [observation]);
+  assert.deepEqual(calls[1].review.choices, [[]]);
+  assert.match(calls[1].review.details[0], /^\/9j\//);
+  assert.equal(r.data.report.fish[0].confidence, "待确认");
+  assert.doesNotMatch(JSON.stringify(r.data.report), /\/9j\/|蓝吊|observations|details|guesses/);
+  await verifyUnchanged(before);
+});

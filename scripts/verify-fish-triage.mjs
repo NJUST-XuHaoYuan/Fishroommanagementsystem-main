@@ -3,7 +3,7 @@
 // Fish identification uses a deterministic report on the same private socket.
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
@@ -52,18 +52,21 @@ async function send(url, { body }) {
   return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(response) } }] });
 }
 
-function identify({ context, dialogue }) {
+async function identify({ context, dialogue }) {
   const { kind, timeline, turns } = dialogue;
+  const frame = (await readFile(photo)).toString("base64");
   const fish = [
     { position: "左侧前景", name: "蓝吊", scientific: "Paracanthurus hepatus", confidence: "倾向",
       evidence: "蓝色体侧有黑色带状纹。", comparison: "结合尾柄花纹与尾鳍颜色辨别。",
+      references: [{ id: "sp-reef1", name: "蓝吊" }, { id: "sp-reef2", name: "粉蓝吊" }],
       at: timeline.length ? [timeline.at(-2)] : [] },
     { position: "右侧后方", name: "小丑鱼", scientific: "", confidence: "待确认",
       evidence: "只拍到一段橙色鱼身和白带。", comparison: "背鳍被挡住，无法进一步区分。", at: [] },
   ];
   const answer = kind === "text" ? "右边那条只能暂时辨认到类群。" : "画面里有两条鱼。";
   return { mode: "identify", version: "fixture", answer, fish, followUp: "可以再拍右侧那条的背鳍吗？",
-    nextTurns: [...turns, { kind, question: context.symptoms, answer, fish }] };
+    previews: ["sp-reef1","sp-reef2"].map(id => ({ id, frame })),
+    nextTurns: [...turns, { kind, question: context.symptoms, answer, fish: fish.map(({ references, ...r }) => r) }] };
 }
 
 async function exerciseIdentification({ p, button, tab, calls, label, phone, fits }) {
@@ -104,6 +107,20 @@ async function exerciseIdentification({ p, button, tab, calls, label, phone, fit
   assert.doesNotMatch(result, /需要同时关注|突眼|处置建议/);
   await save(p, label + "-photo");
   await fits("#fish-identify-panel");
+  const gallery = article(1).getByText("查看海森品种库对照图（2 张）");
+  await gallery.click();
+  const similar = article(1).getByRole("button", { name: "粉蓝吊", exact: true });
+  await similar.scrollIntoViewIfNeeded();
+  await similar.locator("img").evaluate(img => img.decode());
+  assert.ok(await similar.locator("img").evaluate(img => img.naturalWidth > 100));
+  await fits("#fish-identify-panel");
+  await save(p, label + "-gallery");
+  await article(1).getByRole("button", { name: "倾向 · 蓝吊", exact: true }).click();
+  const picture = p.getByRole("dialog", { name: "品种库参考图 · 蓝吊" });
+  await picture.getByRole("img", { name: "蓝吊" }).evaluate(img => img.decode());
+  await picture.getByRole("button", { name: "关闭弹窗" }).click();
+  await picture.waitFor({ state: "hidden" });
+  await gallery.click();
 
   await input.fill("右边那条能确认吗？");
   await tab("对话试诊").click();

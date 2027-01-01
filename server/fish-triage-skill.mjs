@@ -476,15 +476,17 @@ async function analyzeDialogue({ context, frames, dialogue }, key, signal, send)
   const unrelated = survey.quality === "unrelated" && !context.symptoms && !state.records.length;
   const result = unrelated ? { urgent: false, possibilities: [], checks: [] } :
     await read(prompt(true) + "\n" + conversationInstructions, JSON.stringify(state.evidence), deadline, 2600);
-  const { urgent, possibilities, checks } = result;
+  const { urgent, possibilities } = result;
+  const checks = state.evidence.profileUpdate && Array.isArray(result.checks) ?
+    result.checks.filter(key => key !== "eyes") : result.checks;
   const report = assembleTriage({ dialogue: true, quality: unrelated ? "unrelated" : state.records.length ? "clear" : "limited",
     observations: state.records, urgent, possibilities, checks, issues: state.issues }, state.facts, Math.max(1, ...state.records.map(r => r.photo)));
   return finishDialogue(state, result, report, line);
 }
 
-export async function analyzeTriage({ context, frames, dialogue, mode }, key, signal, send = fetch) {
+export async function analyzeTriage({ context, frames, dialogue, mode, review }, key, signal, send = fetch) {
   if (mode === "identify") {
-    return identifyFish({ context, frames, dialogue }, signal,
+    return identifyFish({ context, frames, dialogue, review }, signal,
       (system, content, deadline, limit) => consult(system, content, key, deadline, send, limit));
   }
   if (dialogue) return analyzeDialogue({ context, frames, dialogue }, key, signal, send);
