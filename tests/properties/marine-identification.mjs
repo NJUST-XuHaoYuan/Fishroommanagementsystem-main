@@ -330,3 +330,38 @@ property("G13", "首次看不清时保留的序号不算有效票，反查与再
     assert.equal(result.fish[0].confidence,settles?"倾向":"待确认");
     assert.equal(result.fish[0].scientific,settles?images[0].scientific:"");
   }, [[true,true],[true,false],[false,true]]);
+
+property("G14", "视频分别追踪同帧内清晰和受挡的鱼，首选帧和尾鳍证据留在各自窗口，照片不接收视频提示",
+  ({ int, bool }) => [int(1,8), int(1,3), bool()],
+  async ([best, windows, swap]) => {
+    const video = windows > 0;
+    const frames = Array.from({length: video ? 8 * windows : 1}, (_,i) => "/9j/RAW" + i);
+    const body = { context:{symptoms:"这是不是某个商品名"}, frames,
+      dialogue: {kind:video ? "video" : "photo", timeline:video ? frames.map((_,i)=>i*350):[], turns:[]} };
+    let count = 0;
+    const main = {...observation,position:"前景左侧",body:"浅灰",quality:"clear",
+      frames:video ? [best,best % 8+1] : [1], marks:["密细纵纹","浅色吻","眼带","尾鳍黄色"]};
+    const edge = {...observation,position:"右侧边缘",quality:"limited",frames:[1],marks:["背部浅色"],
+      body:"褐色",features:"遮住了大部分尾柄，尾色不清",box:[790,200,990,620]};
+    const items = swap ? [edge,main] : [main,edge];
+    const out = await identifyFish(body, new AbortController().signal, async (system,content)=>{
+      assert(!system.includes(body.context.symptoms));
+      assert.equal(system.includes("以最清楚的一帧为准"), video);
+      if (video) {
+        assert.match(system,/眼和尾柄/);
+        assert.match(system,/独立尾鳍/);
+        assert.match(system,/局部、细节模糊或无法分清个体填 limited/);
+      }
+      assert.deepEqual(content.map(x=>x.image_url.url.split(",")[1]),frames.slice(count*8,count*8+8));
+      count++;
+      return {fish:items};
+    });
+    assert.equal(count,windows || 1);
+    assert.equal(out.observations.length,2*count);
+    for (const [i,obs] of out.observations.entries()) {
+      assert.equal(obs.window,Math.floor(i/2));
+      for(const field of ["position","frames","quality","box","marks","features"]) {
+        assert.deepEqual(obs[field],items[i%2][field]);
+      }
+    }
+  }, [[1,1,false],[8,3,true],[1,0,true]]);

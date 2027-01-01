@@ -84,7 +84,10 @@ function sameView(a,b) {
 async function survey(groups, video, ask) {
   const observations = [];
   for (const [window, points] of groups.entries()) {
-    const scope = video ? "同一视频的" + points.length + "幅抽帧。若同一条鱼在各帧中游动，合并为一条记录。"
+    const scope = video ? "同一视频的" + points.length + "幅抽帧。若同一条鱼在各帧中游动，合并为一条记录。" +
+      "逐条追踪，以最清楚的一帧为准。某帧被遮挡不代表全程都不清楚。清楚露出完整侧面，眼、吻、体侧和尾柄可辨时 quality 填 clear。仅见局部、细节模糊或无法分清个体填 limited。" +
+      "先在最佳帧找到眼和尾柄，再沿两点连线检查体侧中段。密纹朝着尾柄延伸记为纵纹，从背部穿向腹部记为竖带。用另一帧复查，不能按画面水平竖直判断。" +
+      "转身时检查尾柄最末端那片独立尾鳍，不能拿腹部后方的臀鳍代替。记下尾鳍最清晰的那一帧，尽量放进 frames。反光或遮挡使尾色无法确定时标明不清。"
       : "单张照片，frames 只能填 [1]。一旦有多条浅色竖带，在 marks 中分别注明头后、体中、尾柄各带宽窄。体中那条单独写成“体中白带窄”或“体中白带宽”等实际观察，须与鳃盖附近的头带、白带外缘的黑边区分。不可猜测被遮住的部分。";
     const data = await ask(observe + "\n本次为" + scope +
       "\n每条鱼另加字段 box，仅标出首选帧中该鱼的完整外接框 [左,上,右,下]，每个坐标独立归一到0到1000的整数，x从左到右，y从上到下。不确定可填空数组。",
