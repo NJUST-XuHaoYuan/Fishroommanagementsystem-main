@@ -23,6 +23,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm config set registry https://registry.npmmirror.com \
   && pnpm install --prod --frozen-lockfile
 
+RUN --mount=type=bind,target=/tmp/release node /tmp/release/scripts/property-report.mjs "$RELEASE_REVISION" production
 COPY server ./server
 
 EXPOSE 8787

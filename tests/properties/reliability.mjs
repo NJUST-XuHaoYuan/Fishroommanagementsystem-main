@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { property } from "./check.mjs";
+import { verifyBuildReports } from "../../scripts/property-report.mjs";
 import { orderMutationResponse } from "../../server/order-mutation-delta.mjs";
 import { mergeOrderDelta, rememberOrderVersion, protectOrderReply } from "../../src/app/utils/orderMutationDelta.ts";
 import { ShipmentResultUnknown, assertShipmentReceipt } from "../../src/app/utils/shipmentRequest.ts";
@@ -126,3 +127,29 @@ property("U06", "视频分段预览保留实际字节范围，拒绝逆序和多
     assert.equal(response.headers["Content-Length"], String(size));
     assert.equal(cosObjectDelivery({ bodyLength: end + tail + 1, range, upstreamStatusCode: 200 }).statusCode, 200);
   });
+
+property("U07", "打包和目标环境必须分别通过同版本的完整属性测试，部分执行、换包或错用环境均阻断",
+  ({ int, pick }) => [int(71, 500), int(196, 2000), pick(["cloud-test", "production"])],
+  ([properties, fixed, target]) => {
+    const revision = "a".repeat(40);
+    const tests = properties + 5;
+    const source = {
+      revision, target: "source", checkedAt: "2027-01-01T00:00:00.000Z", status: "passed", seed: 20270101,
+      properties, fixed, generated: properties * 100, tests, pass: tests, fail: 0, skipped: 0, cancelled: 0, todo: 0,
+    };
+    const manifest = { releaseRevision: revision, propertyTests: source };
+    const check = { ...source, target, checkedAt: "2027-01-01T00:01:00.000Z" };
+    verifyBuildReports(manifest, check, revision, target);
+    assert.throws(() => verifyBuildReports(manifest, check, "b".repeat(40), target));
+    assert.throws(() => verifyBuildReports(manifest, check, revision, target === "production" ? "cloud-test" : "production"));
+    assert.throws(() => verifyBuildReports(manifest, source, revision, target));
+    assert.throws(() => verifyBuildReports(manifest, { ...check, checkedAt: "2026-12-31T23:59:00Z" }, revision, target));
+    for (const patch of [
+      { status: "failed" }, { revision: "b".repeat(40) }, { generated: properties * 100 - 1 },
+      { fixed: fixed + 1 }, { tests: tests - 1, pass: tests - 1 }, { seed: 0 },
+      { pass: tests - 1 }, { fail: 1 }, { skipped: 1 }, { cancelled: 1 }, { todo: 1 },
+    ]) {
+      assert.throws(() => verifyBuildReports(manifest, { ...check, ...patch }, revision, target));
+      assert.throws(() => verifyBuildReports({ ...manifest, propertyTests: { ...source, ...patch } }, check, revision, target));
+    }
+  }, [[71, 196, "cloud-test"], [72, 197, "production"]]);

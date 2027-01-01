@@ -40,13 +40,15 @@ docker compose down
 
 ## 生成正式源码发版包
 
-所有修改通过测试并提交后执行：
+每次发版前必须跑完全部属性测试，未通过禁止发布。新缺陷和改进要同时补入[历史清单](docs/历史问题与属性测试.md)和可执行测试。后续对话按[开发与发布规范](docs/开发与发布规范.md#发版前的强制属性测试)执行。
+
+在已提交、工作区干净的版本打包时，脚本会自动重跑全套属性测试。
 
 ```bash
 pnpm release:source
 ```
 
-脚本只打包当前 Git 提交，会在 `release-output/fishroom-management-<commit>/` 生成源码包、`RELEASE.env`、清单和 SHA-256 校验文件。它会排除小程序、环境变量、凭据、上传、备份、构建产物和 Git 元数据，并在校验完成前把候选产物留在临时目录。生成发版包不会自动部署生产；生产构建、备份、启动和版本核对见 `deploy/README.md`。
+脚本只打包当前 Git 提交，会在 `release-output/fishroom-management-<commit>/` 生成源码包、`RELEASE.env`、清单和 SHA-256 校验文件。它会排除小程序、环境变量、凭据、上传、备份、构建产物和 Git 元数据，并在校验完成前把候选产物留在临时目录。生成发版包不会自动部署生产；[云测](deploy/cloud-test/README.md#每次更新前)和[生产](deploy/README.md#发版前逐环境复验)发版前还要分别为同一提交运行 `pnpm release:check` 并提供对应环境的检查结果。[微信端](wechat-miniprogram/README.md#正式发布前)上传、送审和发布单独检查。
 
 进入同容器里的 PostgreSQL：
 

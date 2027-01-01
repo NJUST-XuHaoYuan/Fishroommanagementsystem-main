@@ -15,3 +15,7 @@
 !deploy/cloud-test/
 !deploy/cloud-test/triage.Dockerfile
 !deploy/cloud-test/triage.Dockerfile.dockerignore
+!RELEASE_MANIFEST.json
+!RELEASE_CHECK.json
+!scripts/
+!scripts/property-report.mjs

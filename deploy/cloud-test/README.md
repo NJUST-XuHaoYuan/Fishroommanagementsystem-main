@@ -16,9 +16,24 @@
 - `CLOUD_TEST_UPLOADS_DIR`：独立测试上传目录的绝对路径。
 - `CLOUD_TEST_MEDIA_DIR`：宿主机生成的只读历史媒体签名映射目录；不得放入网页静态目录。
 
+## 每次更新前
+
+首次启动、日常更新和独立服务发版均执行。在已集成且干净的 Git 仓库运行 `pnpm release:source`，按[包校验步骤](../README.md#1-校验并解压)校验并解包。将 `release_dir` 设为工作区外或 `release-output/` 下本次本地解包目录。在同一个 Git 工作区构建前端并复验。
+
+```bash
+set -eu
+: "${release_dir:?请设置已解压的版本目录}"
+revision=$(cat "$release_dir/.release-revision")
+pnpm run build
+pnpm --silent release:check cloud-test "$revision" > "$release_dir/RELEASE_CHECK.json"
+node "$release_dir/scripts/property-report.mjs" "$revision" cloud-test
+```
+
+任一步失败都要停发。传输同一版解包源码、本次的 `dist/`、包内的 `RELEASE_MANIFEST.json` 和新生成的 `RELEASE_CHECK.json` 到专用测试版本目录，保留 `scripts/property-report.mjs`。核对环境中的完整提交号。使用支持 BuildKit 的 Docker，云测镜像构建会复核打包和云测两次记录。云测通过后[生产前独立复验](../README.md#发版前逐环境复验)，不得沿用云测记录。
+
 ## 首次启动
 
-从已提交版本构建前端，把源码和 `dist` 传到专用测试版本目录。以下命令的私有配置路径以实际部署为准：
+以下命令的私有配置路径以实际部署为准。
 
 ```sh
 docker compose --env-file /home/ubuntu/fishroom-cloud-test/private/runtime.env -f deploy/cloud-test/compose.yml build backend frontend

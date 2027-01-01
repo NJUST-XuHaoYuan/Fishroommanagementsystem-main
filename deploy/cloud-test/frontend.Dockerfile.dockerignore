@@ -7,3 +7,7 @@
 !deploy/cloud-test/mark-cloud-test-html.mjs
 !deploy/cloud-test/frontend.Dockerfile
 !deploy/cloud-test/frontend.Dockerfile.dockerignore
+!RELEASE_MANIFEST.json
+!RELEASE_CHECK.json
+!scripts/
+!scripts/property-report.mjs

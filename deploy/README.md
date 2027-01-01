@@ -10,7 +10,7 @@
 
 - `fishroom-management-<commit>.tar.gz`：经路径排除和凭据扫描后的源码包。
 - `RELEASE.env`：只含 commit、短版号和构建时间，不含密码或密钥。
-- `RELEASE_MANIFEST.json`：版本、校验值和生产必需配置说明。
+- 包外 `fishroom-management-<commit>.RELEASE_MANIFEST.json` 与包内 `RELEASE_MANIFEST.json` 均含打包时的完整属性测试结果和版本。源码包校验值只在包外提供。
 - `SHA256SUMS`：源码包校验值。
 
 源码包不会包含小程序、`.env`、数据库备份、上传文件、Docker 镜像归档或任何生产凭据。
@@ -24,6 +24,20 @@ cd fishroom-management-<commit>
 ```
 
 包内 `.release-revision`、`RELEASE.env` 和 `RELEASE_MANIFEST.json` 应指向同一个完整 commit。
+
+## 发版前逐环境复验
+
+每次打包使用 `pnpm release:source`。云测先按[云测说明](cloud-test/README.md#每次更新前)验证，生产沿用相同源码包。**每次生产部署前**，在装好依赖、工作区干净的 Git 仓库根目录运行下列命令。将 `release_dir` 设置为本次校验并解压后的本地目录，位于 Git 工作区之外或被忽略的 `release-output/` 中。
+
+```bash
+set -eu
+: "${release_dir:?请设置已解压的版本目录}"
+revision=$(cat "$release_dir/.release-revision")
+pnpm --silent release:check production "$revision" > "$release_dir/RELEASE_CHECK.json"
+node "$release_dir/scripts/property-report.mjs" "$revision" production
+```
+
+失败立即停发，不得复用上次结果。保留本次记录，随已验包交付 `RELEASE_CHECK.json` 到生产版本目录，与包内 `RELEASE_MANIFEST.json` 同级。不要改写原始归档或覆盖其校验文件。服务端使用支持 BuildKit 的 Docker，正式镜像构建时核对两份记录和版本。单独更新服务、重新推广或沿用已建镜像时同样要先重跑上面的检查，核实镜像来源后再切换。检查记录不含密钥，也不取代备份、隔离和服务验证。
 
 ## 2. 首次部署：建立版本目录外的生产配置与上传目录
 
@@ -122,7 +136,7 @@ curl -fsS http://127.0.0.1:8787/api/health
 
 [云测](cloud-test/README.md#管理员对话试诊)与正式站分别使用独立的试诊容器、套接字卷和对应环境的密钥文件。正式站的分离式后端显式设置 `FISHROOM_ADMIN_TRIAGE=production`，且要求生产运行模式。正式站允许 `https://marineforest.com.cn` 和 `https://www.marineforest.com.cn` 分别在本域提交。云测只允许 `https://test.marineforest.com.cn`。来源校验失败时保留本页输入，登录失效或撤权仍清空。两个环境标记冲突时拒绝请求。只有独立服务可读取试诊所需的密钥文件，管理后端仅挂载只读套接字。试诊服务不映射端口，不接触管理数据库、登录会话或上传目录。
 
-正式站首次启用时，在核验过的发布目录中使用本版 `RELEASE.env` 的 `RELEASE_REVISION`。将 `TRIAGE_PRODUCTION_KEY_FILE` 指向发布目录外的正式环境密钥文件，确保仅运行试诊的用户可读。先启动试诊容器，再更新管理前后端，确保新卷归属正确。相同版本可复用已验证的无密钥云测镜像。
+正式站首次启用时，在核验过的发布目录中使用本版 `RELEASE.env` 的 `RELEASE_REVISION`。将 `TRIAGE_PRODUCTION_KEY_FILE` 指向发布目录外的正式环境密钥文件，确保仅运行试诊的用户可读。先启动试诊容器，再更新管理前后端，确保新卷归属正确。相同版本可复用已验证的无密钥云测镜像。使用前先完成[生产复验](#发版前逐环境复验)并核对镜像版本。
 
 ```sh
 test -n "$RELEASE_REVISION" && test -r "$TRIAGE_PRODUCTION_KEY_FILE"

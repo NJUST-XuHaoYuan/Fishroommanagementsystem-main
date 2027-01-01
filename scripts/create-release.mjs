@@ -15,6 +15,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
+import { runReleaseCheck } from "./release-check.mjs";
 
 const execFileAsync = promisify(execFile);
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -136,10 +137,11 @@ function releaseEnvironment({ revision, shortRevision, createdAt }) {
   ].join("\n");
 }
 
-function releaseManifest({ revision, shortRevision, createdAt, archiveName, sha256 = "" }) {
+function releaseManifest({ revision, shortRevision, createdAt, propertyTests, archiveName, sha256 = "" }) {
   return {
     product: "fishroom-management-system",
     releaseRevision: revision,
+    propertyTests,
     shortRevision,
     createdAt,
     sourceArchive: archiveName,
@@ -270,13 +272,8 @@ async function assertPathDoesNotExist(path) {
 }
 
 async function main() {
-  const [{ stdout: status }, { stdout: revisionOutput }] = await Promise.all([
-    git("status", "--porcelain"),
-    git("rev-parse", "HEAD"),
-  ]);
-  if (status.trim()) throw new Error("工作区存在未提交改动，不能生成正式发版包");
-
-  const revision = revisionOutput.trim();
+  const propertyTests = await runReleaseCheck();
+  const { revision } = propertyTests;
   const shortRevision = revision.slice(0, 12);
   const prefix = `fishroom-management-${shortRevision}`;
   const archiveName = `${prefix}.tar.gz`;
@@ -290,7 +287,7 @@ async function main() {
     const workDir = join(stagingDir, ".work");
     await mkdir(workDir);
     const rawTar = join(workDir, "source.tar");
-    await git("archive", "--format=tar", `--prefix=${prefix}/`, `--output=${rawTar}`, "HEAD", "--", ...ARCHIVE_PATHS);
+    await git("archive", "--format=tar", `--prefix=${prefix}/`, `--output=${rawTar}`, revision, "--", ...ARCHIVE_PATHS);
     await tar(["--no-xattrs", "-xf", rawTar, "-C", workDir]);
     const releaseRoot = join(workDir, prefix);
     const releaseEnv = releaseEnvironment({ revision, shortRevision, createdAt });
@@ -298,7 +295,7 @@ async function main() {
     await writeFile(join(releaseRoot, "RELEASE.env"), releaseEnv, { mode: 0o644 });
     await writeFile(
       join(releaseRoot, "RELEASE_MANIFEST.json"),
-      `${JSON.stringify(releaseManifest({ revision, shortRevision, createdAt, archiveName }), null, 2)}\n`,
+      `${JSON.stringify(releaseManifest({ revision, shortRevision, createdAt, propertyTests, archiveName }), null, 2)}\n`,
       { mode: 0o644 }
     );
     await assertNoHighConfidenceSecrets(releaseRoot);
@@ -313,7 +310,7 @@ async function main() {
     assertSafeArchiveEntries(entries, prefix);
 
     const sha256 = await sha256File(stagedArchivePath);
-    const manifest = releaseManifest({ revision, shortRevision, createdAt, archiveName, sha256 });
+    const manifest = releaseManifest({ revision, shortRevision, createdAt, propertyTests, archiveName, sha256 });
     const manifestName = `${prefix}.RELEASE_MANIFEST.json`;
     await writeFile(join(stagingDir, manifestName), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 });
     await writeFile(join(stagingDir, "RELEASE.env"), releaseEnv, { mode: 0o644 });
@@ -328,6 +325,7 @@ async function main() {
       releaseEnvironmentPath: join(finalReleaseDir, "RELEASE.env"),
       sumsPath: join(finalReleaseDir, "SHA256SUMS"),
       revision,
+      propertyTests,
       sha256,
       entries: entries.length,
     }, null, 2)}\n`);

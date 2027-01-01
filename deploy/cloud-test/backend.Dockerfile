@@ -4,6 +4,7 @@ ARG BASE_IMAGE
 ARG TEST_RELEASE_REVISION
 ARG TEST_RELEASE_BUILT_AT
 RUN test -n "$TEST_RELEASE_REVISION" && test -n "$TEST_RELEASE_BUILT_AT"
+RUN --mount=type=bind,target=/tmp/release node /tmp/release/scripts/property-report.mjs "$TEST_RELEASE_REVISION" cloud-test
 LABEL org.opencontainers.image.title="Fishroom Cloud Test Backend" \
       org.opencontainers.image.revision="$TEST_RELEASE_REVISION" \
       org.opencontainers.image.created="$TEST_RELEASE_BUILT_AT" \

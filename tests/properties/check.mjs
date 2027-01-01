@@ -109,19 +109,26 @@ function replayCommand(id, count) {
 // Register only after all UI modules have finished loading. A filtered rerun
 // must see the same inputs as a complete run, including async properties.
 export function registerProperties() {
+  const completed = { properties: 0, fixed: 0, generated: 0 };
   for (const [id, { title, generate, check, examples }] of properties) test(id + " " + title, async () => {
     for (const [index, input] of examples.entries()) {
       const error = await failure(check, input);
       if (error) throw new Error(id + " 固定样例 " + (index + 1) + " " + JSON.stringify(input) +
         "\n" + replayCommand(id, 1), { cause: error });
+      completed.fixed++;
     }
     for (let i = 0; i < runs; i++) {
       const result = await checkCase(id, i, generate, check);
-      if (!result) continue;
+      if (!result) {
+        completed.generated++;
+        continue;
+      }
       throw new Error([
         id + " 第 " + (i + 1) + " 轮，缩减后的反例 " + JSON.stringify(result.input),
         replayCommand(id, i + 1),
       ].join("\n"), { cause: result.error });
     }
+    completed.properties++;
   });
+  return completed;
 }

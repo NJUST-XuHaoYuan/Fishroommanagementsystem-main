@@ -9,6 +9,7 @@
     "dev": "vite",
     "api": "node server/local-server.mjs",
     "dev:local": "node server/dev-local.mjs",
+    "release:check": "node scripts/release-check.mjs",
     "release:source": "node scripts/create-release.mjs",
     "start": "node server/local-server.mjs"
   },

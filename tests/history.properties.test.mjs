@@ -16,7 +16,7 @@ import "./properties/identity.mjs";
 import "./properties/shipping.mjs";
 
 await closeClient();
-registerProperties();
+const completed = registerProperties();
 
 test("属性运行器可重放失败并缩小有效输入", async () => {
   const simulate = () => checkCase("TEST0", 0, ({ int }) => [int(1, 1000), int(1, 1000)], ([x, y]) => {
@@ -56,13 +56,20 @@ test("历史清单的检查入口可用，每条属性都能反查到规则", ()
   const file = new URL("../docs/历史问题与属性测试.md", import.meta.url);
   const index = readFileSync(file, "utf8");
   const seen = new Set(), references = new Set();
+  let next = 252;
   for (const row of index.split("\n").filter(line => /^\|\s*\d/.test(line))) {
     const [source, , rule, checks] = row.split("|").slice(1, -1).map(part => part.trim());
     assert(rule && checks, "缺少验收标准或检查入口 " + source);
+    if (Number.parseInt(source, 10) >= 252) {
+      assert.equal(source, String(next++), "新增记录应连续编号且不得重复");
+      assert(checks.split(/\s*·\s*/).some(entry => properties.has(entry)) ||
+        checks.split(/\s*·\s*/).includes("人工"), source + " 缺少属性编号或人工验收标记");
+    }
     for (const block of source.split("、")) {
       assert.match(block, /^\d+(–\d+)?$/);
       const [from, to = from] = block.split("–").map(Number);
       assert(from > 0 && to >= from && to - from < 1000);
+      if (to >= 252) assert.equal(source, String(to), "每项新反馈需单独登记");
       for (let i = from; i <= to; i++) seen.add(i);
     }
     for (const entry of checks.split(/\s*·\s*/)) {
@@ -72,7 +79,7 @@ test("历史清单的检查入口可用，每条属性都能反查到规则", ()
     }
   }
   // These are positions in the historical discussion, not a count of separate bugs.
-  for (let i = 1; i <= 251; i++) assert(seen.has(i), "历史线索缺失 " + i);
+  for (let i = 1; i <= 252; i++) assert(seen.has(i), "历史线索缺失 " + i);
   for (const id of properties.keys()) assert(references.has(id), "属性未登记 " + id);
   for (const [, link] of index.matchAll(/\]\(([^)]+)\)/g)) {
     if (!link.startsWith("#") && !link.includes("://")) {
@@ -89,6 +96,7 @@ test("运行器不会把抛出的假值或返回 false 当成成功", async () =
 
 test("历史规则验证规模", t => {
   const examples = [...properties.values()].reduce((sum, p) => sum + p.examples.length, 0);
-  t.diagnostic("seed=" + seed + " properties=" + properties.size + " generated=" +
-    (properties.size * runs) + " fixed=" + examples);
+  assert.deepEqual(completed, { properties: properties.size, generated: properties.size * runs, fixed: examples });
+  t.diagnostic("seed=" + seed + " properties=" + completed.properties + " generated=" +
+    completed.generated + " fixed=" + completed.fixed);
 });

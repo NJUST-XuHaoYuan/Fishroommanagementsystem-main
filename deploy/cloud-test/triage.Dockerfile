@@ -2,6 +2,7 @@ ARG BASE_IMAGE=node:22-alpine
 FROM ${BASE_IMAGE}
 ARG RELEASE_REVISION
 RUN test -n "$RELEASE_REVISION" && mkdir -p /run/fishroom-triage && chown node:node /run/fishroom-triage
+RUN --mount=type=bind,target=/tmp/release node /tmp/release/scripts/property-report.mjs "$RELEASE_REVISION" cloud-test
 LABEL org.opencontainers.image.title="Fishroom marine fish triage trial" \
       org.opencontainers.image.revision="$RELEASE_REVISION"
 WORKDIR /srv/triage

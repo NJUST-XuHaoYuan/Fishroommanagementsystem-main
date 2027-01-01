@@ -23,6 +23,10 @@ RUN pnpm config set registry https://registry.npmmirror.com \
   && pnpm install --frozen-lockfile
 
 COPY . .
+# The root compose file also supports local development without a release directory.
+RUN if [ "$RELEASE_REVISION" != local-development ] || [ -e .release-revision ]; then \
+      node scripts/property-report.mjs "$RELEASE_REVISION" production; \
+    fi
 RUN npm run build
 RUN chmod +x /app/docker/entrypoint.sh
 
