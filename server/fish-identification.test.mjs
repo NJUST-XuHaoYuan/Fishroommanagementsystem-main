@@ -93,5 +93,6 @@ test("follow-ups use only bounded prior summaries and cannot attach old video bu
   assert.equal(result.nextTurns.length, 8);
   assert.deepEqual(result.fish, []);
   await assert.rejects(identify({ kind: "text", turns: [answer], outputs: [answer] }));
+  await assert.rejects(identify({ kind: "text", turns: [answer], outputs: [{ answer: "可以确诊，请立即用药。", fish: [] }] }));
   await assert.rejects(identify({ kind: "text", outputs: [answer] }));
 });
