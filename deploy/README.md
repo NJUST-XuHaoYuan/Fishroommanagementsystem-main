@@ -102,7 +102,28 @@ curl -fsS http://127.0.0.1:8787/api/health
 
 更新管理系统后，生产环境的 `GET /api/mini/fish-analysis/offer` 可核对单价、是否开放和同意版本。云测预建相同的积分表，访问接口仍需云测登录。首次安装默认关闭，每份有效报告 50 积分，界面可改为 1 到 100000 的整数。员工无配置权限，云测的会员服务不连接外部模型。后台与小程序分开发版。
 
-云测另有[管理员图文试诊](cloud-test/README.md#管理员图文试诊)，仅指定管理员可使用。它通过独立服务处理主动提交的照片和文字，不读取会员配置或积分，也不接入小程序。
+### 管理员图文试诊
+
+已启用的指定管理员 `admin` 可在「AI 中心 → AI 鱼病分析 → 图文试诊」上传 1 至 3 张照片并填写病史。合计上限 7 MB。本人确认后，独立服务将去除元数据的图片和填写的文字交给 DeepSeek，可能产生模型费用。管理系统不保存试诊照片或报告，不扣会员积分，不需要开通小程序分析服务。请勿提交人脸、联系信息和未获许可的照片。
+
+[云测](cloud-test/README.md#管理员图文试诊)与正式站分别使用独立的试诊容器、套接字卷和对应环境的密钥文件。正式站的分离式后端显式设置 `FISHROOM_ADMIN_TRIAGE=production`，且要求生产运行模式和来源 `https://marineforest.com.cn`。两个环境标记冲突时拒绝请求。只有独立服务可读取试诊所需的密钥文件，管理后端仅挂载只读套接字。试诊服务不映射端口，不接触管理数据库、登录会话或上传目录。
+
+正式站首次启用时，在核验过的发布目录中使用本版 `RELEASE.env` 的 `RELEASE_REVISION`。将 `TRIAGE_PRODUCTION_KEY_FILE` 指向发布目录外的正式环境密钥文件，确保仅运行试诊的用户可读。先启动试诊容器，再更新管理前后端，确保新卷归属正确。相同版本可复用已验证的无密钥云测镜像。
+
+```sh
+test -n "$RELEASE_REVISION" && test -r "$TRIAGE_PRODUCTION_KEY_FILE"
+docker image tag "fishroom-triage-test:$RELEASE_REVISION" "fishroom-triage-production:$RELEASE_REVISION"
+docker volume inspect fishroom-triage-production >/dev/null 2>&1 || \
+  docker volume create --label com.docker.compose.project=fishroom-management \
+    --label com.docker.compose.volume=triage-socket fishroom-triage-production
+docker compose --env-file RELEASE.env -f deploy/triage.production.yml up -d --no-build --wait triage
+```
+
+发布后核对容器健康状态、只读挂载、匿名访问拒绝与试诊版本。用公开样片验证报告，再核对会员开关、价格和积分流水。撤回时先切回原管理前后端，再停用新增的试诊容器或恢复对应旧版。试诊不涉及数据库迁移。
+
+### 会员分析服务
+
+下列步骤仅在另行开通会员服务时执行。
 
 1. 管理员通过 HTTPS 进入「AI 中心 → AI 鱼病分析」。在正式环境填写 DeepSeek API 密钥，选择「测试连接并保存」。服务器使用固定的 [DeepSeek 图像理解接口](https://api-docs.deepseek.com/zh-cn/guides/vision/) 和一张随机生成的双色测试图。调用可能产生模型费用，不扣会员积分。密钥只在通过测试后加密保存，后续页面不回显。
 2. 核对单价、开启「小程序分析服务」并「保存服务设置」。换新密钥后须重新开启。留空测试现有密钥会保留原开关状态。改价、重新测试或停用均更新配置版本，处理中的旧报价不能结算。失败与信息不足不扣会员积分，但上游调用仍可能产生费用。

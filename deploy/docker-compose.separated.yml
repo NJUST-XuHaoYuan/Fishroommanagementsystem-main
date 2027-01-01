@@ -31,6 +31,7 @@ services:
       HOST: 0.0.0.0
       PORT: 8787
       AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:?AUTH_SESSION_SECRET must be set}
+      FISHROOM_ADMIN_TRIAGE: "production"
       FISHROOM_REDIS_URL: ${FISHROOM_REDIS_URL:-}
       FISHROOM_BIO_STORAGE: ${FISHROOM_BIO_STORAGE:-inline}
       PERSONNEL_DATA_KEYRING_JSON: ${PERSONNEL_DATA_KEYRING_JSON:?PERSONNEL_DATA_KEYRING_JSON must be set}
@@ -91,6 +92,7 @@ services:
     volumes:
       - ${UPLOADS_DIR:?UPLOADS_DIR must be a stable absolute path}:/app/uploads
       - dsh-socket:/run/fishroom-dsh:ro
+      - triage-socket:/run/fishroom-triage:ro
     depends_on:
       database:
         condition: service_healthy
@@ -121,5 +123,7 @@ services:
 volumes:
   dsh-socket:
     name: fishroom-dsh-production
+  triage-socket:
+    name: fishroom-triage-production
   fishroom-postgres-data:
     name: fishroom-split-postgres-data

@@ -129,7 +129,7 @@ test("the private vision request uses the actual skill with inline frames and re
   }
 });
 
-test("the trial is closed outside cloud test and rejects links, unrelated fields and invalid media", async () => {
+test("the trial defaults to closed and rejects links, unrelated fields and invalid media", async () => {
   const auth = { user: { username: "admin", role: "admin" }, account: { id: "A", username: "admin", accessRole: "admin", accountEnabled: true } };
   assert.equal(createTriageTrial({ cloudTest: false }).allowed(auth), false);
   const api = createTriageTrial({ cloudTest: true });
@@ -156,4 +156,56 @@ test("only trial stills get the larger frame, retaining the same media size limi
     const w = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width", "-of", "csv=p=0", "pipe:0"], { input: jpeg });
     assert.equal(Number(w), width);
   }
+});
+
+test("production trial binds the enabled admin to its own origin and rechecks access after analysis", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { execFileSync } = await import("node:child_process");
+  const jpg = execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=128x128",
+    "-frames:v", "1", "-threads", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"]).toString("base64");
+  const admin = { user: { username: "admin", role: "admin" }, account: { id: "A", username: "admin", accessRole: "admin", accountEnabled: true } };
+  const other = { ...admin, account: { ...admin.account, username: "other" } };
+  const live = "https://marineforest.com.cn", cloud = "https://test.marineforest.com.cn";
+  let reads = 0, checks = 0, calls = 0, revoke = false;
+  const submit = async (config, origin, auth = admin, site = "same-origin") => {
+    const api = createTriageTrial({
+      ...config,
+      sendJson: (_req, res, status, data, headers) => { res.reply = { status, data, headers }; },
+      readBody: async () => { reads++; return JSON.stringify({ ...history, files: [jpg], consent: true }); },
+      revalidate: async () => { checks++; return revoke && checks % 2 === 0 ? other : admin; },
+      prepare: async () => ["clean-frame"],
+      run: async (path, input) => {
+        calls++;
+        assert.equal(path, "/run/fishroom-triage/triage.sock");
+        assert.deepEqual(input, { context: history, frames: ["clean-frame"] });
+        return report();
+      },
+    });
+    const res = new EventEmitter();
+    const req = { auth, method: "POST", headers: { origin, "content-type": "application/json", "sec-fetch-site": site,
+      cookie: "private", "x-forwarded-host": "marineforest.com.cn" } };
+    assert.equal(await api.handle(req, res, new URL("/api/fish-analysis/trial", live)), true);
+    assert.equal(res.reply.headers["Cache-Control"], "private, no-store");
+    return res.reply;
+  };
+  const prod = { production: true };
+  for (const config of [{}, { production: true, cloudTest: true }]) {
+    assert.equal((await submit(config, live)).status, 404);
+    assert.equal(createTriageTrial(config).allowed(admin), false);
+  }
+  for (const origin of [cloud, undefined, "null", "http://marineforest.com.cn", "https://marineforest.com.cn.invalid", "http://127.0.0.1:4173"]) {
+    assert.equal((await submit(prod, origin)).status, 403);
+  }
+  assert.equal((await submit({ cloudTest: true }, live)).status, 403);
+  assert.equal((await submit(prod, live, other)).status, 403);
+  assert.equal((await submit(prod, live, admin, "same-site")).status, 403);
+  assert.deepEqual([reads, checks, calls], [0, 0, 0]);
+  assert.equal((await submit(prod, live)).status, 200);
+  assert.equal((await submit({ cloudTest: true }, cloud)).status, 200);
+  assert.deepEqual([reads, checks, calls], [2, 4, 2]);
+  revoke = true;
+  const denied = await submit(prod, live);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.data.report, undefined);
+  assert.deepEqual([reads, checks, calls], [3, 6, 3]);
 });

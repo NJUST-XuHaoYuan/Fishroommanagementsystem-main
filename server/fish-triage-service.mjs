@@ -1,4 +1,4 @@
-// Isolated cloud-test process. This has no management credentials, shared
+// Isolated per-site process. This has no management credentials, shared
 // database, upload tree, shell tools, user-selectable URL or public listener.
 import { createServer, request } from "node:http";
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";

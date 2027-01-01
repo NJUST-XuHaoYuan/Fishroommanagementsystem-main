@@ -43,20 +43,28 @@ test("cloud ingress has a distinct TLS host and no public-catalog route", async 
   assert.match(nginx, /test\.marineforest\.com\.cn\/fullchain\.pem/);
 });
 
-test("admin fish triage uses a private test socket with no production mount or management credentials", async () => {
+test("admin fish triage isolates both sites and keeps credentials outside management", async () => {
   const read = file => readFile(new URL(file, import.meta.url), "utf8");
-  const [test, trial, image, main, split] = await Promise.all([
+  const [cloud, trial, image, main, split, live] = await Promise.all([
     "./compose.yml", "./triage.yml", "./triage.Dockerfile", "../../docker-compose.yml", "../docker-compose.separated.yml",
+    "../triage.production.yml",
   ].map(read));
-  assert.match(test, /triage-socket:\/run\/fishroom-triage:ro/);
-  assert.equal(test.match(/:\/run\/fishroom-triage/g)?.length, 1);
-  assert.doesNotMatch(test, /TRIAGE_TEST_KEY_FILE|triage-credential/);
-  assert.doesNotMatch(main + split, /fishroom-triage|triage-credential|TRIAGE_TEST_KEY_FILE/);
-  assert.match(trial, /name: fishroom-triage-test/);
-  assert.match(trial, /cap_drop: \[ALL\]/);
-  assert.match(trial, /target: \/run\/triage-credential\s+read_only: true/);
-  assert.match(trial, /create_host_path: false/);
-  assert.doesNotMatch(trial, /ports:|env_file:|POSTGRES|AUTH_SESSION|uploads|dsh-socket|cloud-test-web|network_mode/);
+  assert.doesNotMatch(main, /fishroom-triage|FISHROOM_ADMIN_TRIAGE/);
+  assert.doesNotMatch(main + cloud + split, /TRIAGE_\w+_KEY_FILE|triage-credential/);
+  assert.doesNotMatch(cloud + trial, /fishroom-triage-production|FISHROOM_ADMIN_TRIAGE|TRIAGE_PRODUCTION_KEY_FILE/);
+  assert.doesNotMatch(split + live, /fishroom-triage-test|TRIAGE_TEST_KEY_FILE/);
+  assert.match(split, /FISHROOM_ADMIN_TRIAGE: "production"/);
+  for (const [backend, service, site] of [[cloud, trial, "test"], [split, live, "production"]]) {
+    assert.match(backend, /triage-socket:\/run\/fishroom-triage:ro/);
+    assert.equal(backend.match(/:\/run\/fishroom-triage/g)?.length, 1);
+    assert.match(backend, new RegExp("name: fishroom-triage-" + site));
+    assert.match(service, new RegExp("name: fishroom-triage-" + site));
+    assert.match(service, new RegExp("TRIAGE_" + site.toUpperCase() + "_KEY_FILE"));
+    assert.match(service, /cap_drop: \[ALL\]/);
+    assert.match(service, /target: \/run\/triage-credential\s+read_only: true/);
+    assert.match(service, /create_host_path: false/);
+    assert.doesNotMatch(service, /ports:|env_file:|POSTGRES|AUTH_SESSION|uploads|dsh-socket|cloud-test-web|network_mode/);
+  }
   assert.match(image, /USER node/);
   assert.doesNotMatch(image, /EXPOSE|COPY \. |COPY server\/ /);
 });
