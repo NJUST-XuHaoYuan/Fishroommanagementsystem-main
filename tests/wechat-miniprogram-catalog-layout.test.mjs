@@ -40,14 +40,20 @@ test("catalog groups two-column rows with inset rules and 44px city controls", (
   }
 });
 
-test("the manual's marine fish keeps its full snout at the narrow breakpoint", () => {
-  // In the original plate, the tip lies 142 px from the right at a 442 px scale.
+test("the French angelfish keeps its snout and chin in the marine header", () => {
+  // On the 820 × 1160 cover, the V08 lips start at x=563 and the chin ends near y=192.
   const frames = [...styles.matchAll(/\.major-plate\s*\{[^}]*?\bwidth:\s*([\d.]+)px/g)];
-  const marineWidth = Number(styles.match(/\.engraving\s*\{[^}]*?\bwidth:\s*([\d.]+)px/)[1]);
-  assert.ok(frames.length > 0 && marineWidth > 0);
-  for (const [, width] of frames) {
-    assert.ok(Number(width) - marineWidth * 142 / 442 >= 3, "reserve white space in front of the mouth");
+  const plate = styles.match(/\.engraving\s*\{([^}]+)\}/)[1];
+  const width = Number(plate.match(/\bwidth:\s*([\d.]+)px/)[1]);
+  const height = Number(plate.match(/\bheight:\s*([\d.]+)px/)[1]);
+  const top = Number(plate.match(/\btop:\s*(-?[\d.]+)px/)[1]);
+  const header = Number(styles.match(/\.major-header\s*\{[^}]*?min-height:\s*([\d.]+)px/)[1]);
+  assert.ok(frames.length > 0 && width > 0 && height > 0);
+  for (const [, frameWidth] of frames) {
+    assert.ok(Number(frameWidth) - (820 - 563) * width / 820 >= 5, "reserve white space in front of the mouth");
   }
+  assert.ok(top + 104 * height / 1160 >= 30, "keep the eye below the upper edge");
+  assert.ok(header - (top + 192 * height / 1160) >= 5, "leave room under the chin");
 });
 
 test("the invertebrate heading exposes the coral outline without either neighbouring fish", () => {
@@ -128,6 +134,7 @@ test("the catalog and member login reuse the manual cover with a separate brand 
   assert.match(account, /class="cover-logo" src="\/assets\/brand-logo\.jpg" mode="aspectFit"/);
   const print = await readFile(new URL("../../assets/marine-engraving.jpg", base));
   assert.equal(print.readUInt16BE(0), 0xffd8);
+  assert.ok(print.includes("Marine Forest atlas 005 V08 | Pomacanthus paru | cover"));
   assert.ok(print.length < 170 * 1024, "reserve room for the logo and icons");
   assert.match(template, /src="\/assets\/site-pin\.svg"/);
   const pin = await readFile(new URL("../../assets/site-pin.svg", base), "utf8");

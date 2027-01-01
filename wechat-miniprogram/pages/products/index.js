@@ -23,7 +23,7 @@ const familyArt = Object.assign(Object.create(null), {
   "隆头鱼科": { code: "043", name: "六线龙", frame: "wide" },
   "鰕虎鱼科": { code: "174", name: "林哥虾虎" },
   "拟雀鲷科": { code: "164", name: "紫草莓" },
-  "刺盖鱼科": { code: "026", name: "蓝环神仙" },
+  "刺盖鱼科": { code: "008", name: "皇后神仙", frame: "long" },
   "蓝子鱼科": { code: "076", name: "七彩狐狸", frame: "wide" },
   "鳚科": { code: "219", name: "澳洲西瓜刨" },
   "鼠目鱼科": { code: "031", name: "麒麟鱼" },
