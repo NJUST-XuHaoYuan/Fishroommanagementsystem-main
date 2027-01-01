@@ -442,3 +442,104 @@ test("a second independent photo review can add a different problem, but guesses
   assert.deepEqual(b.possibilities, []);
   assert.match(b.immediate.join(""), /增氧/);
 });
+
+test("a recovery only retires signs of the specified fish, even when the same sign occurs twice", async () => {
+  const before = await chat("左侧黄鱼突眼，有白点，拒食。右侧蓝鱼突眼，有白点，拒食。");
+  assert.equal(before.issues.length, 6);
+  const after = await chat("右侧蓝鱼眼睛恢复正常了，白点消失了，进食正常。", { turns: before.nextTurns });
+  assert.deepEqual(after.issues.map(i => [i.key, i.who]), [
+    ["eye", "左侧黄鱼"], ["spots", "左侧黄鱼"], ["intake", "左侧黄鱼"],
+  ]);
+  assert.ok(after.urgent);
+  const ambiguous = await chat("眼睛恢复了。", { turns: before.nextTurns });
+  assert.equal(ambiguous.issues.filter(i => i.key === "eye").length, 2);
+  const all = await chat("两条鱼都没有白点了。", { turns: before.nextTurns });
+  assert.equal(all.issues.filter(i => i.key === "spots").length, 0);
+  assert.equal(all.issues.length, 4);
+});
+
+test("breathing and feeding remain attached to their own fish; a hypothetical update cannot clear them", async () => {
+  for (const names of [["左侧黄鱼", "右侧蓝鱼"], ["黄吊", "蓝吊"]]) {
+    const [left, right] = names;
+    const before = await chat(left + "突眼，拒食，急喘。" + right + "进食正常，呼吸平稳。");
+    assert.ok(before.urgent);
+    assert.deepEqual(before.issues.map(i => [i.key, i.who]), [
+      ["breathing", left], ["eye", left], ["intake", left],
+    ]);
+    const uncertain = await chat("如果" + left + "呼吸恢复了怎么办？", { turns: before.nextTurns });
+    assert.ok(uncertain.urgent && uncertain.issues.some(i => i.key === "breathing"));
+    const breathing = await chat(left + "呼吸正常了。", { turns: before.nextTurns });
+    assert.ok(breathing.urgent);
+    assert.deepEqual(breathing.issues.map(i => i.key), ["eye", "intake"]);
+    const eating = await chat(left + "能自己吃了。", { turns: breathing.nextTurns });
+    assert.equal(eating.urgent, false);
+    assert.deepEqual(eating.issues.map(i => i.key), ["eye"]);
+  }
+});
+
+test("recovering on one side does not dismiss a different eye, fin or skin location", async () => {
+  for (const description of ["左眼外凸，右眼睛正常了。", "一只眼明显外凸，另一只眼睛好了。", "左眼突出但右眼睛恢复了。"]) {
+    const r = await chat(description);
+    assert.deepEqual(r.issues.map(i => i.key), ["eye"]);
+    assert.ok(r.possibilities.some(p => p.id === "eye"));
+  }
+  const before = await chat("左眼突出、右眼突出，背鳍有缺口、尾鳍有缺口，体侧有白点、尾鳍有白点。");
+  const one = await chat("右眼恢复了，尾鳍缺口好了，尾鳍白点消失了。", { turns: before.nextTurns });
+  assert.deepEqual(one.issues.map(i => i.key), ["eye", "fin", "spots"]);
+  const still = await chat("左眼还没恢复。", { turns: one.nextTurns });
+  assert.ok(still.issues.some(i => i.key === "eye"));
+  const all = await chat("左眼恢复了，背鳍缺口好了，体侧白点消失了。", { turns: still.nextTurns });
+  assert.deepEqual(all.issues, []);
+});
+
+test("a correction scoped to one fish in earlier photos leaves the other fish and its source intact", async () => {
+  const pictures = vision(photo(1, { subject: "左侧黄鱼", profile: "rim" }),
+    photo(2, { subject: "右侧蓝鱼", profile: "rim" }));
+  const first = await chat("看看两条鱼", { count: 2, sweep: pictures, detail: pictures });
+  assert.equal(first.issues.length, 2);
+  const after = await chat("右侧蓝鱼眼睛恢复正常了。", { turns: first.nextTurns });
+  assert.deepEqual(after.issues.map(i => [i.who, i.key, i.sources]), [["左侧黄鱼", "eye", ["第 1 轮图 1"]]]);
+  assert.ok(after.possibilities.some(p => p.id === "eye"));
+});
+
+test("changing either patient's sign leaves the other patient's evidence intact in both orders", async () => {
+  for (const [symptom, recovered, key] of [
+    ["急喘", "呼吸恢复了", "breathing"], ["突眼", "眼睛好了", "eye"], ["拒食", "能自己吃了", "intake"],
+    ["有白点", "白点没了", "spots"], ["尾鳍有缺口", "尾鳍恢复了", "fin"], ["失衡", "游姿正常了", "balance"],
+  ]) {
+    for (const [a, b] of [["左侧黄鱼", "右侧蓝鱼"], ["右侧蓝鱼", "左侧黄鱼"]]) {
+      const before = await chat(a + symptom + "，" + b + symptom + "。");
+      for (const [target, other] of [[a, b], [b, a]]) {
+        const after = await chat(target[0] + "边那条" + recovered + "。", { turns: before.nextTurns });
+        assert.deepEqual(after.issues.map(i => [i.who, i.key]), [[other, key]]);
+      }
+    }
+  }
+  const mixed = await chat("这条鱼眼睛突出呼吸正常了，尾鳍有缺口。");
+  assert.deepEqual(mixed.issues.map(i => i.key), ["eye", "fin"]);
+});
+
+test("ambiguous recovery gets a neutral clarification, then accepts just the affected fish or both", async () => {
+  const first = await chat("左侧黄鱼突眼，右侧蓝鱼突眼。");
+  const ambiguous = await chat("眼睛恢复正常了。", { turns: first.nextTurns,
+    result: { reply: "黄鱼的眼睛好了。", question: "右边蓝鱼呢？" } });
+  assert.ok(ambiguous.issues.every(i => i.possible));
+  assert.doesNotMatch(ambiguous.answer, /黄鱼|蓝鱼/);
+  assert.match(ambiguous.question, /左侧黄鱼、右侧蓝鱼.*哪一条/);
+  for (const [reply, still] of [["右边那条", "左侧黄鱼"], ["是左侧黄鱼。", "右侧蓝鱼"], ["两条都", ""]]) {
+    const clarified = await chat(reply, { turns: ambiguous.nextTurns });
+    assert.deepEqual(clarified.issues.map(i => i.who), still ? [still] : []);
+    assert.equal(clarified.nextTurns.at(-1).user, reply);
+    assert.equal(clarified.nextTurns.at(-1).pending, undefined);
+    const later = await chat("那现在还要观察什么？", { turns: clarified.nextTurns });
+    assert.deepEqual(later.issues.map(i => i.who), still ? [still] : []);
+  }
+  const current = await chat("右侧蓝鱼正常吃了，左侧黄鱼还有突眼。", { turns: first.nextTurns });
+  assert.equal(current.nextTurns.at(-1).pending, undefined);
+});
+
+test("unsupported observations are removed without losing independent intake evidence in the next sentence", async () => {
+  const r = await chat("黄吊今天不吃食。", { result: { reply: "白便也会伴随食欲变化。黄吊今天不吃食，先看它会不会追食和吞咽。" } });
+  assert.match(r.answer, /吞咽/);
+  assert.doesNotMatch(r.answer, /白便/);
+});

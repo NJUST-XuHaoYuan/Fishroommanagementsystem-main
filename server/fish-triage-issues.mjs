@@ -45,7 +45,7 @@ const signs = [
 const changed = [
   ["spots", /白点|白色颗粒|小白粒|盐粒/],
   ["wound", /红斑|血斑|伤口|擦伤|破皮|掉鳞|溃疡/],
-  ["fin", /烂鳍|烂尾|(?:鳍|尾巴|尾部).{0,5}(?:缺口|破损|缺损|撕裂|开裂|破了)/],
+  ["fin", /烂鳍|烂尾|(?:鳍|尾巴|尾部).{0,5}(?:缺口|破损|缺损|撕裂|开裂|破了)|(?:背|尾|胸|臀|腹)鳍(?=(?:已经|也|都|已)?(?:好了|恢复(?:正常|了)))/],
   ["weight", /消瘦|变瘦|缩腹/],
   ["film", /白膜|黏液|粘液|脱膜|脱皮/],
   ["gut", /白便|拖便/],
@@ -57,7 +57,7 @@ export function resolvedSigns(text) {
     const match = text.match(re);
     if (!match) continue;
     if (/(?:没有|没了|没发现|不存在|看错了?|不是|未见|并无|不再有)(?:明显的?|真的|任何|再|看到|新的)?$/.test(text.slice(0, match.index)) ||
-        /^(?:已经|也|都|现在|其实|完全|已|只是|确认|看清了|是){0,4}(?:消失|不见了|没了|恢复正常|好了|痊愈|看错|误判|(?:缸壁|鱼缸|玻璃|水面|灯光|镜头|灯|水中)?(?:的|上|上的)?(?:反光|气泡|脏东西|污渍)|原有花纹|正常花纹)/.test(text.slice(match.index + match[0].length)) ||
+        /^(?:已经|也|都|现在|其实|完全|已|只是|确认|看清了|是){0,4}(?:消失|不见了|看不见了|没了|恢复正常|恢复了|好了|痊愈|看错|误判|(?:缸壁|鱼缸|玻璃|水面|灯光|镜头|灯|水中)?(?:的|上|上的)?(?:反光|气泡|脏东西|污渍)|原有花纹|正常花纹)/.test(text.slice(match.index + match[0].length)) ||
         key === "fin" && /鳍.{0,2}(?:其实|并)?(?:没有|没|无)缺口/.test(match[0])) cleared.push(key);
   }
   return cleared;
@@ -85,10 +85,76 @@ const positive = (part, re) => {
 };
 export const subject = part => part.match(/(?:左侧|右侧|左边|右边|前方|后方|前景|背景|上方|下方|远处|旁边|中央|中间|另[一1]条|第[一二三四1-4]条)(?:的|那条|这条|一条|另有一条)?(?:[红橙黄蓝紫白黑灰绿大小条斑纹色小丑神仙]{0,6})鱼/)?.[0] || "";
 
+// The same sign can affect different fish, different fins or just one eye.
+// A recovery of the right eye must not dismiss the left eye. An unspecified
+// recovery in a group is not evidence that every fish has recovered.
+const eyeSide = /(?:另(?:外)?一|一|[左右])(?:侧|只|边)?(?:的)?眼/;
+const finSite = /(?:[左右](?:侧|边)?)?(?:背|尾|胸|腹|臀)鳍|尾巴/;
+function site(key, text) {
+  if (key === "eye") return text.match(eyeSide)?.[0].replace(/外|侧|只|边|的/g, "") || "";
+  if (["breathing","balance","intake","assisted"].includes(key)) return "";
+  return text.match(finSite)?.[0].replace("尾巴", "尾鳍").replace(/侧|边/g, "") ||
+    text.match(/头顶|头部|体侧|腹部|背部|尾柄/)?.[0] || "";
+}
+export const together = /(?:(?:这|那)?(?:两条|三条|几条)(?:鱼)?.{0,6}都|这些鱼|所有鱼|全部的?鱼|全缸|同缸的鱼都|它们都)/;
+const sideOnly = /[左右](?:边|侧)(?:的)?(?:那条|这条)鱼?/;
+const namedFish = /(?:粉蓝|黄金|黄|蓝|紫|鸡心|天狗)吊|皇后(?:神仙鱼?)?|法国神仙鱼?|公子小丑鱼?|小丑鱼/;
+export const reference = text => subject(text) || text.match(namedFish)?.[0] || text.match(sideOnly)?.[0] || "";
+
+export function corrections(parts, past, updates) {
+  const names = new Set([...parts.map(p => p.who), ...past.flatMap(r => [
+    reference(r.subject || ""), ...(r.signs || []).map(reference),
+  ])].filter(Boolean));
+  const group = names.size > 1 || [...names].some(n => /另[一1]条|第[二三四234]条/.test(n));
+  const changes = new Map();
+  const keys = ["eye","breathing","balance","intake","assisted", ...changed.map(([k]) => k)];
+  const id = (key, who, place) => key + "|" + who + "|" + place;
+  const aliases = new Map();
+  for (const side of ["左", "右"]) {
+    const matches = [...names].filter(n => n.startsWith(side) && !sideOnly.test(n));
+    if (matches.length === 1) aliases.set(side, matches[0]);
+  }
+  const identity = who => group ? (sideOnly.test(who) && aliases.get(who[0]) || who) : "*";
+  for (const [i, { text, who, turn }] of parts.entries()) {
+    const target = together.test(text) ? "*" : identity(who);
+    for (const key of updates(text)) changes.set(id(key, target, site(key, text)), { i, turn });
+  }
+  // Indexed lookups also bound work for messages with many short clauses.
+  return (text, who, after) => {
+    const cleared = new Set();
+    if (!changes.size) return cleared;
+    for (const key of keys) {
+      const place = site(key, text);
+      const applies = owner => {
+        const all = changes.get(id(key, owner, ""));
+        const local = place && changes.get(id(key, owner, place));
+        return all && after(all) || local && after(local);
+      };
+      if (applies("*") || applies(identity(who))) cleared.add(key);
+    }
+    return cleared;
+  };
+}
+
+export function clauses(text, turn) {
+  return text.split(/[。！!；;\n]|(?<=[？?])/).flatMap(sentence => {
+    let who = "";
+    return sentence.split(/[，,]|但是|不过|但(?:现在)?|而(?=左|右|另|第)|、(?=左|右|另|第|[背尾胸腹臀]鳍)/)
+      .map(chunk => {
+        const part = chunk.trim();
+        const label = reference(part);
+        who = label || who;
+        return { turn, text: part, who, inherited: !label && !!who };
+      }).filter(p => p.text);
+  });
+}
+
 // Use only the original grounded evidence. Never create a finding from the
 // model's choice of a treatment, its own paraphrase or an earlier suggestion.
 export function collectIssues(facts, records) {
   const bySign = new Map();
+  const named = new Set(facts.symptoms.split(/[，,。；;、]/).map(reference).filter(Boolean));
+  const whoIn = named.size > 1 ? reference : subject;
   const note = (key, source, possible, who = "") => {
     const id = who ? key + "-" + who : key;
     if (!bySign.has(id)) bySign.set(id, { key, who, sources: [], possible: true });
@@ -100,7 +166,7 @@ export function collectIssues(facts, records) {
     for (const sentence of text.split(/[。；;！？!?\n]/)) {
       let who = "";
       for (const part of sentence.split(/[，,、]|但是|不过|并且/)) {
-        who = subject(part) || who;
+        who = whoIn(part) || who;
         if (!part || /白点病药|白点药|照明反光|原有花纹/.test(part)) continue;
         const cleared = resolvedSigns(part);
         for (const [key, , re] of signs) {
@@ -141,7 +207,7 @@ export function linkIssues(issues, possibilities, urgent) {
     if (urgent && issue.key === "intake") check = "先核实此前能否自主吞咽。紧急情况未稳定前不要试喂或强灌。";
     const ids = possibilities.filter(p => {
       if (!cards.includes(p.id)) return false;
-      const owner = subject(p.basis);
+      const owner = reference(p.basis);
       if (issue.who && owner && owner !== issue.who) return false;
       // An eye and an oral wound can both be injuries. Do not attach one
       // patient's treatment to another simply because the category matches.
