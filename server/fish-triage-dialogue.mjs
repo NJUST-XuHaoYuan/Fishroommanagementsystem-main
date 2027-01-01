@@ -40,7 +40,7 @@ export function surveyInstructions(eyeRules, count, timeline) {
 }
 
 const diagnosis = /确诊|诊断为|患有|感染了|白点病|气泡病|白膜病|寄生虫|细菌感染|卵圆鞭毛虫|布鲁克林虫|缺氧|中毒|水质差|(?:(?:呼吸|开合).{0,6})?\d+\s*次/;
-const dynamic = /急喘|呼吸|喘气|浮头|甩头|游动|游速|蹭缸|擦身|追咬|反复|拒食|进食|食欲|摄食|翻滚|连续|持续|挣扎|不停|快速开合/;
+const dynamic = /急喘|呼吸|喘气|浮头|甩头|游动|游速|蹭缸|擦身|追咬|反复|拒食|进食|食欲|摄食|翻滚|持续|挣扎|不停|快速开合|摆动|摇摆|摆尾|连续(?:开合|冲撞|翻转|侧倾|甩动|上浮|张口)/;
 const redFlag = /缺口|破损|撕裂|溃[疡烂]|充血|出血|红斑|擦伤|伤口|白点|成片白|白色颗粒|小白粒|粉末|棉絮|异物|附着物|突出物|圆柱[状形]|附有|贴附|消瘦|腹部膨|鱼体翻|倒游|失衡|追咬|鳍.{0,5}(?:发红|残缺|开裂|卷曲)|掉鳞|鳞片.{0,3}翘|肿胀|白膜|凹陷|不对称|无法闭合/;
 function notable(text) {
   return typeof text === "string" && text.split(/[。；，,;]/).some(part =>
@@ -54,7 +54,7 @@ function repeatedFinding(candidate, findings) {
   const features = text => text.split(/[，,。；;]/).filter(notable).map(s => {
     const key = s.replace(/(?:附近|可见|可以看到|有一枚|有一处|有一个|有一根|有)/g, "")
       .replace(/圆柱[形状](?:标记物?|物体?|标签)?/g, "圆柱体").trim();
-    if (/背(?:部|侧|鳍)/.test(key) && /白色.{0,4}(?:圆柱|标签|标记物)/.test(key) &&
+    if (/背(?:部|侧|鳍|刺|棘)/.test(key) && /白色.{0,4}(?:圆柱|标签|标记物)/.test(key) &&
         !/多枚|[两二三四]个|[两二三四]枚|血|伤|点|溃|破|裂|缺/.test(key)) return "背部白色圆柱或标签";
     return key;
   });
@@ -74,7 +74,10 @@ function regionDetail(value, name, timeline, line) {
   let text;
   try { text = line(value.note, 140); } catch { return; }
   if (diagnosis.test(text) || /食欲|进食|摄食|频率|每分钟|传播|已经死亡|一定|肯定/.test(text)) return;
-  if (name !== "motion" && !notable(text) && /模糊|看不清|不清晰|未见明确|未见明显|无法辨|无法判|轮廓不完整|细节不足/.test(text) &&
+  // A continuous edge is a shape, not a sequence. A clearly visible normal
+  // area belongs in the expandable notes, not in the list of blind spots.
+  if (name !== "motion" && !notable(text) && (/模糊|看不清|不清晰|无法辨|无法判|轮廓不完整|细节不足/.test(text) ||
+      value.level === "possible" && /未见明确|未见明显|遮挡|细节受限/.test(text)) &&
       !/疑似|可疑|可能有|似乎|一处|明显.{1,4}比|点状|斑块|颗粒状/.test(text)) return;
   const frames = timeline.length && Array.isArray(value.frames) ? [...new Set(value.frames)] : [];
   if (timeline.length && (!frames.length || frames.length > timeline.length ||
@@ -183,7 +186,7 @@ export function readSurvey(raw, count, timeline, readPhotos, line, detail) {
     const eyeTime = clip && Number.isInteger(eyeFrame) && eyeFrame > 0 && eyeFrame <= timeline.length ?
       stamp(timeline[eyeFrame - 1]) : "";
     const source = clip ? "视频" : "图 " + record.photo;
-    const ref = eyeTime ? source + "约 " + eyeTime : source;
+    const ref = eyeTime ? source + "（眼部参照帧约 " + eyeTime + "）" : source;
     // A cut or a second fish can put the eye and the initial overview on
     // different subjects. Keep the identifying detail from the cited frame.
     const anchor = eyeTime && inspected[eyeFrame - 1]?.finding?.split(/[，,。；;]/)[0];
@@ -193,10 +196,10 @@ export function readSurvey(raw, count, timeline, readPhotos, line, detail) {
       "眼部参照帧（约 " + eyeTime + "）：" + subject + "。" + record.finding : record.finding;
     if (diagnosis.test(overview)) invalid();
     scans.push({ source, overview, eyeTime, findings, visible, unseen, incomplete: !inspected.length });
-    return { ...record, ref, finding: overview,
+    return { ...record, ref, finding: overview, ...(clip ? { sampledMilliseconds: timeline } : {}),
       signs: findings.map(d => (d.at ? d.at + " " : "") + d.region + " · " + (d.level === "possible" ? "待核实：" : "") + d.text),
       seen: findings.filter(d => d.level === "seen").map(d => d.text),
-      visible: visible.map(d => d.region + " " + d.text), unseen };
+      visible: visible.map(d => (d.at ? d.at + " " : "") + d.region + " " + d.text), unseen };
   });
   return { quality: photos.quality, records, scans };
 }
@@ -279,7 +282,8 @@ export function dialogueContext(context, dialogue, survey) {
   const turns = changed ? [] : dialogue.turns;
   const seq = (dialogue.turns.at(-1)?.seq || 0) + 1;
   const active = activeEvidence(turns, message, survey.records);
-  const detail = r => ({ source: r.ref, observation: r.finding, otherFindings: r.signs, visible: r.visible, unseen: r.unseen });
+  const detail = r => ({ source: r.ref, observation: r.finding, otherFindings: r.signs, visible: r.visible,
+    unseen: r.unseen, sampledMilliseconds: r.sampledMilliseconds });
   const evidence = {
     current: message, kind,
     previous: turns.map(({ seq, user, assistant, question, topics }) => ({ seq, user, assistant, question, topics })),

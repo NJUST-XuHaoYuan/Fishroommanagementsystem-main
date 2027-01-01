@@ -107,6 +107,11 @@ test("a late close-up is attributed to its own frame and real time, motion needs
   row.areas.motion.frames = [2, 5];
   const valid = await chat("", options);
   assert.ok(valid.scans[0].findings.some(f => f.region === "前后动作" && f.at === "0.52 秒、2.02 秒"));
+  const calls = [];
+  await chat("刚才视频是哪一秒？", { turns: valid.nextTurns, calls });
+  const earlier = calls[0].evidence.earlierMedia[0];
+  assert.deepEqual(earlier.sampledMilliseconds, timeline);
+  assert.match(earlier.source, /眼部参照帧约 2.51 秒/);
   detail.observations[2].surface = "cloudy";
   const further = await chat("", options);
   assert.match(further.scans[0].overview, /疑似突眼/);
@@ -274,7 +279,7 @@ test("two inspections of one object do not become three findings or hide a diffe
     fins: { level: "seen", note: "后方鱼背鳍基部附近有一枚白色圆柱状物。" },
     gills: { level: "out", note: "鳃盖局部被挡住。" },
   } }));
-  const detail = vision(photo(1, { finding: "可见口部、鳃盖和体表，背鳍基部附近有一枚白色圆柱形标记。" }));
+  const detail = vision(photo(1, { finding: "可见口部、鳃盖和体表，背刺附近有一枚白色圆柱形标记。" }));
   const result = { reply: "看不到口颌和鳃盖，不能确认摄食。", question: "这张照片里有没有在吃东西？" };
   const first = await chat("它想吃吗？", { count: 1, sweep: { quality: "limited", ...sweep.observations[0] }, detail, result });
   assert.equal(first.scans[0].findings.length, 2);
@@ -285,4 +290,18 @@ test("two inspections of one object do not become three findings or hide a diffe
   const extra = await chat("", { count: 1, sweep, detail });
   assert.equal(extra.scans[0].findings.length, 3);
   assert.equal(extra.scans[0].findings[2].text, "尾柄有两处擦伤。");
+});
+
+test("continuous outlines and visible normal markings on a still are distinct from a sequence of actions", async () => {
+  const row = photo(1, { areas: {
+    gills: { level: "ok", note: "可见鳃盖边缘连续，未见明显异常。" },
+    skin: { level: "ok", note: "体侧蓝黄条纹连续，未见明确的红斑或溃损。" },
+    mouth: { level: "possible", note: "吻端被遮挡，未见明显损伤。" },
+    fins: { level: "seen", note: "尾鳍连续摆动。" },
+  } });
+  const still = await chat("想吃东西吗？", { count: 1, sweep: vision(row), detail: vision(photo()) });
+  assert.deepEqual(still.scans[0].visible.map(f => f.region), ["鳃盖", "体表与鳞片"]);
+  assert.ok(!still.scans[0].unseen.includes("鳃盖"));
+  assert.ok(still.scans[0].unseen.includes("口鼻与颌部"));
+  assert.equal(still.scans[0].findings.length, 0);
 });
