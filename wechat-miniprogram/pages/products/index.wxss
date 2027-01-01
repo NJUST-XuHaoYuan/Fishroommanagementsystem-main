@@ -2,10 +2,11 @@
 .products-page .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .product-tools { background: var(--surface); padding: 0 var(--gutter) 15px; }
 .category-band {
+  --portrait-height: 100px;
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 100px;
+  min-height: var(--portrait-height);
   margin: 0 calc(0px - var(--gutter)) 13px;
   padding: 10px var(--gutter);
   color: var(--engraving);
@@ -25,20 +26,20 @@
 .category-count { font-size: 30px; font-weight: 600; line-height: 39px; overflow-wrap: anywhere; }
 .category-band.illustrated { padding-right: 50%; }
 
-/* The white margin belongs to the print and should meet the white header. */
+/* Scale the print with the header, never with the screen width. */
 .category-engraving {
   position: absolute;
   top: 0;
   right: 0;
   display: block;
-  width: 49%;
-  max-width: 196px;
+  width: calc(var(--portrait-height) * 1.38);
+  max-width: 49%;
   height: 100%;
-  max-height: 100px;
+  max-height: var(--portrait-height);
   pointer-events: none;
 }
-/* The snouts of these portraits extend below the central crop. */
-.full-height .category-engraving { max-width: 138px; }
+.category-band.wide .category-engraving { width: calc(var(--portrait-height) * 1.54); }
+.category-band.long .category-engraving { width: calc(var(--portrait-height) * 1.70); }
 .product-head {
   display: flex;
   justify-content: space-between;
@@ -58,6 +59,5 @@
 @media (max-width: 359px) {
   .category-site { font-size: 13px; }
   .category-count { font-size: 27px; }
-  .category-band { min-height: 90px; }
-  .full-height .category-engraving { max-width: 124px; }
+  .category-band { --portrait-height: 90px; }
 }

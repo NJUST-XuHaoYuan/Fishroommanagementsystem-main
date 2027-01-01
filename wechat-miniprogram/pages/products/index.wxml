@@ -24,7 +24,7 @@
 
     <view wx:else>
       <view class="product-tools">
-        <view class="category-band {{categoryInfo.plate ? 'illustrated' : ''}} {{categoryInfo.plate.fullHeight ? 'full-height' : ''}}">
+        <view class="category-band {{categoryInfo.plate ? 'illustrated' : ''}} {{categoryInfo.plate.frame || ''}}">
           <image
             wx:if="{{categoryInfo.plate}}"
             class="category-engraving"

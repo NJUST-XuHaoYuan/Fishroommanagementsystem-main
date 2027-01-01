@@ -89,14 +89,49 @@ test("family portraits meet the right edge without an inset box or a blue compos
   assert.match(template, /aria-label="{{categoryInfo\.label}}代表图，{{categoryInfo\.plate\.name}}"/);
 });
 
-test("the emperor angelfish keeps its full portrait in both family entries without changing the tang crop", () => {
+function jpegRatio(bytes) {
+  // Read the frame size from either a baseline (SOF0) or a progressive (SOF2) export.
+  for (let offset = 2; offset + 9 < bytes.length; ) {
+    const marker = bytes.readUInt16BE(offset);
+    if (marker === 0xffc0 || marker === 0xffc2) {
+      return bytes.readUInt16BE(offset + 7) / bytes.readUInt16BE(offset + 5);
+    }
+    if (marker === 0xffda) break;
+    offset += 2 + bytes.readUInt16BE(offset + 2);
+  }
+  assert.fail("Missing JPEG dimensions");
+}
+
+test("every family frame follows its exported aspect ratio across phone widths", async () => {
+  const page = productPage();
+  const styles = await read("pages/products/index.wxss");
+  const template = await read("pages/products/index.wxml");
+  assert.match(template, /categoryInfo\.plate\.frame/);
+  const widths = { normal: 1.38, wide: 1.54, long: 1.70 };
+  for (const [frame, ratio] of Object.entries(widths)) {
+    const selector = frame === "normal" ? ".category-engraving" : ".category-band." + frame + " .category-engraving";
+    const block = styles.split(selector + " {")[1]?.split("}")[0] || "";
+    assert.equal(Number(block.match(/width:\s*calc\(var\(--portrait-height\)\s*\*\s*([\d.]+)\)/)?.[1]), ratio, frame);
+  }
+  for (const [family, code] of subjects) {
+    const { frame = "normal" } = select(page, family);
+    const ratio = widths[frame];
+    const bytes = await readFile(new URL("assets/families/" + code + ".jpg", root));
+    const natural = jpegRatio(bytes);
+    assert.ok(Math.abs(natural / ratio - 1) < .008, family + " would be cropped");
+    assert.ok(90 * ratio <= 320 * .49 && 100 * ratio <= 360 * .49, family + " exceeds the illustration area");
+  }
+});
+
+test("family aliases preserve the angelfish crop and the longer triggerfish profile", () => {
   const page = productPage();
   for (const label of ["刺盖鱼科", "神仙鱼科"]) {
     const plate = select(page, label);
     assert.equal(plate.code, "008");
-    assert.equal(plate.fullHeight, true);
+    assert.equal(plate.frame, undefined);
   }
-  assert.ok(!select(page, "刺尾鱼科").fullHeight);
+  assert.equal(select(page, "刺尾鱼科").frame, "wide");
+  assert.equal(select(page, "炮弹鱼科").frame, "long");
 });
 
 test("similar names, aliases, category changes and non-fish entries never inherit a previous plate", () => {
