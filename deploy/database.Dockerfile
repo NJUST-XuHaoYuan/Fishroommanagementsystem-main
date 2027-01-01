@@ -2,6 +2,7 @@ FROM node:22-alpine@sha256:8ea2348b068a9544dae7317b4f3aafcdc032df1647bb7d768a05a
 ARG RELEASE_REVISION
 RUN --mount=type=bind,target=/tmp/release node /tmp/release/scripts/property-report.mjs "$RELEASE_REVISION" production
 COPY deploy/db-init/001-init.sql /checked/001-init.sql
+RUN --mount=type=bind,target=/tmp/release node /tmp/release/deploy/prepare-image-sources.mjs /checked/001-init.sql
 
 FROM postgres:17-alpine@sha256:c7526c0f6c3f30260a563d7bcf8ad778effac59a44f8ffa86678c35418338609
 

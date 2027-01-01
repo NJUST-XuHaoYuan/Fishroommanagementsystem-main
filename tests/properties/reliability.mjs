@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { prepareImageSources } from "../../deploy/prepare-image-sources.mjs";
 import { property } from "./check.mjs";
 import { verifyBuildReports } from "../../scripts/property-report.mjs";
 import { orderMutationResponse } from "../../server/order-mutation-delta.mjs";
@@ -129,7 +133,7 @@ property("U06", "视频分段预览保留实际字节范围，拒绝逆序和多
   });
 
 property("U07", "打包和目标环境必须分别通过同版本的完整属性测试，部分执行、换包或错用环境均阻断",
-  ({ int, pick }) => [int(71, 500), int(196, 2000), pick(["cloud-test", "production"])],
+  ({ int, pick }) => [int(72, 500), int(199, 2000), pick(["cloud-test", "production"])],
   ([properties, fixed, target]) => {
     const revision = "a".repeat(40);
     const tests = properties + 5;
@@ -152,4 +156,35 @@ property("U07", "打包和目标环境必须分别通过同版本的完整属性
       assert.throws(() => verifyBuildReports(manifest, { ...check, ...patch }, revision, target));
       assert.throws(() => verifyBuildReports({ ...manifest, propertyTests: { ...source, ...patch } }, check, revision, target));
     }
-  }, [[71, 196, "cloud-test"], [72, 197, "production"]]);
+  }, [[72, 199, "cloud-test"], [73, 200, "production"]]);
+
+property("U08", "严格解包权限下普通用户可读取镜像内源码与初始化文件，不能写入或越过链接改动外部文件",
+  ({ int }) => int(0, 0o077), mask => {
+    const root = mkdtempSync(join(tmpdir(), "fishroom-image-mode-"));
+    try {
+      const service = join(root, "service");
+      const nested = join(service, "skills");
+      const source = join(nested, "sample.mjs");
+      const sql = join(root, "init.sql");
+      const other = join(root, "outside");
+      mkdirSync(nested, { recursive: true });
+      for (const path of [service, nested]) chmodSync(path, 0o777 & ~mask);
+      for (const path of [source, sql, other]) {
+        writeFileSync(path, "fixture");
+        chmodSync(path, 0o666 & ~mask);
+      }
+      prepareImageSources(service);
+      prepareImageSources(sql);
+      const mode = path => statSync(path).mode & 0o777;
+      for (const path of [service, nested]) assert.equal(mode(path), 0o755);
+      for (const path of [source, sql]) {
+        assert.equal(mode(path), 0o644);
+        assert.equal(readFileSync(path, "utf8"), "fixture");
+      }
+      symlinkSync(other, join(service, "link"));
+      assert.throws(() => prepareImageSources(service), /普通文件/);
+      assert.equal(mode(other), 0o666 & ~mask);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, [0o077, 0o022, 0]);

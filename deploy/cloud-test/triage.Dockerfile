@@ -11,6 +11,7 @@ COPY server/skills/marine-fish-triage/ ./skills/marine-fish-triage/
 COPY server/fish-identification.mjs ./
 COPY server/skills/marine-fish-id/ ./skills/marine-fish-id/
 ENV NODE_ENV=production NODE_OPTIONS=--max-old-space-size=128
+RUN --mount=type=bind,target=/tmp/release node /tmp/release/deploy/prepare-image-sources.mjs /srv/triage
 USER node
 RUN node --check fish-triage-service.mjs && node -e "import('./fish-triage-skill.mjs')"
 HEALTHCHECK --interval=20s --timeout=5s --start-period=6s --retries=3 \

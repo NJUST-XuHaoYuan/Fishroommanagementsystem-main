@@ -16,7 +16,7 @@ export function assertPropertyReport(report, revision, target) {
   // Floors protect the original regression set without limiting later additions.
   if (status !== "passed" || seed !== releaseSeed ||
       ![properties, generated, fixed, tests].every(Number.isSafeInteger) ||
-      properties < 71 || generated !== properties * releaseRuns || fixed < 196 ||
+      properties < 72 || generated !== properties * releaseRuns || fixed < 199 ||
       tests < properties + 5 || pass !== tests || fail !== 0 || skipped !== 0 || cancelled !== 0 || todo !== 0 ||
       typeof checkedAt !== "string" || !Number.isFinite(Date.parse(checkedAt))) {
     throw new Error("属性测试未完整通过，禁止发布");

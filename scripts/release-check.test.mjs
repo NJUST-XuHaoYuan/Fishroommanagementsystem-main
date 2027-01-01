@@ -12,20 +12,20 @@ import { verifyBuildReports } from "./property-report.mjs";
 const exec = promisify(execFile);
 const revision = "a".repeat(40);
 const tap = [
-  ...Array.from({ length: 71 }, (_, i) => `ok ${i + 1} - X${i + 1} 测试属性`),
-  ...Array.from({ length: 5 }, (_, i) => `ok ${72 + i} - 核对${i}`),
-  "# seed=20270101 properties=71 generated=7100 fixed=196",
-  "1..76", "# tests 76", "# suites 0", "# pass 76", "# fail 0", "# cancelled 0", "# skipped 0", "# todo 0",
+  ...Array.from({ length: 72 }, (_, i) => `ok ${i + 1} - X${i + 1} 测试属性`),
+  ...Array.from({ length: 5 }, (_, i) => `ok ${73 + i} - 核对${i}`),
+  "# seed=20270101 properties=72 generated=7200 fixed=199",
+  "1..77", "# tests 77", "# suites 0", "# pass 77", "# fail 0", "# cancelled 0", "# skipped 0", "# todo 0",
 ].join("\n");
 
 test("发版检查须有唯一完整报告，测试为零、过滤、重复、跳过或减少样例都不能放行", () => {
   const check = output => reportFromTap(output, revision, "source");
-  assert.equal(check(tap).generated, 7100);
+  assert.equal(check(tap).generated, 7200);
   for (const invalid of [
-    "", tap + "\n" + tap, tap.replace("tests 76", "tests 0"), tap.replace("ok 1 - X1 ", "ok 1 - X2 "),
+    "", tap + "\n" + tap, tap.replace("tests 77", "tests 0"), tap.replace("ok 1 - X1 ", "ok 1 - X2 "),
     tap.replace("ok 1 - X1 ", "ok 1 - "), tap.replace(/^ok 1 .*\n/, ""),
-    tap.replace("7100", "7099"), tap.replace("196", "195"), tap.replace("20270101", "1"),
-    tap.replace("pass 76", "pass 75"), tap.replace("fail 0", "fail 1"),
+    tap.replace("7200", "7199"), tap.replace("199", "198"), tap.replace("20270101", "1"),
+    tap.replace("pass 77", "pass 76"), tap.replace("fail 0", "fail 1"),
     tap.replace("cancelled 0", "cancelled 1"), tap.replace("todo 0", "todo 1"),
     tap.replace("skipped 0", "skipped 1"), tap.replace(/^# seed=.*$/m, ""),
   ]) assert.throws(() => check(invalid), /禁止发布/);
@@ -78,10 +78,10 @@ test("直接调用打包脚本也执行属性测试，失败、空跑、未提�
   await writeFile(entry, "");
   await blocked(/未提交/);
   await fixture(`import { writeFileSync } from "node:fs";
-    for (let i = 1; i <= 71; i++) test("X" + i + " 示例", () => {});
+    for (let i = 1; i <= 72; i++) test("X" + i + " 示例", () => {});
     for (let i = 1; i <= 4; i++) test("检查" + i, () => {});
     test("核对", t => {
-      t.diagnostic("seed=20270101 properties=71 generated=7100 fixed=196");
+      t.diagnostic("seed=20270101 properties=72 generated=7200 fixed=199");
       writeFileSync("changed-during-test", "changed");
     });`);
   await blocked(/未提交/);
@@ -95,6 +95,11 @@ test("云测和生产的构建入口校验对应环境，受限上下文包含�
     const arg = cloud && role !== "cloud-test/triage" ? "TEST_RELEASE_REVISION" : "RELEASE_REVISION";
     assert((await read(file)).includes('node /tmp/release/scripts/property-report.mjs "$' + arg + '" ' +
       (cloud ? "cloud-test" : "production")), file);
+    if (role === "database" || role === "cloud-test/triage") {
+      const path = cloud ? "/srv/triage" : "/checked/001-init.sql";
+      assert((await read(file)).includes("node /tmp/release/deploy/prepare-image-sources.mjs " + path));
+      if (cloud) assert((await read(file + ".dockerignore")).includes("!deploy/prepare-image-sources.mjs"));
+    }
     if (!cloud) continue;
     const allowed = (await read(file + ".dockerignore")).split("\n");
     for (const item of ["RELEASE_MANIFEST.json", "RELEASE_CHECK.json", "scripts/property-report.mjs"]) {

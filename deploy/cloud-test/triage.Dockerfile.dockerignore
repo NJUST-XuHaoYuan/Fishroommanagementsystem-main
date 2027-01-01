@@ -19,3 +19,4 @@
 !RELEASE_CHECK.json
 !scripts/
 !scripts/property-report.mjs
+!deploy/prepare-image-sources.mjs
