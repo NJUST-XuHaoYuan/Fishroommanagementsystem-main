@@ -7,15 +7,24 @@ import { analyzeTriage, triageVersion } from "./fish-triage-skill.mjs";
 
 const socketPath = "/run/fishroom-triage/triage.sock";
 const keyPath = "/run/triage-credential";
-const maxBody = 4400000; // three re-encoded JPEGs, <= 1 MiB each, plus JSON
-function validInput({ context, frames }) {
+const maxBody = 12 * 1024 * 1024; // up to eight 1 MiB JPEGs as base64, plus bounded dialogue
+function validInput({ context, frames, dialogue }) {
   if (!context || typeof context !== "object" || Array.isArray(context) ||
-      !Array.isArray(frames) || frames.length < 1 || frames.length > 3 ||
+      !Array.isArray(frames) || frames.length > 8 ||
       !frames.every(frame => typeof frame === "string" && frame.length <= 1398104 &&
         frame.startsWith("/9j/") && /^[a-zA-Z0-9+/]+=*$/.test(frame))) return false;
-  const limits = { species: 36, symptoms: 800, water: 240, changes: 240 };
-  return Object.keys(context).length === 4 && Object.entries(limits).every(([name, size]) =>
-    typeof context[name] === "string" && context[name].length <= size) && context.symptoms.trim().length >= 2;
+  const limits = { species: 36, symptoms: dialogue ? 1200 : 800, water: 240, changes: 240 };
+  if (Object.keys(context).length !== 4 || !Object.entries(limits).every(([name, size]) =>
+    typeof context[name] === "string" && context[name].length <= size)) return false;
+  if (!dialogue) return frames.length > 0 && frames.length <= 3 && context.symptoms.trim().length >= 2;
+  const { kind, turns, timeline } = dialogue;
+  if (Object.keys(dialogue).length !== 3 || !Array.isArray(turns) || turns.length > 12 ||
+      Buffer.byteLength(JSON.stringify(turns)) > 64000 || !Array.isArray(timeline)) return false;
+  if (kind === "video") return frames.length >= 3 && timeline.length === frames.length &&
+    timeline.every((ms, i) => Number.isInteger(ms) && ms >= 0 && ms <= 15100 && (!i || ms > timeline[i - 1]));
+  if (timeline.length) return false;
+  return kind === "text" ? !frames.length && Boolean(context.symptoms.trim()) :
+    kind === "photo" && frames.length > 0 && frames.length <= 3;
 }
 
 export function createTriageService({ getKey, analyze = analyzeTriage }) {
@@ -44,7 +53,7 @@ export function createTriageService({ getKey, analyze = analyzeTriage }) {
         parts.push(chunk);
       }
       const input = JSON.parse(Buffer.concat(parts).toString("utf8"));
-      if (!input || Object.keys(input).length !== 2 || !validInput(input)) return reply(400);
+      if (!input || Object.keys(input).length !== (input.dialogue ? 3 : 2) || !validInput(input)) return reply(400);
       const report = await analyze(input, getKey(), controller.signal);
       reply(200, { report });
     } catch {

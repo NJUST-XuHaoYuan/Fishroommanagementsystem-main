@@ -2612,7 +2612,7 @@ function AdminApp() {
         </ViewBoundary>
       ) : (
         <Layout view={view} setView={handleSetView} saveStatus={saveStatus}>
-          <div key={`${activeSiteId}:${view}`}>
+          <div key={`${activeSiteId}:${view}`} className={view === "fishAnalysis" ? "h-full" : undefined}>
             <Suspense fallback={<div className="flex min-h-[50vh] items-center justify-center text-sm text-muted-foreground">正在加载当前页面…</div>}>
               <ViewBoundary>{viewContent}</ViewBoundary>
             </Suspense>

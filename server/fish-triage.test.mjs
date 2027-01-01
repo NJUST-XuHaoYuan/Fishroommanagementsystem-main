@@ -135,7 +135,7 @@ test("an independent image-only pass precedes the skill and its observations can
       assert.ok(!options.body.includes(history.symptoms));
       return provider({ quality: "clear", observations: [{ ...closeUp, ...answer.observations[0], eyes: 0 }] });
     }
-    assert.ok(messages[0].content.includes("海水观赏鱼图文试诊"));
+    assert.ok(messages[0].content.includes("海水观赏鱼对话试诊"));
     assert.ok(messages[0].content.includes("marine-ich"));
     const input = JSON.parse(messages[1].content);
     assert.deepEqual(input.context, history);

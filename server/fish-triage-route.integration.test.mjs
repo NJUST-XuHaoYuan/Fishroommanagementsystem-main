@@ -6,7 +6,7 @@ import test from "node:test";
 import { startRosterFixture } from "./test-support/roster-fixture.mjs";
 import { PRICING_TEST_PASSWORD } from "./test-support/stock-pricing-fixture.mjs";
 import { createTriageService } from "./fish-triage-service.mjs";
-import { assembleTriage } from "./fish-triage-skill.mjs";
+import { analyzeTriage, assembleTriage } from "./fish-triage-skill.mjs";
 
 test("admin-only fish triage, image re-encoding, no write or debit, duplicate and session guards", { timeout: 60000 }, async t => {
   const dir = await mkdtemp("/tmp/triage-fixture-");
@@ -18,6 +18,16 @@ test("admin-only fish triage, image re-encoding, no write or debit, duplicate an
     analyze: async input => {
       calls.push(input);
       await during?.();
+      if (input.dialogue) return analyzeTriage(input, "fixture", new AbortController().signal, async (url, { body }) => {
+        const [system, user] = JSON.parse(body).messages;
+        const visual = Array.isArray(user.content);
+        if (visual) assert.ok(!body.includes("尾鳍被追咬后"));
+        const data = visual ? { quality: "limited", observations: [{
+          photo: 1, eyes: 1, surface: "glint", profile: "possible", finding: "只拍到鱼的侧面。",
+          ...(system.content.includes('"areas"') ? { areas: { fins: { level: "seen", note: "尾鳍有一处缺口。" } } } : {}),
+        }] } : { reply: "先看游姿和吃食变化。", question: "", urgent: false, possibilities: [], checks: [] };
+        return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(data) } }] });
+      });
       return assembleTriage({ quality: "clear", urgent: false,
         observations: [{ photo: 1, finding: "尾鳍有一处缺口。" }],
         possibilities: [{ id: "injury", basis: "玩家提到同缸追咬，局部缺口吻合。" }], checks: ["injury"],
@@ -79,6 +89,26 @@ test("admin-only fish triage, image re-encoding, no write or debit, duplicate an
   assert.deepEqual(calls[0].context, { species: "蓝吊", symptoms: body.symptoms, changes: "", water: "" });
   assert.equal(calls[0].frames.length, 1);
   assert.match(calls[0].frames[0], /^\/9j\//);
+  during = undefined;
+  const trial = { message: body.symptoms, kind: "text", consent: true };
+  const text = await fetchTrial(admin, trial);
+  assert.equal(text.status, 200);
+  assert.equal(text.data.report.turn, 1);
+  assert.equal(text.data.report.nextTurns, undefined);
+  assert.equal((await fetchTrial(admin, { ...trial, continuation: text.data.continuation + "!" })).status, 409);
+  const img = await fetchTrial(admin, { ...trial, kind: "photo", message: "", files: [png], continuation: text.data.continuation });
+  assert.equal(img.status, 200);
+  assert.match(img.data.report.scans[0].overview, /疑似突眼/);
+  assert.match(img.data.report.scans[0].findings[0].text, /尾鳍/);
+  assert.equal(calls[2].dialogue.turns[0].user, body.symptoms);
+  const more = await fetchTrial(admin, { ...trial, message: "今天开始不吃饭了", continuation: img.data.continuation });
+  assert.equal(more.status, 200);
+  assert.match(more.cache, /no-store/);
+  assert.equal(more.data.report.turn, 3);
+  assert.equal(more.data.report.urgent, true);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls.at(-1).frames, []);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /base64|\/9j\//);
   assert.deepEqual(await snapshot(), before);
   assert.deepEqual((await app.request(settings, admin)).body, prior.body);
   for (const table of ["mini_fish_cases", "mini_fish_reports", "fish_analysis_events", "fish_analysis_settings"]) {

@@ -1,295 +1,316 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowLeft, ArrowRight, Camera, ChevronDown, CircleAlert, ImagePlus, LoaderCircle, ShieldCheck, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, CircleAlert, Fish, ImagePlus, LoaderCircle, Play, ShieldCheck, Square, SquarePen, Video, X } from "lucide-react";
 import { useStore } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
 import { confirmWrite } from "../utils/writeConfirm";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { Textarea } from "./ui/textarea";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
+import { FishTriageReply, validReply, type TrialReply } from "./FishTriageReply";
 
-type Photo = { file: File; url: string };
-type Cause = {
-  id: string; name: string; basis: string; limits: string; care: string; avoid: string; sources: string[];
-};
-type Report = {
-  status: "insufficient" | "possible"; version: string; urgent: boolean; priority: string;
-  observations: string[]; history: string[]; immediate: string[]; checks: string[]; possibilities: Cause[];
-};
-const blank = { species: "", symptoms: "", water: "", changes: "" };
-const button = "min-h-11 sm:min-h-10";
-const label = "mb-1.5 block text-sm font-medium";
+type Media = { file: File; url: string; video: boolean };
+type Exchange = { text: string; media: Media[]; reply: TrialReply };
+type Preview = { item: Media; title: string; seek?: number };
+
+const imageTypes = ["image/jpeg", "image/png", "image/webp"];
+const videoTypes = ["video/mp4", "video/quicktime", "video/x-m4v"];
+const isVideo = (f: File) => videoTypes.includes(f.type) || (!f.type && /\.(mov|mp4)$/i.test(f.name));
 const hint = "text-xs leading-5 text-muted-foreground";
-const list = (value: unknown) => Array.isArray(value) && value.every(v => typeof v === "string" && v.trim());
-function validReport(data: any): data is Report {
-  return typeof data?.urgent === "boolean" && typeof data.priority === "string" && data.priority.trim() &&
-    typeof data.version === "string" && [data.observations, data.history, data.immediate, data.checks].every(list) &&
-    Array.isArray(data.possibilities) && data.possibilities.length <= 3 &&
-    data.status === (data.possibilities.length ? "possible" : "insufficient") &&
-    data.possibilities.every((p: Cause) => p && list([p.id, p.name, p.basis, p.limits, p.care, p.avoid]) && list(p.sources));
-}
+const tool = "min-h-11 gap-1.5 px-2 text-sm text-secondary-foreground sm:min-h-10";
+const textLimit = 1200;
 
-function encodedPhoto({ file }: Photo) {
+async function encode({ file }: Media, signal: AbortSignal) {
+  signal.throwIfAborted();
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
+    const stop = () => reader.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    reader.onloadend = () => signal.removeEventListener("abort", stop);
     reader.onload = () => resolve(String(reader.result).split(",")[1]);
-    reader.onerror = () => reject(new Error("照片读取失败，请重新选择。"));
+    reader.onabort = reader.onerror = () => reject(new Error("影像读取未完成，请重新选择。"));
     reader.readAsDataURL(file);
   });
 }
 
-function ReportBody({ report, photos }: { report: Report; photos: ReactNode }) {
-  return <div className="space-y-4 text-sm leading-6 [overflow-wrap:anywhere]">
-    <div className={report.urgent ? "rounded-lg border border-red-200 bg-red-50 p-4 text-red-950" :
-      "rounded-lg border border-primary/20 bg-primary/5 p-4"}>
-      <div className="flex items-start gap-2">
-        {report.urgent ? <CircleAlert className="mt-0.5 size-5 shrink-0 text-red-700" aria-hidden /> :
-          <Activity className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />}
-        <strong>{report.priority}</strong>
-      </div>
-      {report.immediate.map(value => <p key={value} className="mt-1.5 sm:pl-7">{value}</p>)}
+function Attachments({ items, show, remove }: {
+  items: Media[]; show: (preview: Preview) => void; remove?: (i: number) => void;
+}) {
+  return <div className={"flex flex-wrap gap-2 " + (remove ? "py-1.5" : "justify-end")}>
+    {items.map((item, i) => {
+      const title = item.video ? "视频" : "图 " + (i + 1);
+      return <div className="relative" key={item.url}>
+        <button type="button" aria-label={"查看" + title} onClick={() => show({ item, title })}
+          className={"relative block overflow-hidden rounded-lg border bg-muted " + (remove ? "size-16 sm:size-20" : "size-[76px] sm:size-28")}>
+          {item.video ? <>
+            <video className="size-full object-cover" preload="metadata" src={item.url} muted playsInline />
+            <Play className="absolute inset-0 m-auto size-7 rounded-full bg-black/60 p-1.5 text-white" aria-hidden />
+          </> : <img className="size-full object-contain" alt={title} src={item.url} />}
+          <span className="absolute bottom-0 left-0 rounded-tr-md bg-black/65 px-1.5 py-0.5 text-xs text-white">{title}</span>
+        </button>
+        {remove && <button type="button" aria-label={"移除" + title} onClick={() => remove(i)}
+          className="absolute -right-1.5 -top-1.5 grid size-8 place-items-center rounded-full border bg-card text-muted-foreground hover:text-destructive">
+          <X className="size-4" aria-hidden />
+        </button>}
+      </div>;
+    })}
+  </div>;
+}
+
+function Welcome() {
+  return <div className="m-auto w-full max-w-xl py-4 text-center sm:py-8">
+    <div className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-accent text-primary">
+      <Fish aria-hidden className="size-8" strokeWidth={1.6} />
     </div>
-    <section className="grid gap-4 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:gap-6 sm:p-5">
-      <div className="min-w-0 space-y-2">
-        <h3 className="font-medium">照片所见</h3>
-        {photos}
-        {report.observations.map((value, i) => <p key={i} className="text-muted-foreground">{value}</p>)}
-      </div>
-      <div className="min-w-0 space-y-2">
-        <h3 className="font-medium">你提供的情况</h3>
-        {report.history.map((value, i) => <p key={i} className="whitespace-pre-line text-muted-foreground">{value}</p>)}
-      </div>
-    </section>
-    {report.possibilities.length > 0 && <section className="rounded-xl border bg-card">
-      <div className="border-b p-4 sm:px-5">
-        <h3 className="font-semibold">可能的病因与对应方案</h3>
-        <p className="mt-1 text-muted-foreground">以下是推测，按目前线索排序。只在对应条件成立时考虑该方案，请勿叠加用药。</p>
-      </div>
-      <div className="divide-y">
-        {report.possibilities.map((item, i) => <article key={item.id} className="space-y-3 p-4 sm:p-5">
-          <h4 className="flex items-start gap-2 font-semibold text-primary">
-            <span className="tabular-nums">{String(i + 1).padStart(2, "0")}</span>{item.name}
-          </h4>
-          <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[7rem_1fr] sm:gap-y-2">
-            {[["支持线索", item.basis], ["还需区分", item.limits], ["若推测成立", item.care], ["注意避开", item.avoid]].map(([title, value]) =>
-              <div key={title} className="contents">
-                <dt className={"mt-1 font-medium sm:mt-0 " + (title === "若推测成立" ? "text-primary" : "text-muted-foreground")}>{title}</dt>
-                <dd>{value}</dd>
-              </div>)}
-          </dl>
-          <details className="group">
-            <summary className="flex min-h-10 w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground [&::-webkit-details-marker]:hidden">
-              查看依据 <ChevronDown className="size-4 group-open:rotate-180" aria-hidden />
-            </summary>
-            <ul className="space-y-1 border-l-2 pl-3 text-muted-foreground">
-              {item.sources.map(s => <li key={s}>{s}</li>)}
-            </ul>
-          </details>
-        </article>)}
-      </div>
-    </section>}
-    <section className="space-y-2 rounded-xl border bg-card p-4 sm:p-5">
-      <h3 className="font-semibold">{report.status === "insufficient" ? "建议补充" : "下一步复查"}</h3>
-      <ul className="list-disc space-y-1 pl-5 marker:text-primary">
-        {report.checks.map(value => <li key={value}>{value}</li>)}
-      </ul>
-      {!report.urgent && <p className="mt-3 border-t pt-3 text-amber-900">出现急喘、失衡、病灶迅速扩大或同缸接连发病时，立即加强供氧、检查循环并尽快安排现场检查。</p>}
-    </section>
-    <p className={hint}>图文试诊仅供初步判断。需要镜检或化验才能区分的情况，不能凭照片确诊。技能版本 {report.version}</p>
+    <h3 className="text-xl font-semibold tracking-tight">这条鱼怎么了？</h3>
+    <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
+      直接描述情况，或发照片、短视频。<br />我会检查整个画面，也会提醒你留意其他异常。
+    </p>
+    <div className="mx-auto mt-6 flex max-w-md items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-left text-sm leading-6 text-amber-950">
+      <CircleAlert aria-hidden className="mt-1 size-4 shrink-0" />
+      <p>若有急喘、浮头或失衡，先增氧、检查循环和水温。多条鱼同时异常时不要等待回复。</p>
+    </div>
   </div>;
 }
 
 export function FishTriageTrial() {
   const { state } = useStore();
   const [session] = useState(captureNewCustomerSession);
-  const [fields, setFields] = useState(blank);
-  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [turns, setTurns] = useState<Exchange[]>([]);
+  const [draft, setDraft] = useState("");
+  const [items, setItems] = useState<Media[]>([]);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState("");
-  const [photoError, setPhotoError] = useState("");
-  const [preview, setPreview] = useState<number | null>(null);
-  const [report, setReport] = useState<Report | null>(null);
-  const chooser = useRef<HTMLInputElement>(null);
-  const top = useRef<HTMLDivElement>(null);
+  const [expired, setExpired] = useState(false);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const photos = useRef<HTMLInputElement>(null);
+  const videos = useRef<HTMLInputElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const last = useRef<HTMLDivElement>(null);
+  const continuation = useRef("");
   const urls = useRef(new Set<string>());
   const task = useRef<AbortController | null>(null);
   const check = () => isNewCustomerSessionCurrent(session, state.user);
-  const dirty = photos.length > 0 || Object.values(fields).some(Boolean);
-  const ready = photos.length > 0 && fields.symptoms.trim().length >= 2;
+  const dirty = !!(items.length || draft || turns.length || busy);
+  const video = !!items[0]?.video;
+  const ready = !expired && !busy && !!(items.length || draft.trim());
+  const kind = video ? "video" : items.length ? "photo" : "text";
 
   function release(url: string) {
     URL.revokeObjectURL(url);
     urls.current.delete(url);
   }
-  function clear() {
+  function discard() {
     task.current?.abort();
     task.current = null;
     urls.current.forEach(release);
-    setBusy(false); setPreview(null); setFields(blank); setPhotos([]); setPhotoError(""); setError(""); setReport(null);
+    continuation.current = "";
+  }
+  function clear() {
+    discard();
+    setPreview(null); setBusy(false); setError(""); setDraft(""); setItems([]); setTurns([]);
+    setExpired(false); setDrag(false);
+  }
+  function lostAccess() {
+    clear(); setError("登录或权限已变化，已清空对话内容，请重新登录。");
   }
   useEffect(() => {
-    const stale = () => { if (!check()) { clear(); setError("登录已变化，已清空试诊内容，请重新登录。"); } };
+    const stale = () => { if (!check()) lostAccess(); };
     window.addEventListener("storage", stale);
     window.addEventListener("focus", stale);
+    window.addEventListener("pageshow", stale);
+    window.addEventListener("pagehide", clear);
     return () => {
       window.removeEventListener("storage", stale);
       window.removeEventListener("focus", stale);
-      task.current?.abort();
-      task.current = null;
-      urls.current.forEach(release);
+      window.removeEventListener("pageshow", stale);
+      window.removeEventListener("pagehide", clear);
+      discard();
     };
   }, [session]);
 
-  function add(files: FileList | null) {
-    if (!files?.length || busy || report) return;
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (!el) return;
+    if (busy) el.scrollTop = el.scrollHeight;
+    else if (last.current) el.scrollTop += last.current.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+  }, [turns, busy]);
+
+  function add(files: File[]) {
+    if (!files.length || busy) return;
+    const all = [...items.map(m => m.file), ...files];
+    const clip = all.some(isVideo);
+    if (clip && all.length !== 1) return setError("视频请单独发送，照片可以接着补发。");
+    if (all.length > 3) return setError("每条消息最多 3 张照片，可以分次发送。");
+    if (files.some(f => !f.size || (!isVideo(f) && !imageTypes.includes(f.type)))) {
+      return setError("请使用 JPG、PNG、WebP 照片或 MP4、MOV 视频。");
+    }
+    if (all.reduce((sum, f) => sum + f.size, 0) > (clip ? 24 : 7) * 1024 * 1024) {
+      return setError(clip ? "视频超过 24 MB，请剪短或压缩后重试。" : "照片合计超过 7 MB，请压缩或分次发送。");
+    }
     setError("");
-    const next = Array.from(files);
-    if (next.length + photos.length > 3) return setPhotoError("一次最多选 3 张照片，请移除多余的照片后重选。");
-    if (next.some(f => !f.size || !["image/jpeg", "image/png", "image/webp"].includes(f.type))) {
-      return setPhotoError("请使用非空的 JPG、PNG 或 WebP 照片。");
-    }
-    if ([...photos.map(p => p.file), ...next].reduce((sum, f) => sum + f.size, 0) > 7 * 1024 * 1024) {
-      return setPhotoError("照片合计超过 7 MB，请压缩或减少照片后重试。");
-    }
-    setPhotos([...photos, ...next.map(file => {
+    setItems([...items, ...files.map(file => {
       const url = URL.createObjectURL(file);
       urls.current.add(url);
-      return { file, url };
+      return { file, url, video: isVideo(file) };
     })]);
-    setPhotoError("");
   }
 
-  const scrollTop = () => requestAnimationFrame(() => {
-    top.current?.focus({ preventScroll: true });
-    top.current?.scrollIntoView({ block: "start" });
-  });
-
+  function stop() {
+    task.current?.abort(); task.current = null;
+    setBusy(false); setError("已停止，消息保留在输入框里。");
+  }
   async function submit() {
     if (!ready || task.current) return;
-    if (!check()) { clear(); setError("登录已变化，请重新登录。"); return; }
-    if (!confirmWrite("确认提交这次试诊？", "将把所选照片和文字发给 DeepSeek，可能产生模型费用。请确认没有人脸、联系方式等隐私信息。管理系统不保存本次照片或报告，不扣会员积分。")) return;
+    if (!check()) { lostAccess(); return; }
+    if ((!turns.length || items.length) && !confirmWrite(items.length ? "确认发送这次的画面和消息？" : "确认开始本次对话？",
+      "本次对话的文字、已选照片或视频抽帧会交给 DeepSeek 分析，可能产生模型费用，不扣会员积分。请先移除人脸、联系方式等隐私信息。管理系统不保存病例或报告。")) return;
     const controller = new AbortController();
     task.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 95000);
-    setError(""); setPhotoError(""); setBusy(true);
+    const timer = window.setTimeout(() => controller.abort(), 125000);
+    setBusy(true); setError(""); setPreview(null);
+    const text = draft.trim();
     try {
-      const files = await Promise.all(photos.map(encodedPhoto));
+      const files = await Promise.all(items.map(f => encode(f, controller.signal)));
       if (task.current !== controller) return;
-      if (!check()) { clear(); setError("登录已变化，请重新登录。"); return; }
+      if (!check()) { lostAccess(); return; }
       const response = await fetch("/api/fish-analysis/trial", {
         method: "POST", headers: authJsonHeaders(), signal: controller.signal, cache: "no-store", redirect: "error",
-        body: JSON.stringify({ ...fields, files, consent: true }),
+        body: JSON.stringify({ message: text, kind, files, continuation: continuation.current, consent: true }),
       });
       const data = await response.json().catch(() => null);
       if (task.current !== controller) return;
       const originRejected = response.status === 403 && data?.code === "TRIAGE_ORIGIN_REJECTED";
-      if (!check() || response.status === 401 || (response.status === 403 && !originRejected)) {
-        clear(); setError("登录或权限已变化，已清空试诊内容，请重新登录。"); return;
-      }
+      if (!check() || response.status === 401 || (response.status === 403 && !originRejected)) { lostAccess(); return; }
       if (originRejected) {
-        setError("当前访问来源未通过校验，照片和文字仍在本页。请核对管理系统网址后重试。");
-        return;
+        setError("当前访问来源未通过校验，照片和文字仍在本页。请核对管理系统网址后重试。"); return;
       }
-      if (!response.ok || data?.ok !== true || !validReport(data.report)) {
-        throw new Error(typeof data?.error === "string" ? data.error : "没有收到完整报告，请稍后重试。");
-      }
-      setReport(data.report);
-      scrollTop();
-    } catch (cause) {
-      if (task.current === controller) setError(controller.signal.aborted ? "本次等待超时，资料还在，请稍后重试。" :
-        cause instanceof Error && !(cause instanceof TypeError) ? cause.message : "网络连接中断，资料还在，请稍后重试。");
+      if (response.status === 409) { setExpired(true); setError(""); return; }
+      if (!response.ok || data?.ok !== true || typeof data.continuation !== "string" || !data.continuation ||
+          !validReply(data.report, files.length, video)) throw new Error(data?.error || "没有收到完整回复，请重试。");
+      continuation.current = data.continuation;
+      setTurns([...turns, { text, media: items, reply: data.report }]);
+      setDraft(""); setItems([]);
+    } catch (e) {
+      if (task.current !== controller) return;
+      if (!check()) { lostAccess(); return; }
+      setError(controller.signal.aborted ? "本次分析超时，已保留草稿，请稍后重试。" :
+        e instanceof Error && !(e instanceof TypeError) ? e.message : "连接中断，已保留草稿，请重试。");
     } finally {
       window.clearTimeout(timer);
-      if (task.current === controller) { task.current = null; setBusy(false); }
+      if (task.current === controller) {
+        task.current = null;
+        setBusy(false);
+        if (window.matchMedia("(pointer: fine)").matches) requestAnimationFrame(() => editor.current?.focus({ preventScroll: true }));
+      }
     }
   }
-  const photoStrip = <div className="flex flex-wrap gap-3">
-    {photos.map((photo, i) => <div key={photo.url} className="relative">
-      <button type="button" className="block rounded-lg border bg-muted p-0.5" aria-label={"放大图 " + (i + 1)} onClick={() => setPreview(i)}>
-        <img className="size-[76px] rounded-md object-contain sm:size-[92px]" src={photo.url} alt={"鱼只图 " + (i + 1)} />
-        <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 text-xs text-white">{i + 1}</span>
-      </button>
-      {!report && <button type="button" className="absolute -right-2 -top-2 grid size-11 place-items-center" disabled={busy}
-        aria-label={"移除图 " + (i + 1)} onClick={() => {
-          release(photo.url); setPhotos(photos.filter(p => p !== photo)); setPhotoError(""); setError("");
-        }}><span className="grid size-6 place-items-center rounded-full border bg-card shadow-sm"><X size={14} /></span></button>}
-    </div>)}
+
+  const own = (text: string, media: Media[]) => <div className="ml-auto max-w-[90%] space-y-2 sm:max-w-[82%]" aria-label="我的消息">
+    {!!media.length && <Attachments items={media} show={setPreview} />}
+    {text && <p className="ml-auto w-fit whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-accent px-4 py-2.5 text-[15px] leading-6 text-accent-foreground [overflow-wrap:anywhere]">{text}</p>}
   </div>;
 
-  return <div ref={top} tabIndex={-1} className="min-w-0 scroll-mt-20 space-y-4 pb-6 outline-none">
-    {report ? <div id="triage-report" className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold" role="status">{report.urgent ? "优先处理急症" : report.status === "insufficient" ? "暂不足以判断" : "图文试诊结果"}</h3>
-        <div className="flex gap-2">
-          <Button className={button} variant="outline" onClick={() => { setReport(null); scrollTop(); }}><ArrowLeft />补充资料</Button>
-          <Button className={button} variant="ghost" onClick={() => { if (confirmWrite("清空照片、文字和本次结果？")) { clear(); scrollTop(); } }}>清空</Button>
+  return <section aria-label="鱼病试诊对话"
+    className={"flex h-full min-h-[320px] min-w-0 flex-col rounded-xl border bg-card " + (drag ? "ring-2 ring-primary" : "")}
+    onDragOver={e => { e.preventDefault(); if (!busy) setDrag(true); }}
+    onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); }}
+    onDrop={e => { e.preventDefault(); setDrag(false); add(Array.from(e.dataTransfer.files)); }}>
+    <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b pl-3 pr-1.5 sm:px-5">
+      <div className={"flex min-w-0 items-center gap-1.5 " + hint}>
+        <ShieldCheck className="size-4 shrink-0 text-primary" aria-hidden />
+        <span>仅限管理员<span className="hidden sm:inline">测试 · 不扣会员积分</span> · 刷新后清空</span>
+      </div>
+      <Button type="button" variant="ghost" size="sm" className={tool} disabled={!dirty}
+        onClick={() => { if (confirmWrite("清空当前对话、影像和输入，开始新对话？")) clear(); }}>
+        <SquarePen aria-hidden />新对话
+      </Button>
+    </header>
+    <div ref={log} role="log" aria-label="试诊消息" aria-live="polite" aria-relevant="additions" tabIndex={0}
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-3 focus-visible:outline-primary sm:px-6">
+      {!turns.length && !busy ? <Welcome /> :
+        <div className="mx-auto w-full max-w-3xl space-y-6">
+          {turns.map(({ media, text, reply }, i) => <div key={reply.turn} className="space-y-4">
+            {own(text, media)}
+            <div ref={i === turns.length - 1 ? last : null}>
+              <FishTriageReply reply={reply} viewFrame={seek => setPreview({ item: media[0], title: "视频", seek })} />
+            </div>
+          </div>)}
+          {busy && <div className="space-y-4">
+            {own(draft, items)}
+            <p role="status" className="flex items-center gap-2 pb-2 text-sm text-primary">
+              <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden />
+              {video ? "正在对照视频各时间点，检查鱼体和动作…" :
+                items.length ? "正在逐张检查整条鱼和周围环境…" : "正在结合前面的情况分析…"}
+            </p>
+          </div>}
+        </div>}
+    </div>
+
+    <form className="mx-auto w-full max-w-[840px] shrink-0 space-y-1.5 p-2 pt-0 sm:px-5 sm:pb-3"
+      onSubmit={e => { e.preventDefault(); void submit(); }}>
+      {error && <p role="alert" className="px-1 text-sm text-destructive">{error}</p>}
+      {expired && <div role="alert" className="flex flex-wrap items-center justify-between gap-1 p-1 text-sm text-amber-900">
+        <span>对话已过期，可保留草稿重新开始。</span>
+        <Button variant="outline" size="sm" type="button" onClick={() => {
+          if (!confirmWrite("清除过期对话并保留未发送的草稿？")) return;
+          turns.flatMap(t => t.media).forEach(m => release(m.url));
+          continuation.current = ""; setTurns([]); setExpired(false);
+        }}>保留草稿重开</Button>
+      </div>}
+      <div className="rounded-xl border border-input bg-card p-1.5 shadow-xs focus-within:border-primary/65 focus-within:ring-2 focus-within:ring-ring/10">
+        {items.length > 0 && !busy && <div className="px-2 pt-1">
+          <Attachments items={items} show={setPreview} remove={i => {
+            release(items[i].url); setItems(items.filter((_, k) => i !== k)); setError("");
+          }} />
+        </div>}
+        <textarea id="triage-symptoms" ref={editor} aria-label="试诊消息" placeholder={turns.length ? "继续追问，或补充新的照片、视频…" : "描述鱼的情况，或直接发送照片、视频…"}
+          autoComplete="off" disabled={busy} rows={2} maxLength={textLimit} value={busy ? "" : draft}
+          className="block max-h-32 min-h-14 w-full resize-none field-sizing-content border-0 bg-transparent px-2 py-1.5 text-[16px] leading-6 outline-none placeholder:text-muted-foreground md:text-[15px]"
+          onChange={e => { setDraft(e.target.value); setError(""); }}
+          onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); add(Array.from(e.clipboardData.files)); } }}
+          onKeyDown={e => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 &&
+                (e.ctrlKey || e.metaKey || window.matchMedia("(pointer: fine)").matches)) {
+              e.preventDefault(); void submit();
+            }
+          }} />
+        <input ref={photos} className="hidden" type="file" id="triage-files" multiple accept={imageTypes.join(",")}
+          onChange={e => { add(Array.from(e.target.files || [])); e.target.value = ""; }} />
+        <input ref={videos} className="hidden" type="file" id="triage-video" accept="video/mp4,video/quicktime,video/x-m4v,.mp4,.mov"
+          onChange={e => { add(Array.from(e.target.files || [])); e.target.value = ""; }} />
+        <div className="flex min-w-0 items-center gap-1">
+          <Button type="button" variant="ghost" size="sm" className={tool} disabled={busy || video || items.length >= 3}
+            onClick={() => photos.current?.click()} title="每次 1 至 3 张，合计最多 7 MB">
+            <ImagePlus className="size-[18px]" aria-hidden />照片
+          </Button>
+          <Button type="button" variant="ghost" size="sm" className={tool} disabled={busy || !!items.length}
+            onClick={() => videos.current?.click()} title="1 至 15 秒 MP4 或 MOV，最多 24 MB">
+            <Video className="size-[18px]" aria-hidden />视频
+          </Button>
+          <div className="flex-1" />
+          {draft.length > 1000 && !busy && <span className={hint + " hidden sm:inline"}>{draft.length}/{textLimit}</span>}
+          {busy ? <Button key="cancel" type="button" variant="outline" className="min-h-11" onClick={stop}><Square aria-hidden />停止</Button> :
+            <Button key="submit" type="submit" className="min-h-11 gap-1.5 rounded-lg sm:min-h-10" disabled={!ready}>
+              发送<ArrowUp aria-hidden />
+            </Button>}
         </div>
       </div>
-      <ReportBody report={report} photos={photoStrip} />
-    </div> : <>
-      <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm leading-6 text-amber-950">
-        <CircleAlert className="mt-0.5 size-[18px] shrink-0" aria-hidden />
-        <p><strong>急喘、浮头或失衡时</strong>，先增氧、检查循环和水温，暂停追加药物。多鱼同时异常或迅速恶化，不要等试诊结果。</p>
-      </div>
-      <form className="divide-y rounded-xl border bg-card" onSubmit={event => { event.preventDefault(); void submit(); }}>
-        <fieldset disabled={busy} className="grid min-w-0 gap-5 p-4 sm:p-5 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-7">
-          <div className="min-w-0 space-y-3">
-            <div className="flex items-center justify-between text-sm font-medium">
-              <span>鱼只照片 <span className="text-destructive" aria-hidden>*</span></span>
-              <span className={hint}>{photos.length} / 3 张</span>
-            </div>
-            <input ref={chooser} className="hidden" type="file" id="triage-files" accept="image/jpeg,image/png,image/webp" multiple
-              onChange={e => { add(e.target.files); e.target.value = ""; }} />
-            {photos.length > 0 && photoStrip}
-            {photos.length < 3 && <button type="button"
-              className={"flex w-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-4 transition-colors hover:border-primary hover:bg-primary/5 " +
-                (drag ? "border-primary bg-primary/5 " : "border-muted-foreground/45 bg-secondary/30 ") + (photos.length ? "min-h-20" : "min-h-40 sm:min-h-52")}
-              onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
-              onDrop={e => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files); }} onClick={() => chooser.current?.click()}>
-              <ImagePlus className="size-7 text-primary" aria-hidden />
-              <span className="text-sm font-medium text-primary">{photos.length ? "继续添加照片" : "选择或拖入照片"}</span>
-              <span className={hint}>JPG、PNG、WebP，合计不超过 7 MB</span>
-            </button>}
-            {photoError && <p className="text-sm text-destructive" role="alert">{photoError}</p>}
-            <p className={"flex gap-2 " + hint}><Camera className="mt-0.5 size-4 shrink-0" aria-hidden />白光下拍清整条鱼和异常部位。拍同一条鱼的不同角度，避免反光和滤镜。</p>
-          </div>
-          <div className="min-w-0 space-y-4">
-            <div><label className={label} htmlFor="triage-species">鱼种 <span className={hint}>选填</span></label>
-              <Input id="triage-species" placeholder="例如蓝吊、公子小丑" value={fields.species} autoComplete="off" maxLength={36}
-                onChange={e => setFields({ ...fields, species: e.target.value })} /></div>
-            <div><label className={label} htmlFor="triage-symptoms">异常描述 <span className="text-destructive" aria-hidden>*</span></label>
-              <Textarea id="triage-symptoms" required minLength={2} maxLength={800} className="min-h-28" value={fields.symptoms}
-                placeholder="从什么时候开始？哪里有变化？呼吸和吃食怎么样？同缸还有几条鱼异常？" onChange={e => setFields({ ...fields, symptoms: e.target.value })} /></div>
-            <div><label className={label} htmlFor="triage-water">水质记录 <span className={hint}>选填</span></label>
-              <Textarea id="triage-water" value={fields.water} maxLength={240} placeholder="水温、盐度或比重、pH、氨的读数和单位" onChange={e => setFields({ ...fields, water: e.target.value })} /></div>
-            <div><label className={label} htmlFor="triage-changes">近期变化与用药 <span className={hint}>选填</span></label>
-              <Textarea id="triage-changes" value={fields.changes} maxLength={240} placeholder="新鱼、换水、追咬、用药时间，是否有珊瑚或独立治疗缸" onChange={e => setFields({ ...fields, changes: e.target.value })} /></div>
-          </div>
-        </fieldset>
-        <div className="space-y-3 p-4 sm:p-5">
-          {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-            <p className={"flex items-start gap-2 " + hint}><ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
-              <span>仅限管理员测试，不扣会员积分。照片和文字将提交给 DeepSeek，请先去除隐私信息。<br />管理系统不留存本次照片和报告。分析结果仅供初步判断。</span></p>
-            <div className="flex items-center gap-2">
-              <Button className={button} type="button" variant="ghost" disabled={!dirty || busy}
-                onClick={() => { if (confirmWrite("清空已填写的资料和照片？")) clear(); }}>清空</Button>
-              <Button className={button + " flex-1 sm:flex-none"} type="submit" disabled={!ready || busy}>
-                {busy ? <><LoaderCircle className="motion-safe:animate-spin" />正在分析…</> : <>开始试诊<ArrowRight /></>}
-              </Button>
-            </div>
-          </div>
-          {busy && <p role="status" className="text-sm text-primary">正在核对照片和描述，请保持页面打开，不必重复提交。</p>}
-        </div>
-      </form>
-    </>}
-    {preview !== null && photos[preview] && <Dialog open onOpenChange={open => { if (!open) setPreview(null); }}>
+      <p className={hint + " px-1 text-center"}>
+        {items.length || !turns.length ? "每次最多 3 张照片（共 7 MB）或 1 段视频（1–15 秒，24 MB）。" : ""}
+        <span className="inline-block">DeepSeek 分析 · 仅供初步判断</span>
+      </p>
+    </form>
+
+    {preview && <Dialog open onOpenChange={open => { if (!open) setPreview(null); }}>
       <DialogContent className="sm:max-w-3xl" aria-describedby={undefined}>
-        <DialogTitle>鱼只图 {preview + 1}</DialogTitle>
-        <img className="max-h-[70dvh] w-full object-contain" alt={"鱼只图 " + (preview + 1)} src={photos[preview].url} />
+        <DialogTitle>{preview.title}</DialogTitle>
+        {preview.item.video ? <video key={preview.item.url} src={preview.item.url} controls playsInline preload="metadata"
+          className="max-h-[70dvh] w-full bg-black object-contain"
+          onLoadedMetadata={e => { if (preview.seek != null) e.currentTarget.currentTime = preview.seek; }} /> :
+          <img className="max-h-[70dvh] w-full object-contain" alt={preview.title} src={preview.item.url} />}
       </DialogContent>
     </Dialog>}
-  </div>;
+  </section>;
 }

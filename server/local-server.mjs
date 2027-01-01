@@ -774,7 +774,7 @@ const pointsShop = createPointsShop({
 });
 const triageTrial = createTriageTrial({
   production: process.env.NODE_ENV === "production" && process.env.FISHROOM_ADMIN_TRIAGE === "production",
-  cloudTest: cloudTestEnabled, readBody, sendJson, revalidate: authenticateApiRequest,
+  cloudTest: cloudTestEnabled, readBody, sendJson, revalidate: authenticateApiRequest, sessionToken: bearerTokenFromRequest,
   testSocket: process.env.NODE_ENV === "test" ? process.env.FISHROOM_TRIAGE_TEST_SOCKET : undefined,
   media: { ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH },
 });

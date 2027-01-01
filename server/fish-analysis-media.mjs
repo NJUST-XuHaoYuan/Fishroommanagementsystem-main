@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -9,20 +9,28 @@ import { analysisError } from "./fish-analysis-schema.mjs";
 const execute = promisify(execFile);
 const maxBytes = 7 * 1024 * 1024;
 export const ANALYSIS_BODY_LIMIT = 4 * Math.ceil(maxBytes / 3) + 16 * 1024;
+const trialClipBytes = 24 * 1024 * 1024;
+// A trial can include a sealed conversation and ONE local video. The public
+// member endpoint keeps its previous byte and frame limits.
+export const TRIAL_BODY_LIMIT = 4 * Math.ceil(trialClipBytes / 3) + 128 * 1024;
 const formats = [
   ["image/jpeg", "jpeg_pipe", "mjpeg"], ["image/png", "png_pipe", "png"], ["image/webp", "webp_pipe", "webp"],
 ];
 
 // The client sends the bytes in the same authenticated request as its quote.
 // No media URL, temporary public file, remote fetch, or client-supplied path.
-export function decodeMedia(kind, files) {
+export function decodeMedia(kind, files, { trialDetail = false } = {}) {
   if (!["photo", "video"].includes(kind) || !Array.isArray(files) || !files.length ||
       files.length > (kind === "video" ? 1 : 3)) analysisError(400, "请选择 1 至 3 张照片或 1 段短视频");
   let size = 0;
+  const largeClip = trialDetail && kind === "video";
+  const limit = largeClip ? trialClipBytes : maxBytes;
   return files.map(value => {
-    if (typeof value !== "string" || !value || value.length > ANALYSIS_BODY_LIMIT) analysisError(400, "影像格式不正确");
+    if (typeof value !== "string" || !value) analysisError(400, "影像格式不正确");
+    const tooLarge = () => analysisError(413, largeClip ? "视频不能超过 24 MB" : "影像合计不能超过 7 MB");
+    if (value.length > 4 * Math.ceil(limit / 3)) tooLarge();
     const bytes = Buffer.from(value, "base64");
-    if ((size += bytes.length) > maxBytes) analysisError(413, "影像合计不能超过 7 MB");
+    if ((size += bytes.length) > limit) tooLarge();
     if (bytes.length < 32 || bytes.toString("base64") !== value) analysisError(400, "影像数据不完整");
     if (kind === "video") {
       if (bytes.toString("ascii", 4, 8) !== "ftyp" ||
@@ -39,9 +47,10 @@ export function decodeMedia(kind, files) {
 
 // Force the demuxer before decoding. A playlist disguised as an image must not
 // open other files or a network connection. Never forward EXIF or an audio track.
-export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe", trialDetail = false } = {}) {
+export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe",
+  trialDetail = false, timeline, signal } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "marine-observation-"));
-  const options = { timeout: 12000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 };
+  const options = { timeout: 12000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, signal };
   const frames = [];
   try {
     for (const [i, { bytes, format, codecs }] of files.entries()) {
@@ -63,19 +72,30 @@ export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath 
       const duration = Number(stream.duration || info.format.duration);
       if (clip && (!(duration >= 1 && duration <= 15.1) || Number(info.format.duration) > 15.1 ||
           Number(stream.nb_frames) > 1200)) analysisError(400, "请使用 1 至 15 秒的短视频");
-      // Only the administrator trial opts into a higher still-image resolution.
-      // Preserve the existing 1 MiB frame cap and the 1024px membership path.
-      const render = edge => {
-        const filter = (clip ? `setpts=PTS-STARTPTS,fps=5/${duration.toFixed(5)},` : "") +
+      // Select real frames from the beginning to near the end. Preserve the
+      // presentation time in milliseconds instead of pretending a fixed FPS
+      // or duplicating scarce frames in variable-frame-rate phone videos.
+      const timed = clip && trialDetail;
+      const render = (edge, quality = 3) => {
+        const filter = (timed ? `setpts=PTS-STARTPTS,select='gte(t,selected_n*${(duration * 0.95 / 7).toFixed(6)})',settb=1/1000,` :
+          clip ? `setpts=PTS-STARTPTS,fps=5/${duration.toFixed(5)},` : "") +
           `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuvj420p`;
         return execute(ffmpegPath, ["-nostdin", "-xerror", "-threads", "1", "-filter_threads", "1", ...input,
           "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-          "-vf", filter, "-frames:v", clip ? "5" : "1", "-threads", "1", "-q:v", "3", "-y", join(dir, `frame-${i}-%02d.jpg`)], options);
+          "-vf", filter, ...(timed ? ["-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-frame_pts", "1"] : []),
+          "-frames:v", timed ? "8" : clip ? "5" : "1", "-threads", "1", "-q:v", String(quality), "-y", join(dir, `frame-${i}-%06d.jpg`)],
+        timed ? { ...options, timeout: 25000 } : options);
       };
       const detailed = !clip && trialDetail && Math.max(width, height) > 1024;
       await render(detailed ? 1536 : 1024);
       const names = (await readdir(dir)).filter(name => name.startsWith(`frame-${i}-`)).sort();
       if (names.length < (clip ? 3 : 1)) analysisError(400, "没有提取到足够的清晰画面，请换一段影像");
+      if (timed) {
+        // Both readers receive the same frames. For unusually noisy clips
+        // reduce JPEG weight instead of dropping a time point.
+        const sizes = await Promise.all(names.map(name => stat(join(dir, name))));
+        if (sizes.reduce((sum, f) => sum + f.size, 0) > 2 * 1024 * 1024) await render(832, 5);
+      }
       for (const name of names) {
         let jpeg = await readFile(join(dir, name));
         if (detailed && jpeg.length > 1024 * 1024) {
@@ -83,6 +103,13 @@ export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath 
           jpeg = await readFile(join(dir, name));
         }
         if (!jpeg.length || jpeg.length > 1024 * 1024) analysisError(400, "画面过大，请缩小后重试");
+        if (timed) {
+          const ms = Number(name.slice(`frame-${i}-`.length, -4));
+          if (!Number.isInteger(ms) || ms < 0 || ms > 15100 || (timeline?.length && ms <= timeline.at(-1))) {
+            analysisError(400, "视频时间信息有误，请重新导出视频");
+          }
+          timeline?.push(ms);
+        }
         frames.push(jpeg.toString("base64"));
       }
     }

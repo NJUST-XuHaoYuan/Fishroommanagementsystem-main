@@ -1,3 +1,3 @@
 interface:
-  display_name: "海水观赏鱼图文试诊"
-  short_description: "结合照片、症状和缸况，推测常见海水鱼病因并逐项给出有条件的处理方案"
+  display_name: "海水观赏鱼对话试诊"
+  short_description: "多轮解答海水鱼病咨询，主动核对照片与视频中的异常，按可能病因给出对应的处理方案"

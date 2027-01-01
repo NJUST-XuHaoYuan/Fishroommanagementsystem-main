@@ -5,7 +5,7 @@ RUN test -n "$RELEASE_REVISION" && mkdir -p /run/fishroom-triage && chown node:n
 LABEL org.opencontainers.image.title="Fishroom marine fish triage trial" \
       org.opencontainers.image.revision="$RELEASE_REVISION"
 WORKDIR /srv/triage
-COPY server/fish-triage-service.mjs server/fish-triage-skill.mjs ./
+COPY server/fish-triage-service.mjs server/fish-triage-skill.mjs server/fish-triage-dialogue.mjs ./
 COPY server/skills/marine-fish-triage/ ./skills/marine-fish-triage/
 ENV NODE_ENV=production NODE_OPTIONS=--max-old-space-size=128
 USER node

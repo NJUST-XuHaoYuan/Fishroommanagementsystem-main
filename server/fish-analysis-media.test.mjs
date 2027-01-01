@@ -45,11 +45,21 @@ test("MP4 AVC and QuickTime HEVC are sampled in sequence without metadata or aud
       const selected = decodeMedia("video", [input.toString("base64")]);
       if (duration > 15) {
         await assert.rejects(frames(selected), error => error.statusCode === 400);
+        await assert.rejects(extractFrames(selected, { trialDetail: true, ffmpegPath: bin, ffprobePath: probe }), e => e.statusCode === 400);
       } else {
         const shots = await frames(selected);
         assert.equal(shots.length, 5);
         assert.equal(new Set(shots).size, 5);
         shots.forEach(check);
+        const timeline = [];
+        const dialogue = await extractFrames(selected, { trialDetail: true, ffmpegPath: bin, ffprobePath: probe, timeline });
+        assert.equal(dialogue.length, 8);
+        assert.equal(new Set(dialogue).size, 8);
+        assert.equal(timeline.length, dialogue.length);
+        assert.equal(timeline[0], 0);
+        assert.ok(timeline.every((ms, i) => ms % 100 === 0 && (!i || ms > timeline[i - 1])));
+        assert.ok(timeline.at(-1) >= 2800 && timeline.at(-1) < 3000);
+        dialogue.forEach(check);
       }
     }
   } finally { await rm(dir, { recursive: true, force: true }); }

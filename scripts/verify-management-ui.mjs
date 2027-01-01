@@ -120,10 +120,10 @@ async function fishTrialRejections(p, _uid, phone) {
     await route.fulfill({ response, json });
   });
   await visit(p, "AI 鱼病分析", phone);
-  await p.getByRole("tab", { name: "图文试诊" }).waitFor();
+  await p.getByRole("tab", { name: "对话试诊" }).waitFor();
   const photo = { name:"trial.png", mimeType:"image/png", buffer:transferTestImage(1) };
   const description = p.locator("#triage-symptoms");
-  const submit = button(p, "开始试诊");
+  const submit = button(p, "发送");
   const text = "两天前开始蹭缸，呼吸正常";
   await p.locator("#triage-files").setInputFiles(photo);
   await description.fill(text);
