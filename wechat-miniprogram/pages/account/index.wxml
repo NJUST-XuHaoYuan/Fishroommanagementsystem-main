@@ -20,7 +20,7 @@
         <view class="account-subtitle">微信登录后可申请会员<view>并查看订单积分</view></view>
         <view class="login-consent">
           <checkbox-group bindchange="onConsentChange">
-            <label class="consent-label"><checkbox value="privacy" checked="{{accepted}}" color="#254f90" aria-label="阅读并同意隐私说明" />阅读并同意</label>
+            <label class="consent-label"><checkbox value="privacy" checked="{{accepted}}" color="#174f9f" aria-label="阅读并同意隐私说明" />阅读并同意</label>
           </checkbox-group>
           <button class="login-privacy-link" size="mini" bindtap="onPrivacyTap" aria-label="查看隐私说明">隐私说明</button>
         </view>
@@ -37,52 +37,53 @@
     <block wx:elif="{{membership && membership.status === 'active'}}">
       <view class="member-balance">
         <view class="member-card">
-          <image class="member-lines" src="/assets/membership-lines.svg" mode="scaleToFill" aria-hidden="true" />
-          <view wx:if="{{membership.memberNo}}" class="member-number">
-            <view class="number-line">
+          <view class="pass-body {{membership.pointsText.length > 8 ? 'wide-balance' : ''}}">
+            <image class="member-lines" src="/assets/membership-lines.svg" mode="scaleToFill" aria-hidden="true" />
+            <image class="member-tiger" src="/assets/member-tiger.png" mode="widthFix" aria-hidden="true" />
+            <view wx:if="{{membership.memberNo}}" class="member-number">
               <text class="member-number-label">会员编号</text>
               <text user-select="{{true}}">{{membership.memberNo}}</text>
-            </view>
-            <button class="copy-number" size="mini" bindtap="onCopyMemberNo" disabled="{{copyingMembershipCode}}"
-              aria-label="复制会员编号 {{membership.memberNo}}">
-              <image class="number-copy-icon" src="/assets/mall-copy.svg" aria-hidden="true" />复制
-            </button>
-          </view>
-          <view wx:if="{{membership.storedBalanceText}}" class="stored-balance">
-            <text>储值余额</text><text class="stored-amount">{{membership.storedBalanceText}}</text>
-          </view>
-          <view class="points-summary {{membership.pointsText.length > 14 ? 'long-number' : ''}}">
-            <button class="balance-figure" size="mini" bindtap="onHistoryTap" disabled="{{checkingIn}}"
-              aria-label="当前积分 {{membership.pointsText}} 分，查看积分记录">
-              <view class="balance-caption">当前积分<view class="balance-detail">明细<view class="row-arrow" aria-hidden="true"></view></view></view>
-              <view class="points-total" style="--digits: {{membership.pointsText.length || 1}};">{{membership.pointsText}} <text class="points-unit">分</text></view>
-            </button>
-            <block wx:if="{{membership.checkIn}}">
-              <view wx:if="{{checkingIn || checkInError}}" class="checkin-state" role="status">
-                <text wx:if="{{checkingIn}}">确认中…</text>
-                <button wx:else class="checkin-retry" size="mini" bindtap="onCheckInTap" disabled="{{busy}}">
-                  <text>重新查询</text><text class="checkin-hint">{{checkInError}}</text>
-                </button>
-              </view>
-              <view wx:elif="{{membership.checkIn.limited}}" class="checkin-state" role="status">
-                <text>今日已签</text><text class="checkin-hint">{{membership.checkIn.hint}}</text>
-              </view>
-              <button wx:elif="{{membership.checkIn.claimed}}" class="checkin-status" size="mini" bindtap="onOpenCheckIn"
-                disabled="{{busy}}" aria-label="今日已签，已连签 {{membership.checkIn.days}} 天，{{membership.checkIn.hint}}，查看签到规则">
-                <view class="checkin-streak"><view class="checkin-tick" aria-hidden="true"></view>已连签 {{membership.checkIn.days}} 天</view>
-                <view class="checkin-hint">{{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view></view>
+              <button class="copy-number" size="mini" bindtap="onCopyMemberNo" disabled="{{copyingMembershipCode}}"
+                aria-label="复制会员编号 {{membership.memberNo}}">
+                <image class="number-copy-icon" src="/assets/mall-copy.svg" aria-hidden="true" />
               </button>
-              <view wx:else class="checkin-actions">
-                <button class="checkin-claim" size="mini" bindtap="onCheckInTap" disabled="{{busy}}"
-                  aria-label="签到领 {{membership.checkIn.reward}} 分">
-                  <view class="claim-label"><image class="claim-icon" src="/assets/checkin-calendar.svg" aria-hidden="true" />签到 +{{membership.checkIn.reward}} 分</view>
-                </button>
-                <button class="checkin-info" size="mini" bindtap="onOpenCheckIn" disabled="{{busy}}"
-                  aria-label="查看签到规则和奖励进度">
-                  {{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view>
-                </button>
+            </view>
+            <view wx:if="{{membership.storedBalanceText}}" class="stored-balance">
+              <text>储值余额</text><text class="stored-amount">{{membership.storedBalanceText}}</text>
+            </view>
+            <button class="balance-figure" size="mini" bindtap="onHistoryTap" disabled="{{checkingIn}}"
+              aria-label="当前积分 {{membership.pointsText}} 分，积分记录，点按查看明细">
+              <view class="balance-caption">当前积分</view>
+              <view class="points-total" style="--digits: {{membership.pointsText.length || 1}};">
+                {{membership.pointsText}}<view class="row-arrow" aria-hidden="true"></view>
               </view>
-            </block>
+            </button>
+          </view>
+          <view wx:if="{{membership.checkIn}}" class="checkin-bar">
+            <view wx:if="{{checkingIn || checkInError}}" class="checkin-state" role="status">
+              <text wx:if="{{checkingIn}}">确认中…</text>
+              <button wx:else class="checkin-retry" size="mini" bindtap="onCheckInTap" disabled="{{busy}}">
+                <text>重新查询</text><text class="checkin-hint">{{checkInError}}</text>
+              </button>
+            </view>
+            <view wx:elif="{{membership.checkIn.limited}}" class="checkin-state" role="status">
+              <text>今日已签</text><text class="checkin-hint">{{membership.checkIn.hint}}</text>
+            </view>
+            <button wx:elif="{{membership.checkIn.claimed}}" class="checkin-status" size="mini" bindtap="onOpenCheckIn"
+              disabled="{{busy}}" aria-label="今日已签，已连签 {{membership.checkIn.days}} 天，{{membership.checkIn.hint}}，查看签到规则">
+              <view class="checkin-streak"><view class="checkin-tick" aria-hidden="true"></view>已连签 {{membership.checkIn.days}} 天</view>
+              <view class="checkin-hint">{{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view></view>
+            </button>
+            <view wx:else class="checkin-actions">
+              <button class="checkin-claim" size="mini" bindtap="onCheckInTap" disabled="{{busy}}"
+                aria-label="签到领 {{membership.checkIn.reward}} 分">
+                <view class="claim-label"><image class="claim-icon" src="/assets/checkin-calendar.svg" aria-hidden="true" />签到 +{{membership.checkIn.reward}} 分</view>
+              </button>
+              <button class="checkin-info" size="mini" bindtap="onOpenCheckIn" disabled="{{busy}}"
+                aria-label="查看签到规则和奖励进度">
+                {{membership.checkIn.hint}}<view class="row-arrow" aria-hidden="true"></view>
+              </button>
+            </view>
           </view>
         </view>
         <view class="member-links">
@@ -157,7 +158,7 @@
       </view>
       <view class="application-consent">
         <checkbox-group bindchange="onApplicationConsentChange">
-          <label class="consent-label"><checkbox value="membership-privacy" checked="{{applicationAccepted}}" color="#254f90" aria-label="同意会员登记隐私说明" disabled="{{applying || busy}}" />我已阅读并同意</label>
+          <label class="consent-label"><checkbox value="membership-privacy" checked="{{applicationAccepted}}" color="#174f9f" aria-label="同意会员登记隐私说明" disabled="{{applying || busy}}" />我已阅读并同意</label>
         </checkbox-group>
         <button class="membership-link" size="mini" bindtap="onPrivacyTap" disabled="{{applying || busy}}">《会员登记隐私说明》</button>
       </view>
@@ -170,6 +171,7 @@
       <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text><text class="row-arrow" aria-hidden="true">›</text>
     </button>
     <view wx:if="{{serviceWechatId && (showCustomerTools || customer)}}" class="account-row service-account">
+      <image class="utility-icon" src="/assets/messages-square.svg" aria-hidden="true" />
       <view class="service-info">
         <view wx:if="{{serviceName}}" class="service-label service-person">专属客服<text class="service-name">{{serviceName}}</text><text wx:if="{{!personalService}}"> · 微信未设置</text></view>
         <view wx:else class="service-label">{{personalService ? '专属客服微信' : '客服微信'}}</view>
@@ -178,10 +180,10 @@
       </view>
       <button class="account-copy" size="mini" bindtap="onCopyServiceAccount" disabled="{{copyingServiceWechat}}" aria-label="复制{{personalService ? '专属客服' : '公共'}}微信号 {{serviceWechatId}}">{{copyingServiceWechat ? '复制中' : '复制'}}</button>
     </view>
-    <button wx:if="{{customer}}" class="account-row" bindtap="onPrivacyTap"><text>隐私说明</text><text class="row-arrow">›</text></button>
+    <button wx:if="{{customer}}" class="account-row" bindtap="onPrivacyTap"><image class="utility-icon" src="/assets/shield-check.svg" aria-hidden="true" /><text>隐私说明</text><text class="row-arrow" aria-hidden="true">›</text></button>
   </view>
   <page-container wx:if="{{customer && !checking && membership && membership.status === 'active' && membership.checkIn}}"
-    show="{{checkInOpen}}" position="bottom" round="{{false}}" bind:leave="onCloseCheckIn">
+    show="{{checkInOpen}}" position="bottom" round="{{true}}" bind:leave="onCloseCheckIn">
     <scroll-view wx:if="{{checkInOpen}}" scroll-y="{{true}}" class="checkin-scroll">
       <view class="checkin-sheet">
         <view class="reward-head">

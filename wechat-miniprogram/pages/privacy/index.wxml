@@ -1,7 +1,7 @@
 <view class="safe-page privacy-page">
   <view class="privacy-heading-block">
-    <view class="privacy-title" role="heading">隐私说明</view>
-    <view class="privacy-date">更新于 2026 年 12 月 31 日</view>
+    <image class="privacy-icon" src="/assets/shield-check.svg" aria-hidden="true" />
+    <view class="privacy-date">更新于 2026年12月31日</view>
     <view class="privacy-plate" aria-hidden="true">
       <image class="privacy-print" src="/assets/marine-engraving.jpg" mode="scaleToFill" />
     </view>
@@ -27,7 +27,7 @@
   <view class="privacy-heading" role="heading">账号与资料管理</view>
   <view class="privacy-text">如需注销小程序账号、解除会员关联或删除个人资料，请通过下方微信联系客服。注销小程序账号后，已产生的业务订单和积分记录仍保存在管理系统中，用于业务核对。</view>
   <view class="privacy-heading" role="heading">剪贴板</view>
-  <view class="privacy-text">您点击复制客服微信号或会员申请编号时，小程序会将对应内容写入剪贴板，方便您粘贴。不读取、上传或保存剪贴板中的其他内容。</view>
+  <view class="privacy-text">您点击复制客服微信号、会员编号或申请编号时，小程序会将对应内容写入剪贴板，方便您粘贴。不读取、上传或保存剪贴板中的其他内容。</view>
   <view class="privacy-heading" role="heading">咨询客服</view>
   <view class="privacy-text">客服会话由微信提供。您可主动发送商品卡片、文字和图片给商家；这些信息用于回答咨询。微信客服会话按微信的客服服务规则管理。请勿发送与咨询无关的敏感信息。</view>
   <view class="privacy-heading" role="heading">联系我们</view>

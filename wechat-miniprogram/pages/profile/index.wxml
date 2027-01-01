@@ -1,6 +1,6 @@
 <view class="safe-page profile-page">
   <view class="page-back-row points-nav" style="height: {{header.navigationHeight || 48}}px; padding-top: {{header.statusBarHeight || 0}}px;">
-    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+    <button class="page-back-button" size="mini" bindtap="onBackTap" aria-label="返回会员中心"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
     <text class="nav-label" role="heading">个人资料</text>
   </view>
   <view class="points-banner">
@@ -8,6 +8,10 @@
     <view class="balance-copy">
       <view class="balance-title">会员编号</view>
       <view class="balance-total profile-number" user-select="{{true}}">{{checking || error ? '—' : memberNo || '—'}}</view>
+      <button wx:if="{{!checking && !error && memberNo}}" class="profile-copy" size="mini" bindtap="onCopyMemberNo"
+        disabled="{{copyingMembershipCode}}" aria-label="复制会员编号 {{memberNo}}">
+        <image src="/assets/copy-blue.svg" class="copy-icon" aria-hidden="true" />复制编号
+      </button>
     </view>
   </view>
   <view wx:if="{{checking}}" class="state-panel" role="status">正在读取个人资料</view>
@@ -18,25 +22,28 @@
   <view class="profile-section" hidden="{{checking || !!error || !profile}}">
     <view class="profile-heading">
       <view class="points-heading" role="heading">{{profileDraft ? '修改资料' : '基本信息'}}</view>
-      <button class="membership-link" size="mini" bindtap="onProfileAction" disabled="{{savingProfile}}">{{profileDraft ? '取消' : '修改资料'}}</button>
+      <button class="membership-link" size="mini" bindtap="onProfileAction" disabled="{{savingProfile}}" aria-label="{{profileDraft ? '取消修改' : '修改资料'}}">
+        <image wx:if="{{!profileDraft}}" src="/assets/user-round-pen.svg" class="edit-icon" aria-hidden="true" />
+        {{profileDraft ? '取消' : '编辑'}}
+      </button>
     </view>
     <view wx:if="{{profileNotice}}" class="profile-note" role="status">{{profileNotice}}</view>
     <form hidden="{{!profileDraft}}" bindsubmit="onProfileSubmit">
       <!-- One native editor follows the selected row. Keep all four values in the draft. -->
       <view class="profile-fields">
         <block wx:for="{{profileFields}}" wx:key="key">
-          <button wx:if="{{profileDraft && item.key !== activeField.key}}" class="profile-row profile-choice" style="order: {{index}}"
+          <button wx:if="{{profileDraft && item.key !== activeField.key}}" class="profile-row profile-choice {{index === profileFields.length - 1 ? 'tail-row' : ''}}" style="order: {{index}}"
             bindtap="onSelectField" data-key="{{item.key}}" disabled="{{savingProfile}}">
-            <text class="profile-label">{{item.label}}</text>
+            <text class="profile-label">{{item.key === 'address' ? '收货地址' : item.label}}</text>
             <text class="profile-value {{profileDraft[item.key] ? '' : 'profile-empty'}}">{{profileDraft[item.key] || item.hint}}</text>
           </button>
         </block>
-        <view class="profile-row profile-edit" style="order: {{activeIndex}}">
-          <label class="profile-label" for="profile-current">{{activeField.label}}</label>
+        <view class="profile-row profile-edit {{activeIndex === profileFields.length - 1 ? 'tail-row' : ''}}" style="order: {{activeIndex}}">
+          <label class="profile-label" for="profile-current">{{activeField.key === 'address' ? '收货地址' : activeField.label}}</label>
           <textarea id="profile-current" name="{{activeField.key}}" class="profile-input" auto-height="{{true}}" maxlength="-1"
             value="{{profileDraft ? profileDraft[activeField.key] : ''}}" data-key="{{activeField.key}}" bindinput="onProfileInput"
             focus="{{!!profileDraft && focusField && !checking}}" bindblur="onFieldBlur" confirm-type="done" disable-default-padding="{{true}}"
-            placeholder="{{activeField.hint}}" placeholder-class="membership-placeholder" aria-label="{{activeField.label}}" disabled="{{!profileDraft || savingProfile}}" />
+            placeholder="{{activeField.hint}}" placeholder-class="membership-placeholder" aria-label="{{activeField.key === 'address' ? '收货地址' : activeField.label}}" disabled="{{!profileDraft || savingProfile}}" />
         </view>
       </view>
       <view class="profile-note">保存后将同步到海洋森林客户档案。已有订单如需变更收货信息，请联系客服确认。</view>
@@ -44,9 +51,22 @@
       <button class="primary-button" form-type="submit" loading="{{savingProfile}}" disabled="{{savingProfile}}">{{savingProfile ? '正在保存' : '保存修改'}}</button>
     </form>
     <block wx:if="{{profile && !profileDraft}}">
-      <view wx:for="{{profileFields}}" wx:key="key" class="profile-row">
-        <text class="profile-label">{{item.label}}</text>
-        <text class="profile-value {{profile[item.key] ? '' : 'profile-empty'}}" user-select="{{true}}">{{profile[item.key] || '未填写'}}</text>
+      <view class="profile-fields">
+        <view wx:for="{{profileFields}}" wx:key="key" class="profile-row">
+          <text class="profile-label">{{item.key === 'address' ? '收货地址' : item.label}}</text>
+          <text class="profile-value {{profile[item.key] ? '' : 'profile-empty'}}" user-select="{{true}}">{{profile[item.key] || '未填写'}}</text>
+        </view>
+      </view>
+      <view class="profile-note">如需变更已有订单的收货信息，请联系{{serviceName && personalService ? '专属客服' : '客服'}}。</view>
+      <view wx:if="{{serviceWechatId}}" class="service-account">
+        <image class="utility-icon" src="/assets/messages-square.svg" aria-hidden="true" />
+        <view class="service-info">
+          <view wx:if="{{serviceName}}" class="service-label service-person">专属客服<text class="service-name">{{serviceName}}</text><text wx:if="{{!personalService}}"> · 微信未设置</text></view>
+          <view wx:else class="service-label">{{personalService ? '专属客服微信' : '客服微信'}}</view>
+          <text wx:if="{{serviceName}}" class="service-wechat-label">{{personalService ? '微信号' : '公共微信'}}</text>
+          <text user-select="{{true}}">{{serviceWechatId}}</text>
+        </view>
+        <button class="profile-copy-contact" size="mini" bindtap="onCopyServiceAccount" disabled="{{copyingServiceWechat}}" aria-label="复制{{personalService ? '专属客服' : '公共'}}微信号 {{serviceWechatId}}">{{copyingServiceWechat ? '复制中' : '复制'}}</button>
       </view>
     </block>
   </view>

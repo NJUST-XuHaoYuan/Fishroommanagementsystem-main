@@ -3,44 +3,44 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 12px;
-  margin: 0 var(--gutter);
-  padding: 21px 0 0;
-  border-bottom: 1px solid var(--engraving);
+  margin: 10px var(--gutter) 0;
+  padding: 16px 16px 0;
+  border-radius: 20px;
+  background: var(--surface);
 }
 
 .species-name {
-  color: var(--engraving);
-  font: 700 27px/36px var(--display);
-  letter-spacing: 1.5px;
+  color: var(--ink);
+  font: 600 24px/32px var(--ui);
   overflow-wrap: anywhere;
 }
 .species-scientific {
   grid-column: 1 / -1;
   margin-top: 3px;
   color: var(--muted);
-  font: italic 16px/23px var(--figures);
+  font: italic 16px/23px var(--serif);
   overflow-wrap: anywhere;
 }
 .product-subtitle { font: 400 14px/22px var(--ui); }
-.species-site { grid-column: 2; grid-row: 1; color: var(--brand-dark); font-size: 14px; line-height: 22px; }
+.species-site { grid-column: 2; grid-row: 1; color: var(--muted); font-size: 14px; line-height: 22px; }
 .site-unavailable { grid-column: 1 / -1; margin-top: 6px; color: var(--gold); font-size: 13px; line-height: 20px; }
 
 .species-overview, .overview-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; }
-.species-overview { grid-column: 1 / -1; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 12px 0 13px; }
-.overview-value { color: var(--engraving); font: 500 24px/28px var(--figures); overflow-wrap: anywhere; }
+.species-overview { grid-column: 1 / -1; align-items: center; justify-content: space-between; gap: 6px 12px; margin-top: 13px; padding: 13px 0; border-top: var(--rule) solid var(--line-soft); }
+.overview-value { color: var(--engraving); font: 600 24px/28px var(--figures); overflow-wrap: anywhere; }
 .overview-label { color: var(--muted); font-size: 13px; }
 .price-overview { justify-content: flex-end; margin-left: auto; min-width: 0; }
 .price-overview .overview-value { font-size: 22px; }
 .specimen-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 25px var(--grid-gap);
-  padding: 21px var(--gutter) 0;
+  gap: 14px var(--grid-gap);
+  padding: 16px var(--gutter) 0;
 }
 .specimen-main { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .specimen-media { background: #0a1725; }
 .placeholder { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; background: var(--surface-soft); }
-.specimen-product { font: 700 19px/26px var(--display); letter-spacing: .6px; overflow-wrap: anywhere; }
+.specimen-product { font: 600 17px/24px var(--ui); overflow-wrap: anywhere; }
 .specimen-spec { margin-top: 4px; color: var(--ink-soft); font-size: 13px; font-weight: 650; line-height: 20px; overflow-wrap: anywhere; }
 .specimen-site { margin-top: 3px; color: var(--brand-dark); font-size: 13px; font-weight: 500; line-height: 20px; }
 .specimen-meta { margin-top: 11px; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
@@ -51,7 +51,7 @@
   align-items: baseline;
   gap: 2px 6px;
   margin-top: auto;
-  padding: 12px 0 11px;
+  padding: 12px 0 0;
 }
 .specimen-original-price { color: var(--muted); font-size: 12px; text-decoration: line-through; }
 .latest-record {
@@ -60,10 +60,11 @@
   justify-content: space-between;
   gap: 6px;
   min-height: 44px;
-  border-top: var(--rule) solid var(--line);
+  margin: 0 13px;
+  border-top: var(--rule) solid var(--line-soft);
 }
 
-.record-label { color: var(--brand-dark); font-size: 13px; font-weight: 500; letter-spacing: .5px; }
+.record-label { color: var(--brand); font-size: 13px; font-weight: 500; }
 .record-arrow { color: var(--brand); }
 .specimens-page .state-panel.compact { margin: 16px var(--gutter); }
 .loading-hero { height: 104px; }
@@ -72,4 +73,10 @@
 
 @media (min-width: 600px) {
   .specimen-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 359px) {
+  .specimen-info { padding: 10px; }
+  .latest-record { margin: 0 10px; }
+  .species-site { font-size: 13px; }
 }

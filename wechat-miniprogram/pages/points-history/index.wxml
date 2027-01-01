@@ -3,18 +3,13 @@
     <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
   </view>
   <view class="history-balance">
-    <view class="ledger-plate" aria-hidden="true">
-      <image class="ledger-print" src="/assets/marine-engraving.jpg" mode="scaleToFill" />
+    <view class="ledger-caption">
+      <view class="balance-label">当前积分</view>
+      <button size="mini" class="rules-button" bindtap="onToggleRules" aria-label="积分规则" aria-expanded="{{showRules}}">
+        规则<text class="row-arrow {{showRules ? 'open' : ''}}" aria-hidden="true">›</text>
+      </button>
     </view>
-    <view class="ledger-copy">
-      <view class="ledger-caption">
-        <view class="balance-label">当前积分</view>
-        <button size="mini" class="rules-button" bindtap="onToggleRules" aria-expanded="{{showRules}}">
-          积分规则<text class="row-arrow {{showRules ? 'open' : ''}}" aria-hidden="true">›</text>
-        </button>
-      </view>
-      <view class="balance-number" style="--digits: {{points.length || 1}};">{{points || '—'}}<text wx:if="{{points}}" class="unit">分</text></view>
-    </view>
+    <view class="balance-number">{{points || '—'}}</view>
   </view>
   <view wx:if="{{showRules}}" class="point-rules">
     <view><text>每日签到</text>按北京时间每天可签一次。首日 1 分，连续签到每天翻倍，第 6 天起每天 32 分。漏签后从 1 分重新开始。</view>
@@ -26,21 +21,25 @@
     <button wx:for="{{filters}}" wx:key="key" size="mini" class="history-tab {{direction === item.key ? 'selected' : ''}}"
       data-direction="{{item.key}}" bindtap="onFilterTap" aria-pressed="{{direction === item.key}}">{{item.title}}</button>
   </view>
-  <block wx:for="{{chunks}}" wx:for-item="chunk" wx:key="id">
-    <block wx:for="{{chunk.rows}}" wx:key="key">
-      <view wx:if="{{item.newMonth}}" class="month" role="heading">{{item.month}}</view>
-      <view class="entry">
-        <view class="entry-copy">
-          <view class="entry-title">{{item.title}}</view>
-          <view class="entry-meta">
-            <text class="entry-date">{{item.date}}</text>
-            <text wx:if="{{item.reason}}" class="entry-note" user-select="{{true}}">{{item.reason}}</text>
+  <view wx:if="{{chunks.length}}" class="ledger-list">
+    <block wx:for="{{chunks}}" wx:for-item="chunk" wx:key="id">
+      <block wx:for="{{chunk.rows}}" wx:key="key">
+        <view wx:if="{{item.newMonth}}" class="month" role="heading">{{item.month}}</view>
+        <view class="entry">
+          <image wx:if="{{item.title === '每日签到'}}" class="entry-icon" src="/assets/checkin-calendar.svg" aria-hidden="true" />
+          <image wx:else class="entry-icon" src="/assets/mall-receipt.svg" aria-hidden="true" />
+          <view class="entry-copy">
+            <view class="entry-title">{{item.title}}</view>
+            <view class="entry-meta">
+              <text class="entry-date">{{item.date}}</text>
+              <text wx:if="{{item.reason}}" class="entry-note" user-select="{{true}}">{{item.reason}}</text>
+            </view>
           </view>
+          <text class="delta {{item.points < 0 ? 'spent' : ''}}">{{item.points > 0 ? '+' : '−'}}{{item.amount}}</text>
         </view>
-        <text class="delta {{item.points < 0 ? 'spent' : ''}}">{{item.points > 0 ? '+' : '−'}}{{item.amount}}<text class="unit">分</text></text>
-      </view>
+      </block>
     </block>
-  </block>
+  </view>
   <view wx:if="{{error}}" class="history-state" role="alert">{{error}}
     <button class="retry" size="mini" bindtap="onRetry">重新查询</button>
   </view>

@@ -1,40 +1,12 @@
 <view class="safe-page products-page {{categoryInfo.tone}}">
-  <view
-    class="custom-nav"
-    style="height: {{navigationHeight}}px; padding-top: {{statusBarHeight}}px;"
-  >
-    <view
-      class="custom-nav-content"
-      style="height: {{navBarHeight}}px; padding-right: {{menuRightPadding}}px;"
-    >
-      <view class="nav-brand-lockup">
-        <image class="nav-brand-logo" src="/assets/brand-logo.jpg" mode="aspectFit" aria-label="海洋森林 Marine Forest" />
-        <view class="nav-brand-copy">
-          <view class="nav-brand-title-row">
-            <text class="nav-brand-name">海洋森林</text>
-            <text class="nav-brand-purpose">生物选购</text>
-          </view>
-          <view class="nav-brand-slogan-row">
-            <image class="nav-brand-slogan-image" src="/assets/brand-slogan-zh.svg" mode="aspectFit" aria-label="种一片海" />
-            <text class="nav-brand-slogan-en">Grow an Ocean</text>
-          </view>
-        </view>
-      </view>
-    </view>
+  <view class="page-back-row points-nav" style="height: {{navigationHeight}}px; padding-top: {{statusBarHeight}}px;">
+    <button class="page-back-button" size="mini" aria-label="返回分类目录" bindtap="onBackTap">
+      <text class="page-back-arrow" aria-hidden="true">‹</text>
+    </button>
+    <text class="nav-label" role="heading" style="max-width: calc(100% - {{menuRightPadding * 2}}px);">{{categoryInfo.label || categoryKey || '商品列表'}}</text>
   </view>
 
   <view class="products-content">
-    <view class="back-row" style="top: {{navigationHeight}}px;">
-      <button class="back-button" size="mini" aria-label="返回分类目录" bindtap="onBackTap">
-        <text class="back-symbol" aria-hidden="true">‹</text>
-        <text>返回分类目录</text>
-      </button>
-      <view class="major-label">
-        <text wx:if="{{majorLabel}}">{{majorLabel}}</text>
-        <text class="location">所在地 · {{selectedSiteName}}</text>
-      </view>
-    </view>
-
     <view wx:if="{{loading}}" class="products-loading">
       <view class="skeleton loading-category"></view>
       <view class="skeleton loading-search"></view>
@@ -52,7 +24,7 @@
 
     <view wx:else>
       <view class="product-tools">
-        <view class="category-band {{categoryInfo.plate ? 'illustrated' : ''}}">
+        <view class="category-band {{categoryInfo.plate ? 'illustrated' : ''}} {{categoryInfo.plate.fullHeight ? 'full-height' : ''}}">
           <image
             wx:if="{{categoryInfo.plate}}"
             class="category-engraving"
@@ -61,10 +33,12 @@
             aria-label="{{categoryInfo.label}}代表图，{{categoryInfo.plate.name}}"
           />
           <view class="category-copy">
-            <view class="category-title">{{categoryInfo.label}}</view>
-            <view class="category-products">
-              <text>{{categoryInfo.productCount}} 款商品</text>
-              <text>{{categoryInfo.specimenCount}} {{categoryInfo.unit}}可选</text>
+            <view class="category-site" aria-label="{{majorLabel}}，所在地 · {{selectedSiteName}}">
+              <text wx:if="{{majorLabel}}">{{majorLabel}} · </text><text>{{selectedSiteId === 'all' ? '全部地点' : selectedSiteName}}</text>
+            </view>
+            <view class="category-products" aria-label="{{categoryInfo.productCount}} 款商品，{{categoryInfo.specimenCount}} {{categoryInfo.unit}}可选">
+              <text class="category-count">{{categoryInfo.specimenCount}}</text>
+              <text>{{categoryInfo.unit}}可选</text>
             </view>
           </view>
         </view>
@@ -74,7 +48,7 @@
           <input
             class="search-input"
             value="{{keyword}}"
-            placeholder="搜索商品、学名、规格或产地"
+            placeholder="搜索名称、学名、规格或产地"
             placeholder-class="search-placeholder"
             aria-label="在当前分类搜索商品、学名、规格或产地"
             confirm-type="search"
@@ -96,7 +70,7 @@
           class="product-card"
           hover-class="product-card-hover"
           role="button"
-          aria-label="查看{{item.name}}，{{item.size}}，{{item.specimenCount}}{{categoryInfo.unit}}可选"
+          aria-label="查看{{item.name}}，{{item.size}}，{{item.siteLabel}}{{item.specimenCount}}{{categoryInfo.unit}}可选"
           data-id="{{item.id}}"
           bindtap="onProductTap"
         >
@@ -112,11 +86,10 @@
               binderror="onCardImageError"
             />
             <view wx:else class="product-image product-placeholder">暂无图片</view>
-            <view class="product-count">{{item.specimenCount}} {{categoryInfo.unit}}</view>
+            <view class="product-count"><text wx:if="{{item.siteLabel}}">{{item.siteLabel}} · </text>{{item.specimenCount}} {{categoryInfo.unit}}</view>
           </view>
           <view class="product-copy">
-            <view class="product-name">{{item.name}}</view>
-            <view class="product-species">{{item.speciesName}}</view>
+            <view class="product-name">{{item.name}}<text wx:if="{{item.speciesName && item.speciesName !== item.name}}" class="product-species">{{item.speciesName}}</text></view>
             <view class="product-spec">{{item.size}} · {{item.origin}}</view>
             <view class="specimen-tags">
               <text wx:for="{{item.tags}}" wx:for-item="tag" wx:key="key" class="specimen-tag {{tag.tone}}">{{tag.label}}</text>

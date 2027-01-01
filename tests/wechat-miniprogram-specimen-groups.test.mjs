@@ -179,8 +179,8 @@ test("stock cards show blue identifiers, red notes and location labels, but no i
   assert.match(template, /class="specimen-site">\{\{[^}]*item.siteName[^}]*\}\}/);
   assert.match(page, /\}, "all"\)/);
   assert.match(template, /class="price-unit"> \/ \{\{item.unit\}\}/);
-  assert.match(styles, /\.specimen-number\s*\{[^}]*color: #183d72/);
-  assert.match(styles, /\.specimen-note\s*\{[^}]*color: #b43232/);
+  assert.match(styles, /\.specimen-number\s*\{[^}]*color: var\(--brand-dark\)/);
+  assert.match(styles, /\.specimen-note\s*\{[^}]*color: var\(--coral\)/);
   const detail = await read("pages/detail/index.wxml");
   assert.match(detail, /detail-number specimen-number/);
   assert.match(detail, /备注：\{\{specimen.notes\}\}/);
@@ -195,11 +195,11 @@ test("specimen status colors stay independent of the navigation palette", async 
 
 test("return navigation overrides native sizing and all three levels render wrapping multi-tags", async () => {
   const products = await read("pages/products/index.wxml");
-  const styles = await read("pages/products/index.wxss");
   const appStyles = await read("app.wxss");
-  assert.match(products, /<button[^>]*class="back-button"[^>]*size="mini"/);
-  assert.match(styles, /\.back-button\.back-button[\s\S]*?margin:\s*0 auto 0 0/);
-  assert.match(styles, /\.back-button\.back-button[\s\S]*?justify-content:\s*flex-start/);
+  assert.match(products, /<button[^>]*class="page-back-button"[^>]*size="mini"[^>]*aria-label="返回分类目录"/);
+  const back = appStyles.match(/\.points-nav \.page-back-button\[size="mini"\]\s*\{([^}]+)\}/)[1];
+  assert.match(back, /width:\s*44px;[\s\S]*height:\s*44px;/);
+  assert.match(back, /justify-content:\s*center/);
   assert.match(appStyles, /\.specimen-tags\s*\{[^}]*flex-wrap:\s*wrap/);
   assert.match(await read("pages/detail/index.wxml"), /class="detail-contact-button\b/);
   assert.doesNotMatch(await read("pages/detail/index.wxml"), /memberListHeight|onMemberTap/);

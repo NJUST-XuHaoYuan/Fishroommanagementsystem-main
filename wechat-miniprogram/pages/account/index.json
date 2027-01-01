@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "会员中心",
-  "navigationBarBackgroundColor": "#ffffff",
+  "navigationBarBackgroundColor": "#f2f4f8",
   "navigationBarTextStyle": "black",
-  "enablePullDownRefresh": true
+  "enablePullDownRefresh": true,
+  "backgroundColor": "#f2f4f8"
 }

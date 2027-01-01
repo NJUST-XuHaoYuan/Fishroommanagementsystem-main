@@ -1,1 +1,5 @@
-{ "navigationBarTitleText": "隐私说明" }
+{
+  "navigationBarTitleText": "隐私说明",
+  "navigationBarBackgroundColor": "#f2f4f8",
+  "backgroundColor": "#f2f4f8"
+}

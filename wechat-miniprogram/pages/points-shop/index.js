@@ -17,7 +17,7 @@ function productMedia(item, faces) {
   return { photos: paths.map(path => buildUrl(path)), banknote: !!paper.length && paper.includes(paths[0]) };
 }
 const filters = { sort: 0, query: "", categoryIndex: 0, stockOnly: false, enoughOnly: false };
-const empty = { ...filters, points: null, items: [], categories: [], hasFilters: false, records: [], status: "", selected: null, review: null, cart: null, cartError: "", notice: "", error: "" };
+const empty = { ...filters, filterOpen: false, points: null, items: [], categories: [], hasFilters: false, records: [], status: "", selected: null, review: null, cart: null, cartError: "", notice: "", error: "" };
 const statusNames = { pending: "待发放", fulfilled: "已发放", cancelled: "已取消" };
 const statusOptions = Object.entries(statusNames).map(([value, label]) => ({ value, label }));
 const notify = title => wx.showToast({ title, icon: "none" });
@@ -174,7 +174,7 @@ Page({
   onUnload() { this.hidden = true; this.request = this.context = null; },
   onBackTap() { returnToParent("pages/account/index"); },
   async onPullDownRefresh() {
-    try { if (!this.data.selected && !this.data.review && !this.sending) await this.reload(); }
+    try { if (!this.data.selected && !this.data.review && !this.data.filterOpen && !this.sending) await this.reload(); }
     finally { wx.stopPullDownRefresh(); }
   },
   onRefresh() { if (!this.data.loading && !this.sending) return this.reload(); },
@@ -234,7 +234,7 @@ Page({
   },
   onTabTap(event) {
     const tab = event.currentTarget.dataset.tab;
-    if (!this.context || this.sending || this.data.selected || this.data.review) return;
+    if (!this.context || this.sending || this.data.selected || this.data.review || this.data.filterOpen) return;
     if (tab !== "items" && tab !== "records" && !(tab === "cart" && this.context.limit)) return;
     this.setData({ tab });
     resetScroll();
@@ -253,10 +253,18 @@ Page({
   onSearch(event) { this.filterShop({ query: event.detail.value }); },
   onClearSearch() { this.filterShop({ query: "" }); },
   onChangeCategory(event) { this.filterShop({ categoryIndex: Number(event.detail.value) }); },
+  onOpenFilters() {
+    if (!this.context || this.sending || this.data.tab !== "items" || !this.data.hasFilters || this.data.selected || this.data.review) return;
+    wx.hideKeyboard?.();
+    this.setData({ filterOpen: true });
+  },
   onStockFilter() { this.filterShop({ stockOnly: !this.data.stockOnly }); },
   onPointsFilter() { this.filterShop({ enoughOnly: !this.data.enoughOnly }); },
   onDefaultSort() { this.filterShop({ sort: 0 }); },
-  onSort() { this.filterShop({ sort: this.data.sort === 1 ? -1 : 1 }); },
+  onSort(event) {
+    const direction = Number(event?.currentTarget?.dataset?.direction);
+    this.filterShop({ sort: direction === 1 || direction === -1 ? direction : this.data.sort === 1 ? -1 : 1 });
+  },
   onResetFilters() { this.filterShop(filters); },
   onImageError(event) {
     const { id, src } = event.currentTarget.dataset;
@@ -282,7 +290,7 @@ Page({
     }
   },
   onItemTap(event) {
-    if (!this.context || this.sending || this.data.selected || this.data.review) return;
+    if (!this.context || this.sending || this.data.selected || this.data.review || this.data.filterOpen) return;
     const selected = this.data.items.find(item => item.id === event.currentTarget.dataset.id);
     if (!selected) return;
     const photos = this.context.media.get(selected.id) || [];
@@ -351,8 +359,8 @@ Page({
     }
   },
   onCloseItem() {
-    if (!this.sending && (this.data.review || this.data.selected)) {
-      this.setData({ review: null, selected: null });
+    if (!this.sending && (this.data.review || this.data.selected || this.data.filterOpen)) {
+      this.setData({ review: null, selected: null, filterOpen: false });
     }
   },
   onCloseReview() {
@@ -389,7 +397,7 @@ Page({
   },
   onQuickAdd(event) {
     const item = this.data.items.find(row => row.id === event.currentTarget.dataset.id);
-    if (!item || this.data.selected || !item.stock) return;
+    if (!item || this.data.selected || this.data.filterOpen || !item.stock) return;
     if (item.voucherAmounts || item.choose || item.retry || !this.data.cart || this.data.cart.retry) return this.onItemTap(event);
     this.addItem(item);
   },

@@ -23,54 +23,60 @@
     </view>
   </view>
 
-  <view class="catalog-utilities">
-    <view wx:if="{{serviceWechatId}}" class="catalog-service">
-      <view class="catalog-service-info">
-        <view wx:if="{{serviceName}}" class="catalog-service-label service-person">专属客服<text class="service-name">{{serviceName}}</text><text wx:if="{{!personalService}}"> · 微信未设置</text></view>
-        <text wx:if="{{serviceName}}" class="catalog-service-label">{{personalService ? '微信号' : '公共微信'}}</text>
-        <text wx:else class="catalog-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</text>
-        <text class="catalog-service-id" user-select="{{true}}">{{serviceWechatId}}</text>
+  <view class="catalog-tools">
+    <view class="catalog-utilities">
+      <view wx:if="{{serviceWechatId}}" class="catalog-service">
+        <view class="catalog-service-info">
+          <text wx:if="{{serviceName && personalService}}" class="catalog-service-label service-name" aria-label="专属客服{{serviceName}}">{{serviceName}}</text>
+          <block wx:elif="{{serviceName}}">
+            <view class="catalog-service-label service-person">专属客服<text class="service-name">{{serviceName}}</text> · 微信未设置</view>
+            <text class="catalog-service-label">公共微信</text>
+          </block>
+          <text wx:else class="catalog-service-label">{{personalService ? '专属客服微信' : '客服微信'}}</text>
+          <text class="catalog-service-id" user-select="{{true}}">{{serviceWechatId}}</text>
+        </view>
+        <button class="catalog-service-copy" size="mini" hover-class="catalog-service-copy-hover"
+          disabled="{{copyingServiceWechat}}" aria-label="复制{{personalService ? '专属客服' : '公共'}}微信号 {{serviceWechatId}}"
+          bindtap="onCopyServiceWechat">
+          <text wx:if="{{copyingServiceWechat}}" class="catalog-service-action">复制中</text>
+          <image wx:else class="copy-icon" src="/assets/copy-blue.svg" mode="aspectFit" aria-hidden="true" />
+        </button>
       </view>
-      <button class="catalog-service-copy" size="mini" hover-class="catalog-service-copy-hover"
-        disabled="{{copyingServiceWechat}}" aria-label="复制{{personalService ? '专属客服' : '公共'}}微信号 {{serviceWechatId}}"
-        bindtap="onCopyServiceWechat">
-        <text class="catalog-service-action">{{copyingServiceWechat ? '复制中' : '复制'}}</text>
+      <view wx:else class="catalog-service"><text class="catalog-service-label">正在获取客服微信…</text></view>
+      <button wx:if="{{showCustomerTools}}" class="utility-button" size="mini" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
+        <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text>
+      </button>
+      <button class="utility-button" size="mini" bindtap="onAccountTap">
+        <image class="utility-icon" src="/assets/user-round.svg" aria-hidden="true" /><text>会员中心</text>
       </button>
     </view>
-    <view wx:else class="catalog-service"><text class="catalog-service-label">正在获取客服微信…</text></view>
-    <button wx:if="{{showCustomerTools}}" class="utility-button" size="mini" open-type="contact" show-message-card="{{true}}" send-message-title="海洋森林 · 生物选购" send-message-path="/pages/catalog/index">
-      <image class="utility-icon" src="/assets/message-circle.svg" aria-hidden="true" /><text>咨询客服</text>
-    </button>
-    <button class="utility-button" size="mini" bindtap="onAccountTap">
-      <image class="utility-icon" src="/assets/user-round.svg" aria-hidden="true" /><text>会员中心</text>
-    </button>
-  </view>
 
-  <view class="catalog-search">
-    <view class="catalog-search-icon" aria-hidden="true"></view>
-    <input class="catalog-search-input" value="{{keyword}}" placeholder="搜索名称、俗名或学名"
-      placeholder-class="catalog-search-placeholder" aria-label="搜索所有分类的生物名称、俗名、学名、规格或产地"
-      maxlength="80" confirm-type="search" bindinput="onSearchInput" bindconfirm="onSearchInput" />
-    <button wx:if="{{keyword}}" class="catalog-search-clear" size="mini" bindtap="onClearSearch" aria-label="清空搜索，返回分类目录">清空</button>
-  </view>
-
-  <view class="catalog-site-filter">
-    <view class="catalog-site-label">
-      <image class="site-pin" src="/assets/site-pin.svg" aria-hidden="true" />
-      <text>所在地</text>
+    <view class="catalog-search">
+      <view class="catalog-search-icon" aria-hidden="true"></view>
+      <input class="catalog-search-input" value="{{keyword}}" placeholder="搜索名称、学名、规格或产地"
+        placeholder-class="catalog-search-placeholder" aria-label="搜索所有分类的生物名称、俗名、学名、规格或产地"
+        maxlength="80" confirm-type="search" bindinput="onSearchInput" bindconfirm="onSearchInput" />
+      <button wx:if="{{keyword}}" class="catalog-search-clear" size="mini" bindtap="onClearSearch" aria-label="清空搜索，返回分类目录">清空</button>
     </view>
-    <view class="catalog-site-options">
-      <button
-        wx:for="{{siteOptions}}"
-        wx:key="id"
-        class="catalog-site-button {{selectedSiteId === item.id ? 'is-selected' : ''}}"
-        size="mini"
-        hover-class="catalog-site-hover"
-        aria-label="只看{{item.id === 'all' ? '全部所在地' : item.label}}的生物{{selectedSiteId === item.id ? '，已选中' : ''}}"
-        aria-pressed="{{selectedSiteId === item.id}}"
-        data-site-id="{{item.id}}"
-        bindtap="onSiteTap"
-      >{{item.label}}</button>
+
+    <view class="catalog-site-filter">
+      <view class="catalog-site-label">
+        <image class="site-pin" src="/assets/site-pin.svg" aria-hidden="true" />
+        <text>所在地</text>
+      </view>
+      <view class="catalog-site-options">
+        <button
+          wx:for="{{siteOptions}}"
+          wx:key="id"
+          class="catalog-site-button {{selectedSiteId === item.id ? 'is-selected' : ''}}"
+          size="mini"
+          hover-class="catalog-site-hover"
+          aria-label="只看{{item.id === 'all' ? '全部所在地' : item.label}}的生物{{selectedSiteId === item.id ? '，已选中' : ''}}"
+          aria-pressed="{{selectedSiteId === item.id}}"
+          data-site-id="{{item.id}}"
+          bindtap="onSiteTap"
+        ><text class="site-name">{{item.label}}</text></button>
+      </view>
     </view>
   </view>
 
@@ -93,24 +99,26 @@
       <text class="search-results-summary">{{searchProductCount}} 款 · {{selectedSiteId === 'all' ? '全部所在地' : selectedSiteName}}</text>
     </view>
     <view wx:if="{{searchResults.length}}" class="search-result-list">
-      <button wx:for="{{searchResults}}" wx:key="id" class="search-result" size="mini" disabled="{{refreshing}}" hover-class="search-result-hover"
-        role="button" aria-disabled="{{refreshing}}" aria-label="查看{{item.name}}，{{item.size}}，{{item.specimenCount}}{{item.unit}}可选"
+      <button wx:for="{{searchResults}}" wx:key="id" class="search-result product-card" size="mini" disabled="{{refreshing}}" hover-class="search-result-hover"
+        role="button" aria-disabled="{{refreshing}}" aria-label="查看{{item.name}}，{{item.size}}，{{item.siteLabel}}{{item.specimenCount}}{{item.unit}}可选"
         data-id="{{item.id}}" bindtap="onSearchProductTap">
-        <view class="search-result-media">
-          <image wx:if="{{item.image}}" class="search-result-image" src="{{item.image}}" mode="aspectFit" lazy-load
+        <view class="product-media">
+          <image wx:if="{{item.image}}" class="product-image" src="{{item.image}}" mode="aspectFill" lazy-load
             data-id="{{item.id}}" data-src="{{item.image}}" binderror="onSearchImageError" />
-          <text wx:else class="search-result-placeholder">暂无图片</text>
+          <text wx:else class="product-image product-placeholder">暂无图片</text>
+          <view class="product-count"><text wx:if="{{item.siteLabel}}">{{item.siteLabel}} · </text>{{item.specimenCount}} {{item.unit}}</view>
         </view>
-        <view class="search-result-copy">
-          <view class="search-result-name">{{item.name}}</view>
-          <view class="search-result-species">{{item.speciesName}}</view>
-          <view class="search-result-spec">{{item.size}} · {{item.origin}}</view>
-          <view class="search-result-footer">
-            <view class="search-result-price">{{item.priceText}}<text wx:if="{{item.priceNote}}" class="search-result-price-note">{{item.priceNote}}</text></view>
-            <text class="search-result-count">{{item.specimenCount}} {{item.unit}}可选</text>
+        <view class="product-copy">
+          <view class="product-name">{{item.name}}<text wx:if="{{item.speciesName && item.speciesName !== item.name}}" class="product-species">{{item.speciesName}}</text></view>
+          <view class="product-spec">{{item.size}} · {{item.origin}}</view>
+          <view class="specimen-tags">
+            <text wx:for="{{item.tags}}" wx:for-item="tag" wx:key="key" class="specimen-tag {{tag.tone}}">{{tag.label}}</text>
+          </view>
+          <view class="product-footer">
+            <view class="product-price">{{item.priceText}}<text wx:if="{{item.priceNote}}" class="price-note">{{item.priceNote}}</text></view>
+            <text class="product-arrow" aria-hidden="true">›</text>
           </view>
         </view>
-        <text class="search-result-arrow" aria-hidden="true">›</text>
       </button>
     </view>
     <view wx:else class="state-panel compact">
@@ -133,11 +141,9 @@
         </view>
         <view class="major-title">
           <text>{{major.label}}</text>
-          <text class="major-english" aria-hidden="true">{{chapterTitles[major.tone] || ''}}</text>
         </view>
         <view class="major-summary">
           <view><text class="summary-value">{{major.categoryCount}}</text> 小类</view>
-          <view class="summary-divider" aria-hidden="true"></view>
           <view><text class="summary-value">{{major.specimenCount}}</text> {{major.unit}}</view>
         </view>
       </view>
@@ -157,7 +163,7 @@
         >
           <view class="minor-copy">
             <view class="minor-name">{{minor.label}}</view>
-            <view class="minor-meta">{{minor.productCount}} 款 · {{minor.specimenCount}} {{minor.unit}}</view>
+            <view class="minor-meta">{{minor.specimenCount}} {{minor.unit}}</view>
           </view>
           <text class="minor-arrow" aria-hidden="true">›</text>
         </button>

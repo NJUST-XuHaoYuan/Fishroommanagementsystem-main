@@ -20,16 +20,20 @@ test("catalog keeps real category counts, brand assets and accessible navigation
   assert.match(template, /bindtap="onMinorCategoryTap"/);
 });
 
-test("catalog uses unframed two-column rows with stable touch targets", () => {
+test("catalog groups two-column rows with inset rules and 44px city controls", () => {
   assert.match(styles, /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
   assert.match(styles, /\.minor-grid\.single \.minor-link\s*\{\s*grid-column: 1 \/ -1;/);
   assert.doesNotMatch(styles, /\[size=/, "catalog buttons use class selectors compatible with WXSS");
   const buttonRule = styles.match(/\.minor-grid \.minor-link\s*\{([^}]+)\}/)[1];
   assert.match(buttonRule, /width: 100%/);
-  assert.match(buttonRule, /min-height: 56px/);
+  assert.match(buttonRule, /min-height: 69px/);
   assert.match(buttonRule, /margin: 0/);
-  assert.match(buttonRule, /border-bottom: 1px solid var\(--catalog-rule\)/);
-  assert.doesNotMatch(styles, /border-right:|box-shadow:/);
+  assert.doesNotMatch(buttonRule, /border-(?:right|left|top|bottom):|box-shadow:/);
+  assert.match(styles, /\.minor-grid \.minor-link::before\s*\{[^}]*left: 18px;[^}]*right: 14px;[^}]*height: var\(--rule\)/);
+  assert.match(styles, /\.major-section\s*\{[^}]*border-radius: 20px;[^}]*overflow: hidden/);
+  assert.match(styles, /\.catalog-site-options \.catalog-site-button\s*\{[^}]*min-height: 44px/);
+  assert.match(styles, /\.catalog-site-button\.is-selected \.site-name\s*\{[^}]*background: var\(--surface\)/);
+  assert.match(template, /aria-pressed="{{selectedSiteId === item\.id}}"/);
   assert.doesNotMatch(styles, /font-size:\s*[^;]*(?:rpx|vw)/);
   for (const tone of ["coral", "invertebrate", "consumable"]) {
     assert.ok(styles.includes(`.major-section.${tone}`));
@@ -67,18 +71,19 @@ test("the invertebrate heading exposes the coral outline without either neighbou
   assert.ok(px("major-header", "padding-right") >= frame + 2, "keep labels clear of the plate");
 });
 
-test("catalog and products retain the brand, shopping purpose and original slogan", async () => {
+test("home retains the full brand and slogan while the inner bar identifies the selected family", async () => {
   const products = await readFile(new URL("../products/index.wxml", base), "utf8");
   const globalStyles = await readFile(new URL("../../app.wxss", base), "utf8");
-  for (const page of [template, products]) {
-    assert.match(page, /class="nav-brand-logo"[^>]*mode="aspectFit"[^>]*aria-label="海洋森林 Marine Forest"/);
-    assert.match(page, /class="nav-brand-name">海洋森林<\/text>/);
-    assert.match(page, /class="nav-brand-purpose">生物选购<\/text>/);
-    assert.match(page, /class="nav-brand-slogan-en">Grow an Ocean<\/text>/);
-    assert.match(page, /class="nav-brand-slogan-image"[^>]*src="\/assets\/brand-slogan-zh\.svg"[^>]*mode="aspectFit"[^>]*aria-label="种一片海"/);
-    assert.ok(page.indexOf('class="nav-brand-name"') < page.indexOf('class="nav-brand-purpose"'));
-    assert.doesNotMatch(page, /brand-slogan\.png/);
-  }
+  assert.match(template, /class="nav-brand-logo"[^>]*mode="aspectFit"[^>]*aria-label="海洋森林 Marine Forest"/);
+  assert.match(template, /class="nav-brand-name">海洋森林<\/text>/);
+  assert.match(template, /class="nav-brand-purpose">生物选购<\/text>/);
+  assert.match(template, /class="nav-brand-slogan-en">Grow an Ocean<\/text>/);
+  assert.match(template, /class="nav-brand-slogan-image"[^>]*src="\/assets\/brand-slogan-zh\.svg"[^>]*mode="aspectFit"[^>]*aria-label="种一片海"/);
+  assert.ok(template.indexOf('class="nav-brand-name"') < template.indexOf('class="nav-brand-purpose"'));
+  assert.doesNotMatch(template, /brand-slogan\.png/);
+  assert.match(products, /class="nav-label"[^>]*>{{categoryInfo\.label \|\| categoryKey \|\| '商品列表'}}/);
+  assert.match(products, /class="category-count">{{categoryInfo\.specimenCount}}/);
+  assert.doesNotMatch(products, /nav-brand-lockup|brand-slogan\./);
   assert.match(globalStyles, /\.nav-brand-logo\s*\{[^}]*width: 52px;[^}]*height: 52px;/);
   assert.match(globalStyles, /\.nav-brand-copy\s*\{[^}]*min-width: 0;[^}]*flex-direction: column;/);
   assert.match(globalStyles, /\.nav-brand-name\s*\{[^}]*white-space: nowrap;/);
@@ -103,8 +108,7 @@ test("all local pictures and media together fit the WeChat package budget", asyn
 
 test("the catalog and member login reuse the manual cover with a separate brand mark", async () => {
   const account = await readFile(new URL("../account/index.wxml", base), "utf8");
-  const products = await readFile(new URL("../products/index.wxml", base), "utf8");
-  for (const page of [template, account, products]) {
+  for (const page of [template, account]) {
     assert.match(page, /<image\b[^>]*src="\/assets\/brand-logo\.jpg"[^>]*mode="aspectFit"[^>]*aria-label="海洋森林 Marine Forest"/);
   }
   assert.match(template, /<image\b[^>]*src="\/assets\/marine-engraving\.jpg"[^>]*aria-hidden="true"/);

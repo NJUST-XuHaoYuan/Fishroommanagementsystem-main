@@ -1,6 +1,6 @@
 <view class="safe-page fish-analysis">
   <view class="page-back-row points-nav" style="height: {{header.navigationHeight || 48}}px; padding-top: {{header.statusBarHeight || 0}}px;">
-    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+    <button class="page-back-button" size="mini" aria-label="返回会员中心" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
     <text class="nav-label" role="heading">鱼病分析</text>
   </view>
   <view wx:if="{{member && offer}}" class="points-banner">
@@ -103,7 +103,7 @@
       <view class="media-section">
         <view class="label-row">
           <view class="section-title" role="heading">
-            <block wx:if="{{offer.enabled && member && points >= offer.price}}">鱼只影像<text class="case-price">{{offer.price}} 积分 / 次</text></block>
+            <block wx:if="{{offer.enabled && member && points >= offer.price}}">鱼只影像</block>
             <block wx:else>拍摄建议</block>
           </view>
           <button wx:if="{{offer.enabled && member && points >= offer.price}}" size="mini" class="text-action" bindtap="onGuidance" aria-expanded="{{guidance}}">
@@ -118,11 +118,11 @@
           <view class="media-choices" wx:if="{{!files.length}}">
             <button class="media-button" size="mini" bindtap="onChoose" data-kind="photo" disabled="{{working || submitting}}">
               <image src="/assets/analysis-camera.svg" class="choice-icon" aria-hidden="true" />
-              <view>选择照片</view><text class="caption">1 至 3 张</text>
+              <view>选择照片</view>
             </button>
             <button class="media-button" size="mini" bindtap="onChoose" data-kind="video" disabled="{{working || submitting}}">
               <image src="/assets/analysis-video.svg" class="choice-icon" aria-hidden="true" />
-              <view>选择视频</view><text class="caption">1 至 15 秒</text>
+              <view>选择视频</view>
             </button>
           </view>
           <view wx:else class="selected-files">
@@ -138,7 +138,7 @@
             </button>
             <button wx:if="{{kind === 'video'}}" class="text-action" size="mini" data-kind="video" disabled="{{working}}" bindtap="onChoose">更换视频</button>
           </view>
-          <view class="caption">{{working ? '正在准备影像…' : files.length ? '确认后才会上传，原片不会公开。' : '可拍摄或从相册选取，合计不超过 7 MB。'}}</view>
+          <view class="caption">{{working ? '正在准备影像…' : files.length ? '确认后才会上传，原片不会公开。' : '最多 3 张照片或 1 段 15 秒视频，限 7 MB。'}}</view>
         </block>
       </view>
 
@@ -151,10 +151,10 @@
           </view>
           <view class="case-label">异常表现</view>
           <textarea class="observation" value="{{symptoms}}" bindinput="onField" data-field="symptoms" maxlength="400"
-            placeholder="哪里异常、持续多久了？同缸鱼也有吗？" aria-label="异常表现，必填" cursor-spacing="78"
+            placeholder="什么时候开始异常？同缸的鱼有类似情况吗？" aria-label="异常表现，必填" cursor-spacing="78"
             disabled="{{submitting}}" placeholder-class="field-placeholder" />
           <button class="extra-toggle" size="mini" bindtap="onExpand" aria-expanded="{{expanded}}">
-            补充水质与近期变化<text>选填</text><view class="row-arrow {{expanded ? 'expanded' : 'down'}}" aria-hidden="true"></view>
+            补充水质与近期变化（选填）<view class="row-arrow {{expanded ? 'expanded' : 'down'}}" aria-hidden="true"></view>
           </button>
           <view class="more-fields" wx:if="{{expanded}}">
             <view class="case-label">水质记录</view>
@@ -167,12 +167,12 @@
         </view>
         <view wx:if="{{urgent}}" class="report-alert urgent" role="alert">如出现急喘、失衡或多条鱼同时异常，请立即核对增氧与循环，并尽快联系水生动物兽医。</view>
         <view class="case-submit">
+          <button class="primary-button" bindtap="onSubmit" disabled="{{loading || working || submitting}}">提交分析 · {{offer.price}} 积分</button>
           <view class="privacy-line">
-            <text>仅拍鱼只，避免个人信息。影像和描述由 DeepSeek 分析。</text>
+            <text>成功生成报告才扣分</text>
             <button class="text-action" size="mini" bindtap="onPrivacy">隐私说明</button>
           </view>
-          <button class="primary-button" bindtap="onSubmit" disabled="{{loading || working || submitting}}">提交分析 · {{offer.price}} 积分</button>
-          <view class="caption fee-tip">仅生成报告后扣分，分析失败不扣分。</view>
+          <view class="caption">仅拍鱼只，避免个人信息。影像和描述由 DeepSeek 分析。</view>
         </view>
       </block>
       <view class="safety-note">AI 建议仅供参考。如有浮头、失衡或突然死亡，请尽快联系水生动物兽医。</view>

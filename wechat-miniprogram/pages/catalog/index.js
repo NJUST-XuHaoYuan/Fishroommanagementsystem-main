@@ -19,7 +19,6 @@ function decodeKeyword(value) {
 
 Page({
   data: {
-    chapterTitles: { marine: "Marine Fish", coral: "Corals", invertebrate: "Invertebrates", consumable: "Supplies" },
     showCustomerTools,
     serviceWechatId: "",
     serviceName: "",
@@ -46,6 +45,10 @@ Page({
     this.setData({ selectedSiteId: site.id, selectedSiteName: site.label });
     this.applySearch(decodeKeyword(options.keyword));
     this.loadCatalog();
+  },
+
+  onResize() {
+    this.setData(getNavigationMetrics());
   },
 
   onShow() {

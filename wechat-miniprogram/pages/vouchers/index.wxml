@@ -71,7 +71,7 @@
       </button>
     </block>
   </view>
-  <page-container show="{{!!selected}}" position="bottom" round="{{false}}" bind:leave="onCloseNote">
+  <page-container show="{{!!selected}}" position="bottom" round="{{true}}" bind:leave="onCloseNote">
     <view wx:if="{{selected}}" class="wallet-sheet">
       <view class="sheet-top">
         <view role="heading">{{selected.value}} 元抵扣券</view>

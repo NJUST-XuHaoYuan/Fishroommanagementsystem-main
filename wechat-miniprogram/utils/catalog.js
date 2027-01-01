@@ -439,6 +439,11 @@ function buildViewModel(catalog, siteId = "all") {
   const productCards = normalized.products.map((product) => {
     const species = speciesById[product.speciesId] || {};
     const productSpecimens = byProduct.get(product.id) || [];
+    // Cards can combine specimens at both stores. Only name a store when
+    // every visible specimen belongs to that same known location.
+    const site = productSpecimens[0]?.siteId;
+    const siteLabel = Object.prototype.hasOwnProperty.call(SITE_NAMES, site)
+      && productSpecimens.every((item) => item.siteId === site) ? SITE_NAMES[site] : "";
     const prices = productSpecimens.map((item) => item.price).filter((value) => value > 0);
     const minPrice = prices.length ? Math.min(...prices) : product.defaultPrice;
     const category = species.category || "其他";
@@ -458,6 +463,7 @@ function buildViewModel(catalog, siteId = "all") {
       previewVideo: "",
       hasVideoPreview: false,
       tags: summarizeSpecimenTags(productSpecimens, DEFAULT_MAJOR_CATEGORIES.find((item) => item.key === majorKey).unit),
+      siteLabel,
       specimenCount: productSpecimens.length,
       price: minPrice,
       priceText: formatMoney(minPrice),

@@ -1,46 +1,61 @@
 .profile-page { max-width: 640px; margin: 0 auto; }
+.profile-page .balance-copy { padding: 16px 6px 0 0; }
 .profile-page .profile-number {
-  font-size: min(6.7vw, 38px);
-  letter-spacing: .015em;
-  margin-top: 6px;
+  margin-top: 3px;
+  font: 600 clamp(18px, 5.8vw, 26px)/1.5 var(--figures);
+  letter-spacing: .005em;
 }
-.profile-section { margin: 0 var(--gutter); border-top: var(--rule) solid var(--line-soft); }
+.profile-page .profile-copy, .profile-heading .membership-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-height: 44px;
+  padding: 0;
+  gap: 5px;
+  margin: 0 auto;
+  color: var(--brand);
+  font: 500 14px/22px var(--ui);
+}
+.copy-icon { width: 15px; height: 15px; }
+.edit-icon { width: 17px; height: 17px; }
+.profile-section { margin: 0 var(--gutter); }
 .profile-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 12px;
-  padding: 0 0 8px;
-  border-bottom: var(--rule) solid var(--brand);
+  margin: 13px 3px 5px;
 }
-.points-heading { font: 600 20px/28px var(--display); color: var(--engraving); letter-spacing: .08em; }
-.profile-heading .membership-link {
-  min-width: 48px;
-  min-height: 44px;
-  margin: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--brand);
-  font: 500 15px/44px var(--ui);
-  text-align: right;
-}
+.points-heading { font: 600 18px/25px var(--ui); }
+.profile-heading .membership-link { margin: 0; min-width: 48px; justify-content: flex-end; font-size: 15px; }
+.profile-fields { display: flex; flex-direction: column; overflow: hidden; background: var(--surface); border-radius: 20px; }
 .profile-row {
   display: flex;
-  align-items: flex-start;
-  gap: var(--grid-gap);
-  padding: 17px 0;
+  align-items: baseline;
+  gap: 12px;
+  min-height: 59px;
+  margin: 0 0 0 17px;
+  padding: 17px 17px 16px 0;
   font-size: 16px;
   line-height: 24px;
+  text-align: right;
   border-bottom: var(--rule) solid var(--line-soft);
 }
-.profile-label { flex: 0 0 4.8em; color: var(--muted); font-size: 14px; }
+.profile-row:last-child:not(.profile-edit), .profile-row.tail-row { border-bottom: none; }
+.profile-label { flex: 0 0 4.4em; color: var(--muted); font: 400 15px/24px var(--ui); text-align: left; }
 .profile-value { flex: 1; min-width: 0; overflow-wrap: anywhere; word-break: break-all; }
 .profile-empty, .membership-placeholder { color: var(--muted); }
-.profile-fields { display: flex; flex-direction: column; }
-.profile-choice { width: 100%; text-align: left; }
-.profile-edit { padding: 0; border-bottom-color: var(--brand-border); }
-.profile-edit:focus-within { border-bottom-color: var(--brand); }
-.profile-edit .profile-label { padding: 17px 0; }
+.profile-fields .profile-choice {
+  width: auto;
+  margin: 0 0 0 17px;
+  padding: 17px 17px 16px 0;
+  text-align: right;
+}
+.profile-edit {
+  align-items: flex-start;
+  padding: 0 17px 0 0;
+}
+.profile-edit .profile-label { padding: 17px 0 16px; color: var(--brand); }
 .profile-input {
   flex: 1;
   width: 0;
@@ -48,9 +63,38 @@
   min-height: 58px;
   padding: 17px 0;
   height: auto;
+  text-align: right;
   font: 400 16px/24px var(--ui);
   color: var(--ink);
 }
-.profile-note, .profile-error { margin: 16px 0; color: var(--muted); font-size: 14px; line-height: 23px; }
+.profile-note, .profile-error { margin: 12px 5px 18px; color: var(--muted); font-size: 14px; line-height: 22px; }
 .profile-error { color: var(--coral); }
-.profile-section .primary-button { margin-top: 24px; }
+.service-account {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border-radius: 20px;
+  background: var(--surface);
+  padding: 17px 16px;
+}
+.service-account .utility-icon { flex-basis: 22px; width: 22px; height: 22px; }
+.service-info { flex: 1; min-width: 0; color: var(--muted); font: 400 14px/19px var(--ui); overflow-wrap: anywhere; }
+.service-info .service-label { margin-bottom: 3px; font-size: 14px; line-height: 22px; color: var(--ink); }
+.service-info .service-person { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--muted); }
+.service-info .service-name { order: -1; margin-left: 0; color: var(--ink); font-size: 16px; }
+.service-info .service-wechat-label { font-size: 14px; }
+.service-account .profile-copy-contact {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 28px;
+  color: var(--brand);
+  background: var(--brand-soft);
+  font: 550 14px/22px var(--ui);
+}
+@media (max-width: 375px) {
+  .profile-row, .profile-fields .profile-choice { margin-left: 14px; padding-right: 14px; gap: 8px; }
+}

@@ -434,6 +434,53 @@ test("catalog search and filters combine against available prices and never hide
   assert.deepEqual(ids(), [voucher.id, picture.id, product.id]);
 });
 
+test("the shop filter sheet combines explicit sorting with stock and balance, without spending or changing tabs", async () => {
+  const template = await read("pages/points-shop/index.wxml");
+  assert.equal((template.match(/<page-container\b/g) || []).length, 1);
+  assert.match(template, /show="{{filterOpen \|\| !!selected \|\| !!review}}"/);
+  assert.match(template, /data-direction="1" bindtap="onSort"/);
+  assert.match(template, /data-direction="-1" bindtap="onSort"/);
+  const { page, open, requests, wx } = harness();
+  let hidden = 0;
+  wx.hideKeyboard = () => { hidden++; };
+  await open();
+  page.onOpenFilters();
+  assert.equal(page.data.filterOpen, false);
+  await open({ ...listing, cartLimit: 20, items: [product, picture, { ...product, id: id(4), stock: 0, points: 250 }] });
+  page.onOpenFilters();
+  assert.equal(hidden, 1);
+  assert.equal(page.data.filterOpen, true);
+  const ids = () => Array.from(page.data.items, row => row.id);
+  page.onSort(event({ direction: "-1" }));
+  page.onSort(event({ direction: "-1" }));
+  assert.deepEqual(ids(), [picture.id, id(4), product.id]);
+  page.onSort(event({ direction: 1 }));
+  assert.deepEqual(ids(), [product.id, id(4), picture.id]);
+  page.onPointsFilter();
+  assert.deepEqual(ids(), [product.id, id(4)]);
+  page.onStockFilter();
+  assert.deepEqual(ids(), [product.id]);
+  page.onQuickAdd(eventFor(product.id));
+  page.onItemTap(eventFor(product.id));
+  page.onTabTap(event({ tab: "cart" }));
+  assert.equal(page.data.selected, null);
+  assert.equal(page.data.tab, "items");
+  assert.equal(page.data.cart.count, 0);
+  page.onCloseItem();
+  assert.equal(page.data.filterOpen, false);
+  assert.deepEqual(ids(), [product.id]);
+  page.onItemTap(eventFor(product.id));
+  page.onOpenFilters();
+  assert.equal(page.data.filterOpen, false);
+  page.onCloseItem();
+  page.onOpenFilters();
+  page.onHide();
+  assert.equal(page.data.filterOpen, false);
+  assert.equal(page.data.items.length, 0);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(row => row.method !== "POST"));
+});
+
 test("specification and quantity use the selected stock, calculated total and a separate confirmation", async () => {
   const { page, open, requests, reply } = harness();
   await open({ ...vouchers, items: [picture] });

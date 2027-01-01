@@ -31,7 +31,8 @@ function harness() {
         "/api/mini/config": { loginEnabled: true, privacyVersion: "2026-09-09" },
         "/api/mini/login": session("a"),
         "/api/mini/session": { customer: storage.get(authKey)?.customer },
-        "/api/mini/membership": { membership: { status: "active", points: 9, entries: [] } }
+        "/api/mini/membership": { membership: { status: "active", memberNo: "MF10000123", points: 9, entries: [] } },
+        "/api/mini/profile": { profile: { name: "小鱼", wechat: "my_id", phone: "", address: "", revision: "v1" } }
       }[path];
       assert.ok(body, path);
       opts.success({ statusCode: 200, data: { ok: true, ...body } });
@@ -238,14 +239,44 @@ test("a late contact or unauthorized response never crosses between accounts, hi
   assert.equal(page.data.serviceName, "");
 });
 
+test("the profile copies the validated membership number and only the current service contact", async () => {
+  const h = harness();
+  h.signIn("a");
+  const profile = h.page("profile");
+  await profile.onShow();
+  profile.onCopyMemberNo();
+  profile.onCopyServiceAccount();
+  assert.deepEqual(h.copied, ["MF10000123"]);
+  h.respond(0, "wx_current", 200, "小蓝");
+  await settle();
+  assert.equal(profile.data.serviceName, "小蓝");
+  profile.onCopyServiceAccount();
+  assert.deepEqual(h.copied, ["MF10000123", "wx_current"]);
+  profile.onHide();
+  profile.onCopyServiceAccount();
+  profile.onCopyMemberNo();
+  assert.equal(h.copied.length, 2);
+  assert.equal(profile.data.serviceWechatId, "");
+  await profile.onShow();
+  profile.onUnload();
+  h.respond(1, "wx_previous", 200, "旧客服");
+  await settle();
+  assert.equal(profile.data.serviceWechatId, "");
+});
+
 test("all contact pages bind the displayed and copied value, including active members", () => {
-  for (const name of ["catalog", "account", "privacy"]) {
+  for (const name of ["catalog", "account", "privacy", "profile"]) {
     const template = readFileSync(new URL("pages/" + name + "/index.wxml", root), "utf8");
     assert.ok(!template.includes(fallback));
     assert.match(template, /专属客服微信/);
-    assert.match(template, /wx:if="\{\{serviceName\}\}"[^>]*>专属客服<text[^>]*>\{\{serviceName\}\}/);
-    assert.match(template, /\{\{personalService \? '微信号' : '公共微信'\}\}/);
-    assert.match(template, /\{\{serviceName\}\}<\/text><text wx:if="\{\{!personalService\}\}"> · 微信未设置<\/text>/);
+    if (name === "catalog") {
+      assert.match(template, /wx:if="{{serviceName && personalService}}"[^>]*aria-label="专属客服{{serviceName}}">{{serviceName}}/);
+      assert.match(template, /wx:elif="{{serviceName}}"[\s\S]*?{{serviceName}}<\/text> · 微信未设置[\s\S]*?>公共微信<\/text>/);
+    } else {
+      assert.match(template, /wx:if="\{\{serviceName\}\}"[^>]*>专属客服<text[^>]*>\{\{serviceName\}\}/);
+      assert.match(template, /\{\{personalService \? '微信号' : '公共微信'\}\}/);
+      assert.match(template, /\{\{serviceName\}\}<\/text><text wx:if="\{\{!personalService\}\}"> · 微信未设置<\/text>/);
+    }
     assert.match(template, /aria-label="复制\{\{personalService \? '专属客服' : '公共'\}\}微信号 \{\{serviceWechatId\}\}"/);
     assert.match(template, /user-select="\{\{true\}\}">\{\{serviceWechatId\}\}/);
     assert.match(template, /bindtap="onCopyService(Wechat|Account)"/);

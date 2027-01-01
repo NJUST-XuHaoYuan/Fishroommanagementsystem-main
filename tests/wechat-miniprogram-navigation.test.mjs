@@ -23,7 +23,7 @@ test("brand header reserves room for the larger logo and keeps the native capsul
     const brandWidth = windowWidth <= 375
       ? 42 + 8 + 150
       : 52 + 10 + 188;
-    const leftGutter = 32 * windowWidth / 750;
+    const leftGutter = windowWidth < 360 ? 12 : windowWidth >= 600 ? 28 : windowWidth >= 410 ? 18 : 16;
     assert.ok(brandWidth + leftGutter + metrics.menuRightPadding <= windowWidth);
     const noCapsule = navigation([], {
       getWindowInfo: () => ({ windowWidth, statusBarHeight: 20 }),
@@ -70,14 +70,19 @@ test("failed back falls through to redirect and catalog without leaving a dead c
 test("all non-root pages provide a visible back control even while loading or failed", async () => {
   for (const name of ["products", "specimens", "detail"]) {
     const template = await read(`pages/${name}/index.wxml`);
-    assert.ok(template.indexOf('bindtap="onBackTap"') < template.indexOf('wx:if="{{loading}}"'));
+    const button = template.indexOf('bindtap="onBackTap"');
+    assert.ok(button >= 0 && button < template.indexOf('wx:if="{{loading}}"'));
     assert.match(await read(`pages/${name}/index.js`), /onBackTap\(\)\s*\{[\s\S]*?returnToParent\(/);
   }
   const styles = await read("app.wxss");
   assert.match(styles, /\.page-back-row\s*\{[^}]*position: sticky/);
   assert.match(styles, /\.page-back-button\[size="mini"\]\s*\{[^}]*min-height: 44px/);
-  assert.match(await read("pages/products/index.wxml"), /class="back-row" style="top: \{\{navigationHeight\}\}px;"/);
-  assert.match(await read("pages/products/index.wxss"), /\.products-page \.custom-nav\s*\{[^}]*position: sticky/);
+  const products = await read("pages/products/index.wxml");
+  assert.equal(JSON.parse(await read("pages/products/index.json")).navigationStyle, "custom");
+  assert.match(products, /class="page-back-row points-nav" style="height: {{navigationHeight}}px; padding-top: {{statusBarHeight}}px;"/);
+  assert.equal((products.match(/bindtap="onBackTap"/g) || []).length, 1);
+  assert.match(products, /class="nav-label"[^>]*menuRightPadding \* 2/);
+  assert.match(await read("pages/products/index.js"), /getNavigationMetrics\(48\)/);
 });
 
 test("points store, detail and review have a single compact bar centered on the capsule", async () => {

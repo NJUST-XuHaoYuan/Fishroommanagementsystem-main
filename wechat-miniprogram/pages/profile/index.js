@@ -1,14 +1,17 @@
 const auth = require("../../utils/customer-auth");
 const { getNavigationMetrics, returnToParent } = require("../../utils/navigation");
+const { refreshServiceContact, copyServiceWechat } = require("../../utils/service-contact");
 const profileFields = require("../../utils/profile-fields");
 
+const emptyContact = { serviceWechatId: "", serviceName: "", personalService: false };
 const emptyProfile = {
+  ...emptyContact,
   customer: null, memberNo: "", profile: null, profileDraft: null,
   profileError: "", profileNotice: "", error: "", savingProfile: false
 };
 
 Page({
-  data: { ...emptyProfile, profileFields, checking: true, focusField: false, activeIndex: 0, activeField: profileFields[0] },
+  data: { ...emptyProfile, profileFields, checking: true, copyingServiceWechat: false, copyingMembershipCode: false, focusField: false, activeIndex: 0, activeField: profileFields[0] },
   onLoad() {
     this.updateNavigation();
     wx.hideShareMenu?.();
@@ -21,12 +24,14 @@ Page({
   },
   onHide() {
     this.hidden = true;
+    this._contactRequest = null;
     this.read = null;
     // Hide the old record until the session and binding have been checked again.
-    this.setData({ checking: true });
+    this.setData({ ...emptyContact, checking: true });
   },
   onUnload() {
     this.unloaded = true;
+    this._contactRequest = null;
     this.read = null;
   },
   async onPullDownRefresh() {
@@ -42,6 +47,7 @@ Page({
     });
   },
   clearProfile(error) {
+    this._contactRequest = null;
     this.guardEdits(false);
     this.setData({ ...emptyProfile, checking: false, error });
   },
@@ -49,7 +55,8 @@ Page({
     if (this.read || this.hidden || this.unloaded || this.data.savingProfile) return;
     const read = {};
     this.read = read;
-    this.setData({ checking: true });
+    this._contactRequest = null;
+    this.setData({ ...emptyContact, checking: true });
     try {
       const customer = await auth.currentCustomer();
       if (this.read !== read) return;
@@ -73,6 +80,7 @@ Page({
         profileDraft: keep ? this.data.profileDraft : null,
         profileNotice: editing && !keep ? "档案已更新，请核对最新资料后再修改。" : ""
       });
+      refreshServiceContact(this);
     } catch (error) {
       if (this.read !== read) return;
       if (error.status === 401) return this.clearProfile("登录已过期，请重新登录");
@@ -81,6 +89,18 @@ Page({
     } finally {
       if (this.read === read) this.read = null;
     }
+  },
+  onCopyServiceAccount: copyServiceWechat,
+  onCopyMemberNo() {
+    const { customer, memberNo, checking, error, copyingMembershipCode } = this.data;
+    if (!customer || !memberNo || checking || error || copyingMembershipCode || this.unloaded) return;
+    this.setData({ copyingMembershipCode: true });
+    wx.setClipboardData({
+      data: memberNo,
+      success() { wx.showToast({ title: "已复制会员编号", icon: "none", duration: 2200 }); },
+      fail() { wx.showToast({ title: "复制失败，可长按编号复制", icon: "none", duration: 2500 }); },
+      complete: () => { if (!this.unloaded) this.setData({ copyingMembershipCode: false }); }
+    });
   },
   onProfileAction() {
     if (this.data.profileDraft) return this.onCancelProfile();

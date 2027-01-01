@@ -84,7 +84,10 @@ test("only the member center links to analysis, which shares the shop layout wit
     assert.match(template, /class="points-banner"[\s\S]*?balance-fish[\s\S]*?可用积分[\s\S]*?balance-total/);
   }
   assert.match(page, /wx:if="{{member && offer}}" class="points-banner"/);
-  assert.match(page, /class="case-price">{{offer.price}} 积分 \/ 次/);
+  assert.match(page, /bindtap="onSubmit"[^>]*>提交分析 · {{offer.price}} 积分<\/button>/);
+  assert.match(page, /最多 3 张照片或 1 段 15 秒视频，限 7 MB/);
+  assert.match(page, /成功生成报告才扣分[\s\S]+bindtap="onPrivacy"/);
+  assert.match(page, /影像和描述由 DeepSeek 分析/);
   assert.match(page, /<image\b[^>]*src="\/assets\/analysis-075\.jpg"[^>]*mode="aspectFit"/);
   assert.doesNotMatch(page, /\/assets\/families\//);
   const art = await readFile(new URL("../wechat-miniprogram/assets/analysis-075.jpg", import.meta.url));

@@ -31,12 +31,12 @@ const familyArt = Object.assign(Object.create(null), {
   "花鮨科": { code: "175", name: "发霉鱼" },
   "鮨科": { code: "182", name: "加州鳄" },
   "鳞鲀科": { code: "094", name: "鸳鸯炮弹" },
-  "后颌䲢科": { code: "048", name: "黄头后颌鰧" },
+  "后颌䲢科": { code: "048", name: "黄头后颌鰧", fullHeight: true },
   "蓝纹鲈科": { code: "055", name: "皇家草莓" },
   "䱵科": { code: "056", name: "长嘴鹰鱼" },
   "天竺鲷科": { code: "032", name: "泗水玫瑰" },
-  "镰鱼科": { code: "040", name: "神像" },
-  "箱鲀科": { code: "034", name: "牛角箱鲀" },
+  "镰鱼科": { code: "040", name: "神像", fullHeight: true },
+  "箱鲀科": { code: "034", name: "牛角箱鲀", fullHeight: true },
   "鱼冬科": { code: "106", name: "七夕斗鱼" },
   "蓑鲉属": { code: "036", name: "狮子鱼" },
   "拟花鮨属": { code: "220", name: "粉红海金鱼" },
@@ -77,7 +77,7 @@ Page({
     keyword: "",
     products: [],
     filteredSpecimenCount: 0,
-    ...getNavigationMetrics()
+    ...getNavigationMetrics(48)
   },
 
   onLoad(options = {}) {
@@ -89,6 +89,10 @@ Page({
       selectedSiteName: site.label
     });
     this.loadProducts();
+  },
+
+  onResize() {
+    this.setData(getNavigationMetrics(48));
   },
 
   onShow() {

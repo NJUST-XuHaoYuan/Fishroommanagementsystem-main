@@ -1,6 +1,6 @@
 <view class="safe-page shop {{tab === 'cart' && cart.rows.length ? 'with-bill' : ''}}">
   <view class="page-back-row points-nav" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
-    <button class="page-back-button" size="mini" bindtap="onBackTap"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
+    <button class="page-back-button" size="mini" bindtap="onBackTap" aria-label="返回会员中心"><text class="page-back-arrow">‹</text><text>会员中心</text></button>
     <text class="nav-label" role="heading">积分商城</text>
   </view>
   <view wx:if="{{notice}}" class="shop-notice" role="status">{{notice}}</view>
@@ -14,25 +14,23 @@
       </view>
     </view>
     <view hidden="{{loading || !!error || !hasFilters}}" class="shop-filters">
-      <view class="search-box">
-        <picker wx:if="{{categories.length > 2}}" class="category-picker" mode="selector" range="{{categories}}" value="{{categoryIndex}}" bindchange="onChangeCategory">
-          <view class="category-title"><text>{{categories[categoryIndex]}}</text><view class="category-arrow"></view></view>
-        </picker>
-        <view class="search-icon" aria-hidden="true"></view>
-        <input class="search-input" type="text" placeholder="搜索商品或规格" placeholder-class="search-placeholder"
-          value="{{query}}" maxlength="60" confirm-type="search" bindinput="onSearch" aria-label="搜索商品、分类或规格" />
-        <button wx:if="{{query}}" class="search-clear" size="mini" bindtap="onClearSearch">清空</button>
+      <view class="search-row">
+        <view class="search-box">
+          <view class="search-icon" aria-hidden="true"></view>
+          <input class="search-input" type="text" placeholder="搜索商品或规格" placeholder-class="search-placeholder"
+            value="{{query}}" maxlength="60" confirm-type="search" bindinput="onSearch" aria-label="搜索商品、分类或规格" />
+          <button wx:if="{{query}}" class="search-clear" size="mini" bindtap="onClearSearch">清空</button>
+        </view>
+        <button class="filter-open {{stockOnly || enoughOnly || sort ? 'filtered' : ''}}" size="mini" bindtap="onOpenFilters" aria-label="筛选与排序" aria-expanded="{{filterOpen}}">
+          <view class="filter-slider"></view><view class="filter-slider"></view><view class="filter-slider"></view>
+        </button>
       </view>
       <view class="filter-row">
-        <button class="sort {{!sort ? 'active' : ''}}" size="mini" bindtap="onDefaultSort" aria-pressed="{{!sort}}">综合</button>
-        <button class="sort {{sort ? 'active' : ''}}" size="mini" bindtap="onSort" aria-label="{{sort === 1 ? '积分从低到高，点击降序' : '按积分从低到高排序'}}">
-          积分<view class="sort-icon {{sort === 1 ? 'up' : sort === -1 ? 'down' : ''}}" aria-hidden="true"></view>
-        </button>
-        <button class="filter {{stockOnly ? 'active' : ''}}" size="mini" bindtap="onStockFilter" aria-pressed="{{stockOnly}}">
-          <view class="check-box" aria-hidden="true"></view>仅看有货
-        </button>
-        <button class="filter {{enoughOnly ? 'active' : ''}}" size="mini" bindtap="onPointsFilter" aria-pressed="{{enoughOnly}}">
-          <view class="check-box" aria-hidden="true"></view>积分足够
+        <picker class="category-picker" mode="selector" range="{{categories}}" value="{{categoryIndex}}" bindchange="onChangeCategory">
+          <view class="category-title"><text>{{categories[categoryIndex]}}</text><view class="category-arrow"></view></view>
+        </picker>
+        <button class="sort-label" size="mini" bindtap="onOpenFilters" aria-expanded="{{filterOpen}}">
+          {{sort === 1 ? '积分从低到高' : sort === -1 ? '积分从高到低' : '综合排序'}}<view class="category-arrow"></view>
         </button>
       </view>
     </view>
@@ -57,7 +55,7 @@
             <image wx:if="{{item.backNote}}" class="paper-back" mode="aspectFit" src="{{item.backNote}}" aria-hidden="true" lazy-load="{{true}}" />
             <image wx:if="{{item.image}}" class="shop-image {{item.backNote ? 'paper-front' : ''}}" mode="{{item.voucherAmounts ? 'aspectFit' : 'aspectFill'}}" src="{{item.image}}" data-id="{{item.id}}" data-src="{{item.image}}" binderror="onImageError" lazy-load="{{true}}" />
             <image wx:else class="photo-fallback" src="/assets/mall-photo.svg" aria-hidden="true" />
-            <view wx:if="{{!item.stock}}" class="sold-label">暂无库存</view>
+            <view wx:if="{{!item.stock}}" class="sold-label">暂时缺货</view>
           </view>
           <view class="card-copy">
             <view class="item-name two-line">{{item.name}}</view>
@@ -159,7 +157,7 @@
     </view>
     <view class="shop-tabs">
       <button class="shop-tab {{tab === 'items' ? 'current' : ''}}" size="mini" data-tab="items" bindtap="onTabTap" aria-pressed="{{tab === 'items'}}">
-        <image src="/assets/mall-store.svg" aria-hidden="true" />商城首页
+        <image src="/assets/mall-bag.svg" aria-hidden="true" />商城首页
       </button>
       <button wx:if="{{cart || cartError}}" class="shop-tab {{tab === 'cart' ? 'current' : ''}}" size="mini" data-tab="cart" bindtap="onTabTap" aria-pressed="{{tab === 'cart'}}">
         <view class="badge-wrap"><image src="/assets/mall-cart.svg" aria-hidden="true" /><text wx:if="{{cart.count}}" class="badge">{{cart.count > 99 ? '99+' : cart.count}}</text></view>购物车
@@ -169,9 +167,33 @@
       </button>
     </view>
   </view>
-  <page-container show="{{!!selected || !!review}}" position="right" duration="{{220}}"
-    overlay="{{false}}" bind:leave="onCloseItem">
-    <view wx:if="{{review}}" class="shop-sheet order-sheet">
+  <!-- One native container keeps the back gesture scoped to the active sheet. -->
+  <page-container show="{{filterOpen || !!selected || !!review}}" position="bottom" duration="{{220}}"
+    overlay="{{filterOpen}}" round="{{filterOpen}}" bind:leave="onCloseItem">
+    <view wx:if="{{filterOpen}}" class="filter-sheet">
+      <view class="filter-heading">
+        <view role="heading">筛选与排序</view>
+        <button size="mini" class="filter-done" bindtap="onCloseItem">完成</button>
+      </view>
+      <scroll-view scroll-y="{{true}}" class="filter-options">
+        <button class="filter-option {{!sort ? 'active' : ''}}" size="mini" bindtap="onDefaultSort" aria-pressed="{{!sort}}">
+          综合排序<view class="filter-check" aria-hidden="true"></view>
+        </button>
+        <button class="filter-option {{sort === 1 ? 'active' : ''}}" size="mini" data-direction="1" bindtap="onSort" aria-pressed="{{sort === 1}}">
+          积分从低到高<view class="filter-check" aria-hidden="true"></view>
+        </button>
+        <button class="filter-option {{sort === -1 ? 'active' : ''}}" size="mini" data-direction="-1" bindtap="onSort" aria-pressed="{{sort === -1}}">
+          积分从高到低<view class="filter-check" aria-hidden="true"></view>
+        </button>
+        <button class="filter-option {{stockOnly ? 'active' : ''}}" size="mini" bindtap="onStockFilter" aria-pressed="{{stockOnly}}">
+          仅看有货<view class="filter-check" aria-hidden="true"></view>
+        </button>
+        <button class="filter-option {{enoughOnly ? 'active' : ''}}" size="mini" bindtap="onPointsFilter" aria-pressed="{{enoughOnly}}">
+          积分足够<view class="filter-check" aria-hidden="true"></view>
+        </button>
+      </scroll-view>
+    </view>
+    <view wx:elif="{{review}}" class="shop-sheet order-sheet">
       <view class="sheet-head" style="height: {{shopHeader.navigationHeight || 48}}px; padding-top: {{shopHeader.statusBarHeight || 0}}px;">
         <button class="panel-back" style="height: {{shopHeader.navBarHeight || 48}}px;" size="mini" bindtap="onCloseReview" aria-label="返回修改" disabled="{{submitting}}"><text class="page-back-arrow">‹</text></button>
         <text role="heading">确认兑换</text>
