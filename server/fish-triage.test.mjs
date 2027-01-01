@@ -109,24 +109,131 @@ test("unsafe free text, malformed fields and unknown citations cannot be substit
   }
 });
 
-test("the private vision request uses the actual skill with inline frames and rejects incomplete results", async () => {
+function provider(data) {
+  return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(data) } }] });
+}
+const closeUp = { photo: 1, eyes: 1, profile: "unclear", surface: "glint", finding: "鱼头局部特写。" };
+const inspect = (symptoms, photos, decision = {}, context = {}) => {
+  const frames = photos.map((_, i) => Buffer.from("sample " + i).toString("base64"));
+  let next = 0;
+  return analyzeTriage({ context: { species: "皇后", symptoms, water: "", changes: "", ...context }, frames },
+    "test", new AbortController().signal, async () => next++
+      ? provider({ urgent: false, possibilities: [], checks: [], ...decision })
+      : provider({ quality: "limited", observations: photos }));
+};
+
+test("an independent image-only pass precedes the skill and its observations cannot be rewritten", async () => {
   const bytes = Buffer.from("only-test-data").toString("base64");
   const run = send => analyzeTriage({ context: history, frames: [bytes] }, "temporary", new AbortController().signal, send);
+  let seen = 0;
   const r = await run(async (url, options) => {
     assert.equal(url, "https://api.deepseek.com/chat/completions");
     assert.equal(options.redirect, "error");
     const { messages } = JSON.parse(options.body);
+    if (!seen++) {
+      assert.deepEqual(messages[1].content, [{ type: "image_url", image_url: { url: "data:image/jpeg;base64," + bytes } }]);
+      assert.ok(!options.body.includes(history.symptoms));
+      return provider({ quality: "clear", observations: [{ ...closeUp, ...answer.observations[0], eyes: 0 }] });
+    }
     assert.ok(messages[0].content.includes("海水观赏鱼图文试诊"));
     assert.ok(messages[0].content.includes("marine-ich"));
-    assert.deepEqual(JSON.parse(messages[1].content[0].text), history);
-    assert.equal(messages[1].content[1].image_url.url, "data:image/jpeg;base64," + bytes);
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(answer) } }] });
+    const input = JSON.parse(messages[1].content);
+    assert.deepEqual(input.context, history);
+    assert.ok(input.observations[0].finding.startsWith(answer.observations[0].finding));
+    assert.ok(!options.body.includes(bytes));
+    return provider({ ...answer, quality: "unrelated", observations: [{ photo: 1, finding: "眼球明显外凸" }] });
   });
-  assert.deepEqual(r, report());
+  assert.equal(seen, 2);
+  assert.deepEqual(r.possibilities, report().possibilities);
+  assert.match(r.observations[0], /尾鳍边缘/);
+  assert.doesNotMatch(r.observations[0], /外凸/);
   for (const res of [new Response("x", { status: 403 }), new Response("x".repeat(100000)),
     Response.json({ choices: [{ finish_reason: "length", message: { content: JSON.stringify(answer) } }] })]) {
     await assert.rejects(run(async () => res));
   }
+  for (const invalid of [{ photo: 2 }, { eyes: 3 }, { profile: "diagnosis" }, { surface: "bad" },
+    { finding: "建议用药" }]) await assert.rejects(inspect("看看鱼", [{ ...closeUp, ...invalid }]));
+  await assert.rejects(inspect("看看鱼", [closeUp, closeUp]));
+  await assert.rejects(inspect("看看鱼", [closeUp], { urgent: undefined }));
+});
+
+test("a visible protrusion survives an omitted eye candidate, including a later close-up", async () => {
+  const r = await inspect("看看有什么异常", [{ ...closeUp, eyes: 0 },
+    { ...closeUp, photo: 2, profile: "rim", finding: "吻部完整，无法判断呼吸频率。" }],
+    { possibilities: [candidate("bubbles")], checks: ["water", "course", "spread"] });
+  assert.match(r.priority, /图 2.*突眼/);
+  assert.match(r.observations[1], /高出眼眶.*只拍到一侧.*吻部完整/);
+  assert.deepEqual(r.possibilities.map(c => c.id), ["eye"]);
+  assert.match(r.checks[0], /正面和左右侧面/);
+  assert.doesNotMatch(JSON.stringify(r), /另一只眼正常|单侧突眼/);
+  const maybe = await inspect("看看", [{ ...closeUp, profile: "possible" }]);
+  assert.match(maybe.priority, /疑似突眼/);
+  assert.match(maybe.possibilities[0].basis, /可能外凸/);
+});
+
+test("reported protrusion with assisted feeding is urgent without assigning the eye timeline to appetite", async () => {
+  const r = await inspect("眼内有气泡，突眼约一个月。鱼不吃饭，靠胃推维持。", [closeUp], {
+    urgent: true,
+    possibilities: [{ id: "feeding", basis: "拒食和白便已有一个月。" }, candidate("gut"), candidate("chronic")],
+    checks: ["course", "feeding", "water"],
+  });
+  assert.equal(r.urgent, true);
+  assert.match(r.priority, /描述了突眼.*照片未能.*拒食.*辅助喂食.*加急/);
+  assert.match(r.observations[0], /无法判断是否突眼.*可能是反光/);
+  assert.deepEqual(r.possibilities.map(c => c.id), ["eye", "bubbles"]);
+  assert.match(r.possibilities[1].basis, /照片无法确认/);
+  assert.match(r.immediate.join(""), /今天.*检查眼部/);
+  assert.doesNotMatch(JSON.stringify(r), /下次正常喂食|暂缓喂食|白便|拒食.{0,3}一个月|抢食|挑选饲料/);
+  assert.match(r.checks.join(""), /最后一次自主.*时间/);
+  assert.match(r.checks.join(""), /水泵/);
+});
+
+test("reflections, eye bands, questions, past events and negatives alone support no eye treatment", async () => {
+  for (const symptoms of ["看一下这条鱼", "皇后有没有凸眼？", "这是不是突眼？", "眼睛没有突出，也无气泡",
+    "如果突眼了怎么办？", "上次突眼，现在眼睛正常", "没有突眼，没见眼内有气泡", "眼睛很圆，吃食正常"]) {
+    const r = await inspect(symptoms, [closeUp], { possibilities: ["eye", "bubbles"].map(candidate) });
+    assert.equal(r.urgent, false, symptoms);
+    assert.equal(r.status, "insufficient", symptoms);
+  }
+  const one = await inspect("看看", [{ ...closeUp, profile: "asymmetric" }]);
+  assert.doesNotMatch(one.observations[0], /两眼不对称/);
+  const both = await inspect("看看", [{ ...closeUp, profile: "asymmetric", eyes: 2 }]);
+  assert.match(both.observations[0], /两眼不对称/);
+  const cloudy = await inspect("看看", [{ ...closeUp, profile: "ordinary", surface: "cloudy" }]);
+  assert.match(cloudy.observations[0], /雾状混浊/);
+  assert.doesNotMatch(cloudy.priority, /突眼/);
+});
+
+test("no invented white feces or gas disease, and immediate respiratory danger keeps first priority", async () => {
+  const noSigns = await inspect("不进食，没有换饵", [closeUp], { possibilities: [
+    { id: "exposure", basis: "拒食和白便可能和换水有关。" }, candidate("gut"), candidate("feeding")] }, { changes: "换水" });
+  assert.equal(noSigns.status, "insufficient");
+  assert.doesNotMatch(JSON.stringify(noSigns), /白便/);
+  const r = await inspect("眼睛鼓出来，不吃饭，多条鱼突然急喘。", [closeUp],
+    { possibilities: [candidate("oxygen"), candidate("bubbles")], checks: ["course", "feeding"] }, { changes: "停泵" });
+  assert.equal(r.urgent, true);
+  assert.match(r.priority, /^先稳住呼吸.*突眼/);
+  assert.match(r.immediate[0], /增氧/);
+  assert.equal(r.possibilities[0].id, "oxygen");
+  assert.deepEqual(r.possibilities.map(c => c.id), ["oxygen", "eye"]);
+  assert.match(r.checks[0], /呼吸|仍喘/);
+});
+
+test("eye triage preserves other findings, and selective eating is not complete refusal", async () => {
+  const r = await inspect("一只眼睛鼓起来，不吃颗粒，但还吃虾。", [
+    { ...closeUp, profile: "rim", finding: "眼睛后方有几处小白点，尾鳍有缺口。" }]);
+  assert.match(r.observations[0], /后方有几处小白点.*尾鳍有缺口/);
+  assert.match(r.priority, /突眼/);
+  assert.equal(r.urgent, false);
+  const plain = await inspect("看一下尾鳍", [{ ...closeUp, finding: "尾鳍有缺口。" }]);
+  assert.doesNotMatch(plain.observations[0], /气泡|突眼/);
+  const refused = await inspect("眼球外凸，不肯吃饭", [closeUp]);
+  assert.equal(refused.urgent, true);
+  assert.match(refused.priority, /拒食/);
+  for (const symptoms of ["突眼，原先吃食正常，现在已经连续一周不吃饭", "突眼，昨天还能吃虾，今天开始拒食"]) {
+    assert.equal((await inspect(symptoms, [closeUp])).urgent, true, symptoms);
+  }
+  assert.equal((await inspect("突眼，前两天拒食，现在吃食正常", [closeUp])).urgent, false);
 });
 
 test("the trial defaults to closed and rejects links, unrelated fields and invalid media", async () => {
