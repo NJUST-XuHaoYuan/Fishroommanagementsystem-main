@@ -14,9 +14,9 @@ vm.runInNewContext(await read("utils/catalog.js"), {
 // Check the file's embedded atlas ID and scientific name, not only the template URL.
 const subjects = [
   ["刺尾鱼科", "024", "Naso elegans"], ["雀鲷科", "049", "Dascyllus aruanus"],
-  ["蝴蝶鱼科", "016", "Chelmon rostratus"], ["隆头鱼科", "147", "Clepticus parrae"],
+  ["蝴蝶鱼科", "016", "Chelmon rostratus"], ["隆头鱼科", "043", "Pseudocheilinus hexataenia"],
   ["鰕虎鱼科", "174", "Amblygobius phalaena"], ["拟雀鲷科", "164", "Pictichromis porphyrea"],
-  ["刺盖鱼科", "008", "Pomacanthus imperator"], ["蓝子鱼科", "076", "Siganus magnificus"],
+  ["刺盖鱼科", "026", "Pomacanthus annularis"], ["蓝子鱼科", "076", "Siganus magnificus"],
   ["鳚科", "219", "Salarias ramosus"], ["鼠目鱼科", "031", "Synchiropus splendidus"],
   ["鲀科", "097", "Arothron nigropunctatus"], ["花鮨科", "175", "Odontanthias borbonius"],
   ["鮨科", "182", "Serranus tigrinus"], ["鳞鲀科", "094", "Rhinecanthus aculeatus"],
@@ -123,11 +123,15 @@ test("every family frame follows its exported aspect ratio across phone widths",
   }
 });
 
-test("family aliases preserve the angelfish crop and the longer triggerfish profile", () => {
+test("the wrasse and angelfish portraits keep the right name and framing across category changes", () => {
   const page = productPage();
+  const wrasse = select(page, "隆头鱼科");
+  assert.equal(wrasse.name, "六线龙");
+  assert.equal(wrasse.frame, "wide");
   for (const label of ["刺盖鱼科", "神仙鱼科"]) {
     const plate = select(page, label);
-    assert.equal(plate.code, "008");
+    assert.equal(plate.code, "026");
+    assert.equal(plate.name, "蓝环神仙");
     assert.equal(plate.frame, undefined);
   }
   assert.equal(select(page, "刺尾鱼科").frame, "wide");
@@ -138,7 +142,7 @@ test("similar names, aliases, category changes and non-fish entries never inheri
   const page = productPage();
   for (const [label, code] of [
     ["雀鲷科", "049"], ["拟雀鲷科", "164"], ["雀鲷", "049"], ["虾虎鱼科", "174"],
-    ["神仙鱼科", "008"], ["鲀科", "097"], ["箱鲀科", "034"], ["炮弹鱼科", "094"],
+    ["神仙鱼科", "026"], ["鲀科", "097"], ["箱鲀科", "034"], ["炮弹鱼科", "094"],
     ["刺尾鱼科", "024"], ["刺尾鱼属", "073"]
   ]) assert.equal(select(page, label).code, code);
   for (const label of ["弱棘鱼科", "金钱鱼科", "其他", "未知雀鲷科", "constructor", "toString"]) {
