@@ -42,3 +42,21 @@ docker compose --env-file /home/ubuntu/fishroom-cloud-test/private/runtime.env -
 - 历史 COS 素材通过 `refresh-media-map.py` 在宿主机签发只读 GET 地址，测试后端只读映射，不持有 COS 密钥。每小时刷新，链接有效期 24 小时；刷新只读取测试数据库并借用现有签名运行时，不改生产数据或云存储。签名映射缺失或过期时拒绝返回旧链接。新媒体仅写测试上传目录。
 - 更新只重建、重启测试前后端，不重新导入数据库或覆盖测试上传。停止使用 `stop`，不得使用 `down -v`。
 - 后端与数据库各 2 GB、前端 256 MB 内存上限；数据库恢复整行 JSONB 快照时需要足够的解析内存。视频转码并发为 1，日志轮转。定期检查磁盘空间，防止长期测试附件占满服务器。
+
+## 管理员图文试诊
+
+云测的「AI 中心 → AI 鱼病分析 → 图文试诊」只对指定的已启用管理员 admin 开放。照片 1 至 3 张，合计不超过 7 MB。本人确认后才转发去元数据的 JPEG 和四项输入。独立进程通过专用 Unix 套接字处理，不读取管理会话、客户资料、上传目录或数据库。管理系统不持久化试诊照片及报告。外部模型调用有费用，并受对应服务的数据条款约束。不要上传人脸、联系信息或未获许可的素材。
+
+从已核验的管理发布目录构建试诊镜像。先导出与 RELEASE.env 一致的 RELEASE_REVISION 和指向云测专用密钥文件的 TRIAGE_TEST_KEY_FILE。密钥文件位于发布目录外，仅容器内的 node 用户可读，不能写入 Compose 环境、命令行、镜像或日志。管理后端继续使用内部网络和空的模型凭据。首次启动时让试诊容器先挂载空的套接字卷，以便继承镜像中目录的所有者。
+
+```sh
+test -n "$RELEASE_REVISION" && test -r "$TRIAGE_TEST_KEY_FILE"
+docker build --network none --build-arg RELEASE_REVISION="$RELEASE_REVISION" \
+  -t "fishroom-triage-test:$RELEASE_REVISION" -f deploy/cloud-test/triage.Dockerfile .
+docker volume inspect fishroom-triage-test >/dev/null 2>&1 || \
+  docker volume create --label com.docker.compose.project=fishroom-cloud-test \
+    --label com.docker.compose.volume=triage-socket fishroom-triage-test
+docker compose --env-file RELEASE.env -f deploy/cloud-test/triage.yml up -d --no-build --wait triage
+```
+
+随后按正常流程更新云测前后端。检查试诊容器镜像标签、运行用户、健康状态、只读密钥、无端口和后端只读套接字。用公开样片检查带版本号的报告及会员计费记录无变化。健康检查只检测进程、密钥文件和技能加载，不能证明模型已正确识图。试诊中断不影响管理系统启动。若需撤回，切回核验过的上个云测前后端版本，再对试诊服务执行 `stop triage` 或切回对应镜像。无需恢复业务数据库，不操作正式站点或小程序。

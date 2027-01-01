@@ -31,6 +31,7 @@ import { calculateMembershipOrderPoints, MAX_GIFT_POINTS, membershipOrderCredit 
 import { useOrderVoucher, releaseOrderVoucher } from "./customer-vouchers.mjs";
 import { DAILY_CHECKIN_SCHEMA } from "./mini-points-activity.mjs";
 import { createTrial } from "./dsh-trial.mjs";
+import { createTriageTrial } from "./fish-triage-trial.mjs";
 import { createFishAnalysis } from "./fish-analysis.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { canReadApproval } from "./approval-inbox.mjs";
@@ -771,7 +772,13 @@ const pointsShop = createPointsShop({
   readPoints: miniMemberships.readPoints, readJson: (req, limit) => readMembershipBody(req, readBody, limit),
   refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
 });
+const triageTrial = createTriageTrial({
+  cloudTest: cloudTestEnabled, readBody, sendJson, revalidate: authenticateApiRequest,
+  testSocket: process.env.NODE_ENV === "test" ? process.env.FISHROOM_TRIAGE_TEST_SOCKET : undefined,
+  media: { ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH },
+});
 const fishAnalysis = createFishAnalysis({
+  trialAllowed: triageTrial.allowed,
   pool, appId: miniProgramAppId, keyring: personnelDataKeyring, isolated: process.env.FISHROOM_CLOUD_TEST === "true",
   accounts: pointsShop.accounts, sendJson, refreshAuth: refreshLockedMutationAuth,
   ensure: () => miniMemberships.ensureSchema(miniProgramAuth.ensureSchema),
@@ -10010,6 +10017,7 @@ async function handleApi(req, res, url) {
   if (await handleSchedule(req, res, url)) return;
   if (await handleStoredValue(req, res, url)) return;
   if (await pointsShop.handle(req, res, url, true)) return;
+  if (url.pathname === "/api/fish-analysis/trial") return triageTrial.handle(req, res, url);
   if (await fishAnalysis.handleAdmin(req, res, url)) return;
   if (await handleCustomerService(req, res, url)) return;
   if (await handleMembershipCustomerDetail(req, res, url)) return;

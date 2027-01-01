@@ -40,7 +40,7 @@ export function readCase(body) {
 }
 
 export function createFishAnalysis({ pool, appId, keyring, isolated, accounts, ensure, readJson, sendJson,
-  refreshAuth, media = {}, vision = createFishVision(media), prepare = extractFrames }) {
+  refreshAuth, trialAllowed = () => false, media = {}, vision = createFishVision(media), prepare = extractFrames }) {
   const { stateId, transaction, member, readPoints } = accounts;
   const settings = createAnalysisSettings({ stateId, appId, keyring, isolated, vision });
   const active = new Set();
@@ -210,6 +210,7 @@ export function createFishAnalysis({ pool, appId, keyring, isolated, accounts, e
       const result = req.method === "POST"
         ? await settings.change(await readJson(req, 2048), asAdmin)
         : await asAdmin(false, async client => ({ settings: settings.view(await settings.read(client)) }));
+      if (trialAllowed(req.auth)) result.settings.trialAvailable = true;
       reply(200, { ok: true, ...result });
     } catch (error) {
       const known = error.statusCode >= 400 && error.statusCode < 500;

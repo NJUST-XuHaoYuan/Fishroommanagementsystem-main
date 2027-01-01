@@ -12,7 +12,7 @@ const routes = new Set([
   "/api/schedule", "/api/notifications", "/api/notifications/read", "/api/notifications/detail", "/api/mini/login", "/api/mini/config",
   "/api/public/catalog", "/api/public/bio-records", "/api/mini/session", "/api/mini/membership",
   "/api/mini/check-in", "/api/mini/points-history", "/api/mini/fish-analysis", "/api/mini/fish-analysis/delete",
-  "/api/fish-analysis/settings", "/api/mini/fish-analysis/offer",
+  "/api/fish-analysis/settings", "/api/fish-analysis/trial", "/api/mini/fish-analysis/offer",
   "/api/mini/profile", "/api/mini/points-shop", "/api/mini/service-contact", "/api/dashboard-summary", "/api/dashboard-focus",
 ]);
 export function metricPath(raw) {

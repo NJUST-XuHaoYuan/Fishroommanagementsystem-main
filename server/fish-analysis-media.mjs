@@ -39,7 +39,7 @@ export function decodeMedia(kind, files) {
 
 // Force the demuxer before decoding. A playlist disguised as an image must not
 // open other files or a network connection. Never forward EXIF or an audio track.
-export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe" } = {}) {
+export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe", trialDetail = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "marine-observation-"));
   const options = { timeout: 12000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 };
   const frames = [];
@@ -63,15 +63,25 @@ export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath 
       const duration = Number(stream.duration || info.format.duration);
       if (clip && (!(duration >= 1 && duration <= 15.1) || Number(info.format.duration) > 15.1 ||
           Number(stream.nb_frames) > 1200)) analysisError(400, "请使用 1 至 15 秒的短视频");
-      const filter = (clip ? `setpts=PTS-STARTPTS,fps=5/${duration.toFixed(5)},` : "") +
-        "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuvj420p";
-      await execute(ffmpegPath, ["-nostdin", "-xerror", "-threads", "1", "-filter_threads", "1", ...input,
-        "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-        "-vf", filter, "-frames:v", clip ? "5" : "1", "-threads", "1", "-q:v", "3", join(dir, `frame-${i}-%02d.jpg`)], options);
+      // Only the administrator trial opts into a higher still-image resolution.
+      // Preserve the existing 1 MiB frame cap and the 1024px membership path.
+      const render = edge => {
+        const filter = (clip ? `setpts=PTS-STARTPTS,fps=5/${duration.toFixed(5)},` : "") +
+          `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuvj420p`;
+        return execute(ffmpegPath, ["-nostdin", "-xerror", "-threads", "1", "-filter_threads", "1", ...input,
+          "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+          "-vf", filter, "-frames:v", clip ? "5" : "1", "-threads", "1", "-q:v", "3", "-y", join(dir, `frame-${i}-%02d.jpg`)], options);
+      };
+      const detailed = !clip && trialDetail && Math.max(width, height) > 1024;
+      await render(detailed ? 1536 : 1024);
       const names = (await readdir(dir)).filter(name => name.startsWith(`frame-${i}-`)).sort();
       if (names.length < (clip ? 3 : 1)) analysisError(400, "没有提取到足够的清晰画面，请换一段影像");
       for (const name of names) {
-        const jpeg = await readFile(join(dir, name));
+        let jpeg = await readFile(join(dir, name));
+        if (detailed && jpeg.length > 1024 * 1024) {
+          await render(1024);
+          jpeg = await readFile(join(dir, name));
+        }
         if (!jpeg.length || jpeg.length > 1024 * 1024) analysisError(400, "画面过大，请缩小后重试");
         frames.push(jpeg.toString("base64"));
       }

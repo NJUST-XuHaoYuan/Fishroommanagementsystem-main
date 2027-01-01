@@ -42,3 +42,21 @@ test("cloud ingress has a distinct TLS host and no public-catalog route", async 
   assert.match(nginx, /location \^~ \/api\/public\/ \{ return 404; \}/);
   assert.match(nginx, /test\.marineforest\.com\.cn\/fullchain\.pem/);
 });
+
+test("admin fish triage uses a private test socket with no production mount or management credentials", async () => {
+  const read = file => readFile(new URL(file, import.meta.url), "utf8");
+  const [test, trial, image, main, split] = await Promise.all([
+    "./compose.yml", "./triage.yml", "./triage.Dockerfile", "../../docker-compose.yml", "../docker-compose.separated.yml",
+  ].map(read));
+  assert.match(test, /triage-socket:\/run\/fishroom-triage:ro/);
+  assert.equal(test.match(/:\/run\/fishroom-triage/g)?.length, 1);
+  assert.doesNotMatch(test, /TRIAGE_TEST_KEY_FILE|triage-credential/);
+  assert.doesNotMatch(main + split, /fishroom-triage|triage-credential|TRIAGE_TEST_KEY_FILE/);
+  assert.match(trial, /name: fishroom-triage-test/);
+  assert.match(trial, /cap_drop: \[ALL\]/);
+  assert.match(trial, /target: \/run\/triage-credential\s+read_only: true/);
+  assert.match(trial, /create_host_path: false/);
+  assert.doesNotMatch(trial, /ports:|env_file:|POSTGRES|AUTH_SESSION|uploads|dsh-socket|cloud-test-web|network_mode/);
+  assert.match(image, /USER node/);
+  assert.doesNotMatch(image, /EXPOSE|COPY \. |COPY server\/ /);
+});

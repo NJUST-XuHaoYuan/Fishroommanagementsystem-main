@@ -94,6 +94,7 @@ services:
       OPENAI_BASE_URL: ""
     volumes:
       - ${CLOUD_TEST_UPLOADS_DIR:?Use an independent absolute test upload path}:/app/uploads
+      - triage-socket:/run/fishroom-triage:ro
       - dsh-socket:/run/fishroom-dsh:ro
       - ${CLOUD_TEST_MEDIA_DIR:?Use the private signed-media map directory}:/run/cloud-test-media:ro
     depends_on:
@@ -129,6 +130,8 @@ services:
     restart: unless-stopped
 
 volumes:
+  triage-socket:
+    name: fishroom-triage-test
   dsh-socket:
     name: fishroom-dsh-test
   cloud-test-postgres:

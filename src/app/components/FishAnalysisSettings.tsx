@@ -6,10 +6,12 @@ import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils
 import { confirmWrite } from "../utils/writeConfirm";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { FishTriageTrial } from "./FishTriageTrial";
+import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import { Switch } from "./ui/switch";
 
 type Settings = {
-  revision: number; price: number; enabled: boolean; model: string;
+  revision: number; price: number; enabled: boolean; model: string; trialAvailable?: boolean;
   available: boolean; configured: boolean; testedAt: string | null;
 };
 type Change = { action: "connect"; apiKey?: string } | { action: "remove" }
@@ -23,6 +25,7 @@ export function FishAnalysisSettings() {
   const admin = state.user?.role === "admin";
   const [session] = useState(captureNewCustomerSession);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [tab, setTab] = useState("trial");
   const [price, setPrice] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState("");
@@ -111,18 +114,35 @@ export function FishAnalysisSettings() {
   }
 
   if (!admin) return null;
-  return <div className="fr-stack max-w-4xl">
+  const hasTrial = settings?.trialAvailable === true;
+  const trial = hasTrial && tab === "trial";
+  return <div className={hasTrial ? "fr-stack max-w-5xl" : "fr-stack max-w-4xl"}>
     <div className="fr-page-head">
       <h2>AI 鱼病分析</h2>
-      <Button size="icon" variant="outline" disabled={busy} aria-label="刷新分析设置" onClick={() => {
+      {hasTrial && <Tabs value={tab} onValueChange={setTab}>
+        <TabsList aria-label="鱼病分析功能">
+          <TabsTrigger value="trial" id="fish-trial-tab" aria-controls="fish-trial-panel">图文试诊</TabsTrigger>
+          <TabsTrigger value="settings" id="fish-settings-tab" aria-controls="fish-settings-panel">服务设置</TabsTrigger>
+        </TabsList>
+      </Tabs>}
+      {!hasTrial && <Button size="icon" variant="outline" disabled={busy} aria-label="刷新分析设置" onClick={() => {
         if ((!dirty && !input.current?.value) || confirmWrite("放弃未保存的修改并刷新？")) void run();
-      }}><RefreshCw aria-hidden /></Button>
+      }}><RefreshCw aria-hidden /></Button>}
     </div>
+    {hasTrial && <div role="tabpanel" id="fish-trial-panel" aria-labelledby="fish-trial-tab" hidden={!trial}>
+      <FishTriageTrial />
+    </div>}
+    <div className={trial ? "hidden" : "fr-stack"} role={hasTrial ? "tabpanel" : undefined} id="fish-settings-panel"
+      aria-labelledby={hasTrial ? "fish-settings-tab" : undefined}>
+    {hasTrial && <Button className="self-end" variant="outline" disabled={busy} onClick={() => {
+      if ((!dirty && !input.current?.value) || confirmWrite("放弃未保存的修改并刷新？")) void run();
+    }}><RefreshCw aria-hidden />刷新分析设置</Button>}
     {error && <div className="flex flex-wrap items-center justify-between gap-2 border p-3 text-sm text-destructive" role="alert">
       {error}{(stale || !settings) && <Button variant="outline" disabled={busy} onClick={() => run()}>重新读取</Button>}
     </div>}
     {notice && <p className="text-sm text-emerald-800" role="status">{notice}</p>}
     {!settings && !error && <div className="h-64 animate-pulse rounded-lg bg-muted" aria-label="读取设置中" />}
+    {hasTrial && <p className={description}>这里是会员服务设置，与图文试诊分开。试诊可直接使用，无需开启会员服务。</p>}
     {settings && <div className="divide-y rounded-xl border bg-card text-card-foreground">
       <section className="space-y-4 p-4 sm:p-6" aria-labelledby="vision-title">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -178,5 +198,6 @@ export function FishAnalysisSettings() {
         }}>{operation === "save" ? "保存中…" : "保存服务设置"}</Button>
       </section>
     </div>}
+    </div>
   </div>;
 }

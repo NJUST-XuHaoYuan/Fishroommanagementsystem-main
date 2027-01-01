@@ -33,7 +33,7 @@ test("cloud test blocks anonymous public APIs, Mini Program entry and uploads be
     ["/api/public/media/cos", "HEAD"], ["/api/mini/login", "POST"], ["/api/mini/config", "GET"],
     ["/api/mini/fish-analysis/offer", "GET"], ["/api/mini/fish-analysis", "GET"],
     ["/api/mini/fish-analysis", "POST"], ["/api/mini/fish-analysis/delete", "POST"],
-    ["/api/fish-analysis/settings", "GET"], ["/api/fish-analysis/settings", "POST"],
+    ["/api/fish-analysis/settings", "GET"], ["/api/fish-analysis/settings", "POST"], ["/api/fish-analysis/trial", "POST"],
     ["/api/assistant/feishu/events", "POST"], ["/uploads/test-photo.png", "GET"],
     ["/uploads/.personnel-private/private.bin", "GET"], ["/api/auth/login", "GET"],
   ]) {

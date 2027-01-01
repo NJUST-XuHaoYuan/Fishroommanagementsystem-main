@@ -1,0 +1,30 @@
+name: fishroom-triage-test
+services:
+  triage:
+    image: fishroom-triage-test:${RELEASE_REVISION:?Set the management revision}
+    container_name: fishroom-triage-test
+    pull_policy: never
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 50
+    volumes:
+      - socket:/run/fishroom-triage
+      - type: bind
+        source: ${TRIAGE_TEST_KEY_FILE:?Set a private cloud-test key file}
+        target: /run/triage-credential
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      options:
+        max-size: 2m
+        max-file: "2"
+volumes:
+  socket:
+    name: fishroom-triage-test
+    external: true

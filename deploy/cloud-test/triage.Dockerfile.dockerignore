@@ -1,0 +1,11 @@
+**
+!server/
+!server/fish-triage-service.mjs
+!server/fish-triage-skill.mjs
+!server/skills/
+!server/skills/marine-fish-triage/
+!server/skills/marine-fish-triage/**
+!deploy/
+!deploy/cloud-test/
+!deploy/cloud-test/triage.Dockerfile
+!deploy/cloud-test/triage.Dockerfile.dockerignore
