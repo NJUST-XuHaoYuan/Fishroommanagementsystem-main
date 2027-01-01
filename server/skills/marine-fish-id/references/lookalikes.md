@@ -95,3 +95,13 @@
 ## 刺尾鱼的眼后和尾柄
 
 [Acanthurus bariene](https://fishesofaustralia.net.au/Home/species/1021)眼后有黑点和橙黄色带，尾鳍基部白带，背臀鳍带蓝边。不要单凭白尾根下结论。[Naso unicornis](https://fishesofaustralia.net.au/home/species/2201)成鱼的尾柄有蓝色骨板，不能只按额角长短和尾鳍拉丝决定是哪一种独角吊。
+
+## 同一物种的不同外观
+
+[蓝眼食苔吊 Ctenochaetus binotatus](https://fishesofaustralia.net.au/Home/species/1033)除了眼蓝，还要查头胸浅点、体侧细浅纹、背鳍和臀鳍后端各一枚暗斑。[医生吊 Acanthurus chirurgus](https://www.floridamuseum.ufl.edu/discover-fish/species-profiles/doctorfish/)有数条细暗竖带，灰蓝至褐色底。尾柄浅色本身不能区分相似吊类。
+
+[蓝灯管 Ptereleotris heteroptera](https://fishesofaustralia.net.au/home/species/194)体细长，尾鳍带黄色和大暗斑。核对鳃盖蓝线、胸鳍基部斑的位置。一条黄尾不是充分证据。
+
+[贼仙 Apolemichthys arcuatus](https://www.fishbase.org/summary/Apolemichthys_arcuatus.html)眼部往后有带浅边的宽黑带，尾鳍另有黑带和白边。和同样有黑纵带的细长鱼比较体高、尾形。[土耳其仙 Genicanthus bellus](https://fishesofaustralia.net.au/home/species/4931)雌鱼及幼鱼蓝灰身、宽黑带、下侧有蓝斑，雄鱼可见金黄纵纹。
+
+[丽鹦鹉 Cirrhilabrus exquisitus](https://fishesofaustralia.net.au/Home/species/2968)体色从绿色到红色都有，需看眼上斜线、胸鳍后至尾柄的蓝线和尾柄暗斑。[紫龙 Clepticus parrae](https://biogeodb.stri.si.edu/caribbean/en/thefishes/species/3889)成鱼可见黑吻、紫身，幼鱼背上黑白斑及背鳍前部暗斑。幼鱼、求偶色与成鱼分开比较。

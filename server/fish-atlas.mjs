@@ -85,6 +85,8 @@ const normalize = s => s.replace(/色|呈|条|道|部|枚|的|明显|略带|可�
   .replace(/额(?:部|头|前)?(?:向前|伸出|有|一根|突出|较|细)*[长短尖]{0,2}角|额角突起/g,"额角")
   .replace(/眼下|吻侧|脸颊|面颊|颊部/g,"颊").replace(/头部|头顶/g,"头")
   .replace(/背缘/g,"背鳍边").replace(/尾柄白竖带|白尾根|尾根白带/g,"白尾柄带")
+  .replace(/粗纵纹/g,"宽纵纹").replace(/宽([黑白蓝黄])纵纹/g,"$1宽纵纹")
+  .replace(/(?:尾圆截形|尾近圆形|尾呈圆形|尾圆钝)/g,"圆尾").replace(/尾上下叶细长尖出/g,"尾拉丝 深叉尾")
   .replace(/(背|头|眼|鳍)([黄白黑红橙])宽带/g, "$2$1")
   .replace(/(宽|窄)([黄白黑红橙])带/g, "$1$2竖带").replace(/([黄白黑红橙])(宽|窄)带/g, "$1$2竖带")
   .replace(/(白|黄)(?:头带|中带|尾柄带)/g, "$1竖带").replace(/弯曲|回折/g, "弧形")
@@ -162,7 +164,7 @@ const stages = new Map([
   ["Pomacanthus paru", "黑 黄细竖带 黄眼带 黑圆尾 黄边鳞片"],
   ["Pomacanthus arcuatus", "黑 黄细竖带 黄嘴 尾白边"],
   ["Pomacanthus imperator", "深蓝黑 蓝白同心环纹 转色时密弧形细纵纹 黑眼带 浅吻 蓝臀鳍 黄尾"],
-  ["Pomacanthus semicirculatus", "深蓝黑 蓝白弧形竖带 蓝纹尾 成鱼褐绿底密蓝点"],
+  ["Pomacanthus semicirculatus", "褐绿 成鱼中段黄绿色 密蓝点 后身黄点 蓝鳍边 浅黄唇 黄吻"],
   ["Pomacanthus asfur", "蓝黑 白细竖带 蓝竖带 黄尾"],
   ["Pseudanthias squamipinnis", "紫红粉 雄鱼红胸鳍斑 橙眼下纹 背鳍拉丝 深叉尾 尾拉丝 蓝臀鳍"],
   ["Pseudanthias cooperi", "粉红 雄鱼体侧红竖斑 黄臀鳍 腹鳍拉丝 红叉尾 尾拉丝 眼下银纹"],
@@ -186,6 +188,13 @@ const stages = new Map([
   ["Valenciennea strigata", "灰白 黄头 蓝颊纹 浅尾 底栖"],
   ["Amphiprion frenatus", "红橙 单白头带 黑边 黑体斑 红鳍 红尾"],
   ["Amphiprion ephippium", "红橙 幼鱼单白头带无黑体斑 成鱼大片黑体斑无头带"],
+  ["Genicanthus bellus", "蓝灰 幼鱼及雌鱼黑宽纵纹 蓝腹斑 黑背鳍 深叉尾 尾拉丝"],
+  ["Ptereleotris heteroptera", "蓝灰 细长 蓝鳃线 黄尾 尾鳍大暗斑 胸鳍基部眼斑"],
+  ["Ctenochaetus binotatus", "褐 浅细纵纹 淡头点 蓝眼环 背臀鳍后端双黑点 月牙尾"],
+  ["Acanthurus chirurgus", "灰褐 多细暗竖带 浅尾柄 尾柄刺 体高"],
+  ["Apolemichthys arcuatus", "灰白 黑宽纵纹 白腹 黑尾 白尾边 白鳍边 圆尾"],
+  ["Cirrhilabrus exquisitus", "绿红 雄鱼青蓝纵纹 蓝脸纹 尾柄暗斑 雌鱼红身白吻"],
+  ["Clepticus parrae", "紫 成鱼黑吻 淡紫尾 幼鱼背部黑白斑 背鳍前黑斑"],
 ]);
 
 function similarity(tags, observed, body) {
@@ -207,6 +216,19 @@ function threeWhiteBars(o) {
   return bands.length >= 3 && [/头|鳃/,/中|体侧/,/尾柄|尾根/].every(area => bands.some(m => area.test(m)));
 }
 
+// Width of the head bar, the caudal peduncle bar and the black
+// border are separate observations. Never infer one from another.
+function middleBar(o) {
+  const widths = new Set();
+  for (const clause of [...o.marks, o.features].join("，").split(/[。，、；,]/)) {
+    if (/不清|模糊|可能|疑似|看不|未见|遮挡|不宽|不窄/.test(clause)) continue;
+    const band = clause.match(/(?:体(?:侧中部|侧正中|侧|中部?|中段)|中间|中央|第二[条道])(?:的|有|处|一条|一道|明显|较)*([细窄宽粗])?白色?(?:竖|垂直)?(?:条带|带|纹)(?:明显|较为|比较|较|非常|偏|很|极)?([细窄宽粗])?/);
+    const w = band && (band[1] || band[2]);
+    if (w) widths.add(/[细窄]/.test(w) ? "narrow" : "wide");
+  }
+  return widths.size === 1 ? [...widths][0] : "";
+}
+
 function conflicts(o, row, marks, threeBars) {
   if (!row.traits) return 0;
   // Count only complete, explicit white bars. A missing/hidden bar is never a negative.
@@ -224,22 +246,27 @@ function conflicts(o, row, marks, threeBars) {
 
 // Morphology and the original image are the evidence. A model name only adds a
 // candidate for review. Never match "蓝吊" inside "粉蓝吊", or use a user's suggested name as evidence.
-export function rankAtlas(rows, o, neighbours = []) {
+export function rankAtlas(rows, o, neighbours = [], photo = false) {
   const observed = traitsOf(o.marks.join(" "));
   if (/弯曲|回折|弧形|环纹/.test(o.features)) observed.add("曲纹");
   for (const g of traitsOf(o.features)) {
-    if (["叉尾","深叉尾","圆尾","拉丝","额角","长吻","眼带","眼斑","密纵纹","鳍边","体高","网纹","背棘"].includes(g)) observed.add(g);
+    if (["叉尾","深叉尾","圆尾","拉丝","额角","长吻","眼带","眼斑","密纵纹","鳍边","体高","网纹","背棘","细长"].includes(g)) observed.add(g);
   }
   if (/深叉|叉形/.test(o.features + o.marks.join(""))) observed.add("叉尾");
   const horn = /额.{0,10}角|额角/.test(o.features) && observed.has("额角");
   const threeBars = threeWhiteBars(o);
-  if (threeBars) observed.add("三竖带");
+  if (threeBars) {
+    observed.add("三竖带");
+    observed.add("白竖带");
+  }
   const marks = normalize(o.marks.filter(m => !/^(?:眼|吻|头|鳃|尾|鳍|鼻|嘴|额|脸|面)/.test(m) &&
     !/未见|不清|遮挡|疑似|没有|看不到|似乎/.test(m)).join(" "));
   const body = unique(normalize(o.body.split(/[，。、,]/)[0]).match(colors) || []);
   const groups = familyGroups(o.group), others = familyGroups(o.other || "");
   const guesses = (o.guesses || []).map(x => x.trim().toLowerCase());
   const clown = /小丑|双锯|海葵鱼/.test(o.group + o.other);
+  const barredClown = clown && (threeBars || /三[窄宽粗细]*白[窄宽粗细]*竖带/.test(marks));
+  const middle = barredClown && o.quality === "clear" ? middleBar(o) : "";
   const scores = rows.map(r => {
     const families = familyGroups(r.family);
     const familyScore = families.some(f => groups.includes(f)) ? 3.6 : families.some(f => others.includes(f)) ? 2.3 : 0;
@@ -252,9 +279,13 @@ export function rankAtlas(rows, o, neighbours = []) {
     }
     const guessed = r.terms.some(term => guesses.includes(term));
     const feature = horn && r.traits.includes("额角") ? 12 : 0;
-    const score = best.score + familyScore + feature + (clown && /^Amphiprion /.test(r.scientific) ? 6 : 0) -
+    // Some juveniles have a narrow band even when the adult bar is very
+    // wide. Change the order of inspection, never exclude by width alone.
+    const width = middle === "narrow" ? (/三窄白竖带/.test(r.traits) ? 4 : /中白带极宽/.test(r.traits) ? -4 : 0) :
+      middle === "wide" && /中白带极宽/.test(r.traits) ? 5 : 0;
+    const score = best.score + familyScore + feature + width + (clown && /^Amphiprion /.test(r.scientific) ? 6 : 0) -
       conflicts(o,r,marks,threeBars);
-    return { ...r, score, hits: best.hits, guessed };
+    return { ...r, score, hits: best.hits + (width > 0 ? 1 : 0), guessed };
   }).filter(r => Number.isFinite(r.score)).sort((a,b) => b.score - a.score || a.key.localeCompare(b.key));
   const best = new Map();
   for (const row of scores) if (!best.has(row.identity)) best.set(row.identity, row);
@@ -263,7 +294,7 @@ export function rankAtlas(rows, o, neighbours = []) {
   // Use the complete confirmed pattern only when at least three competing
   // taxa have the same number of distinct white bars. The user never
   // supplies this classification; unclear or occluded marks keep the broad list.
-  if (clown && (threeBars || /三[窄宽粗细]*白[窄宽粗细]*竖带/.test(marks))) {
+  if (barredClown) {
     const barred = ranked.filter(r => /^Amphiprion /.test(r.scientific) && /三[窄宽粗细]*白[窄宽粗细]*竖带/.test(r.traits));
     if (barred.length >= 3) return barred;
   }
@@ -279,7 +310,18 @@ export function rankAtlas(rows, o, neighbours = []) {
     const sibling = close.flatMap(photo => {
       const set = confusionSets.find(s => s.includes(photo.scientific));
       return set ? ranked.filter(r => set.includes(r.scientific) && !close.includes(r)) : [];
-    }).find(r => !ranked.slice(0,3).includes(r));
+    }).find(r => !ranked.slice(0,photo ? 2 : 3).includes(r));
+    // With a single framed subject, reserve two places for each search,
+    // then prefer candidates retrieved by both. Do not let a long list of
+    // guesses or the siblings of the first reference fill all seven slots.
+    if (photo) {
+      const overlap = similar.filter(r => ranked.slice(0,15).includes(r));
+      const siblingOfGuess = guessed[0] && confusionSets.find(set => set.includes(guessed[0].scientific));
+      const comparison = siblingOfGuess && ranked.find(r => siblingOfGuess.includes(r.scientific) &&
+        !r.guessed && !close.includes(r) && !ranked.slice(0,2).includes(r));
+      return unique([...ranked.slice(0,2), ...close, guessed[0], ...overlap, sibling || comparison, ...similar.slice(2,5),
+        ...ranked.slice(2,4), ...near, ...similar, ...ranked].filter(Boolean));
+    }
     return unique([...ranked.slice(0,3), ...close, sibling, guessed[0], near[0],
       similar[2], guessed[1],...near,...ranked].filter(Boolean));
   }
@@ -436,14 +478,17 @@ export function createFishAtlas({ pool, stateId, signed, media, mirror, load, re
       // dominant subject. Its own choices never receive the main subject's hits.
       const group = observations.filter(other => other.window === o.window);
       const leading = area(o) >= 220000 && group.every(other => other === o || (area(other) > 0 && area(other) < area(o)*0.55));
-      const whole = group.length === 1 || leading ? await lookup(photos[o.window]) : [];
+      const singlePhoto = !!photos[o.window] && group.length === 1;
+      const focused = singlePhoto && o.quality === "clear" && area(o) >= 20000 && details[i];
+      const subject = focused ? await lookup(details[i]) : [];
+      const whole = !subject.length && (group.length === 1 || leading) ? await lookup(photos[o.window]) : [];
       // For a video, never search a full tank for a specific individual. Use
       // only its box on its own clearest numbered frame. A crop can add other
       // options but cannot directly establish the answer.
-      const crop = o.quality === "clear" && area(o) >= 20000 && (!whole.length || area(o) < 180000) ?
-        await lookup(details[i]) : [];
+      const crop = singlePhoto ? subject :
+        o.quality === "clear" && area(o) >= 20000 && (!whole.length || area(o) < 180000) ? await lookup(details[i]) : [];
       const neighbours = unique([...whole.slice(0,1), ...crop.slice(0,2), ...whole, ...crop]);
-      rankings.push(rankAtlas(rows, o, neighbours));
+      rankings.push(rankAtlas(rows, o, neighbours, singlePhoto));
     }
     const perFish = Math.min(7, Math.floor(36 / rankings.length));
     const work = new Map();

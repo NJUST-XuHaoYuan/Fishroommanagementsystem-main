@@ -244,7 +244,7 @@ property("G09", "单鱼换角度后，放大框仍对应正确帧，分歧复核
 
 
 property("G10", "自报看不清的尾色不能支持种名，保留能独立复核的细节，证据不足时降级",
-  ({ bool, pick }) => [bool(), pick(["蓝","黄","深","红"])], async ([extra, colour]) => {
+  ({ bool, pick }) => [bool(), pick(["蓝","黄","深","红"]), bool()], async ([extra, colour, angle]) => {
     const images = ["Acanthurus sohal","Acanthurus leucosternon"].map((scientific, i) =>
       ({ id: "fish-" + i, name: "鱼" + i, frame: "/9j/REF" + i, scientific, traits: "灰白 叉尾 标记" + i, juvenile: "" }));
     const review = { observations: [{ ...observation, features: "体侧有细纵纹，尾鳍" + colour + "色。" }],
@@ -255,12 +255,78 @@ property("G10", "自报看不清的尾色不能支持种名，保留能独立复
       const choice = content.filter(s => s.image_url).findIndex(s => s.image_url.url.endsWith("REF0"));
       return { choice, rival: 3-choice, detail: "strong", difference: "体色不同",
         seen: ["体侧多条浅色竖纹", "胸鳍透明", (extra ? "臀鳍较宽、" : "") + "尾鳍" + colour + "色"],
-        missing: "转身时尾鳍颜色仍需确认" };
+        missing: angle ? "尾鳍独立展开角度仍看不清" : "转身时尾鳍颜色仍需确认" };
     });
     const fish = result.fish[0];
     assert.equal(fish.confidence, extra ? "倾向" : "待确认");
     assert.equal(fish.scientific, extra ? images[0].scientific : "");
     assert.doesNotMatch(fish.evidence, /尾鳍|竖纹/);
     assert.match(fish.evidence, extra ? /臀鳍较宽/ : /细纵纹/);
-    assert.match(fish.comparison, /尾鳍颜色/);
-  }, [[false, "深"], [true, "黄"]]);
+    assert.match(fish.comparison, angle ? /尾鳍独立展开角度/ : /尾鳍颜色/);
+  }, [[false, "深"], [true, "黄"], [true, "深", true]]);
+
+property("G11", "三道白带按位置分别检查，中带窄和极宽时改变对照顺序，保留幼鱼可能",
+  ({ bool, pick }) => [bool(), pick(["棕褐色","红褐色","橙褐色"]), pick(["头后白带宽","头后白带窄","头后白带有黑边"])],
+  ([swap, body, head]) => {
+    const slim = candidate(11, "Amphiprion biaculeatus", "红褐 三窄白竖带 体高 深红尾 鳃盖棘");
+    const wide = candidate(12, "Amphiprion latezonatus", "黑褐 三白竖带 中白带极宽 黑尾");
+    const other = candidate(13, "Amphiprion ocellaris", "橙 三白竖带 中带前突 黑细边 橙尾");
+    const rank = (middle, extra = []) => rankAtlas(swap ? [wide, slim, other] : [slim, other, wide],
+      { ...observation, group: "小丑鱼", body, features: "三条白带，胸鳍橙色", guesses: [other.scientific],
+        marks: [head, middle, "尾柄白带窄", "背鳍深色", ...extra] }, [wide.key], true);
+    const narrow = rank("体中白带较窄");
+    const broad = rank("体侧中部白带极宽");
+    assert.equal(narrow[0].scientific, slim.scientific);
+    assert(narrow[0].hits >= 2);
+    assert.equal(broad[0].scientific, wide.scientific);
+    assert(narrow.some(f => f.scientific === wide.scientific));
+    assert(broad.some(f => f.scientific === slim.scientific));
+    const points = results => results.find(f => f.scientific === slim.scientific).score;
+    assert(points(narrow) > points(rank("体中白带，宽度不清")));
+    assert(points(narrow) > points(rank("体中白带窄", ["体中白带宽"])));
+  }, [[false,"棕褐色","头后白带宽"], [true,"红褐色","头后白带窄"]]);
+
+property("G12", "单鱼照片优先检索局部，失败再取原图，保留形态和图像两路候选，换序不串图",
+  ({ bool, int }) => [bool(), int(8,20), bool()], async ([failed, n, swap]) => {
+    const a = candidate(11, "Acanthurus sohal", "灰白 密细黑纵纹 橙尾柄斑 深叉尾");
+    const v = candidate(12, "Siganus vulpinus", "黄 黑脸");
+    const r = candidate(13, "Siganus unimaculatus", "黄 黑斑");
+    const rows = [a, v, r, ...Array.from({ length: n }, (_,i) =>
+      candidate(14+i, "Ref " + i, "灰白 叉尾 黑背鳍"))];
+    const queried = [];
+    const select = createFishAtlas({ read: () => swap ? [...rows].reverse() : rows,
+      search: async (_rows, value) => {
+        queried.push(value);
+        if (failed && value === "CROP") throw Error("optional crop not available");
+        return [r.key,v.key];
+      }, load: async row => "/9j/FRAME"+row.id.split("-").pop() });
+    const response = await select([observation],new AbortController().signal,["FULL"],["CROP"]);
+    assert.deepEqual(queried,failed ? ["CROP","FULL"] : ["CROP"]);
+    const ids = response.choices[0].map(c=>response.images[c.ref].id);
+    assert.equal(ids[0],a.id);
+    assert(ids.includes(v.id) && ids.includes(r.id));
+    assert.equal(new Set(ids).size,7);
+  }, [[false,8,true],[true,10,false]]);
+
+property("G13", "首次看不清时保留的序号不算有效票，反查与再核共同支持才可给倾向",
+  ({ bool }) => [bool(),bool()], async ([tentative, settles]) => {
+    const images = ["Acanthurus sohal","Acanthurus leucosternon"].map((scientific,i) =>
+      ({ id: "fish-"+i, name:"鱼"+i, frame:"/9j/REF"+i, scientific,
+        traits:i ? "蓝 黑脸 白胸" : "灰 细纵纹 叉尾",juvenile:"" }));
+    const review = { observations:[observation], details:[null], images, clipped:false,
+      choices:[images.map((_,ref)=>({ ref, first:ref===0, hits:4, guessed:false }))] };
+    const input = { context:{ symptoms:"" }, dialogue:{ kind:"photo", timeline:[], turns:[] }, frames:["/9j/RAW"], review };
+    let calls=0;
+    const result=await identifyFish(input,new AbortController().signal,async (_system,content)=>{
+      calls++;
+      const refs=content.filter(s=>s.image_url).map(s=>s.image_url.url);
+      if(calls===3)assert.equal(refs.length,1);
+      const index=refs.findIndex(url=>url.endsWith("REF0"));
+      const choice=calls===3 ? (settles?1:0) : calls===1 && !tentative ? 0 : index;
+      return { choice, rival:choice?3-choice:0, detail:calls===1||!choice?"unclear":"likely",
+        seen:["细黑纵纹","橙色尾柄刺"], difference:"完整的体侧花纹不同" };
+    });
+    assert.equal(calls,3);
+    assert.equal(result.fish[0].confidence,settles?"倾向":"待确认");
+    assert.equal(result.fish[0].scientific,settles?images[0].scientific:"");
+  }, [[true,true],[true,false],[false,true]]);

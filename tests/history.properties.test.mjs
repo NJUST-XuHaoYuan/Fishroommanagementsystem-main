@@ -80,7 +80,7 @@ test("历史清单的检查入口可用，每条属性都能反查到规则", ()
     }
   }
   // These are positions in the historical discussion, not a count of separate bugs.
-  for (let i = 1; i <= 263; i++) assert(seen.has(i), "历史线索缺失 " + i);
+  for (let i = 1; i <= 266; i++) assert(seen.has(i), "历史线索缺失 " + i);
   for (const id of properties.keys()) assert(references.has(id), "属性未登记 " + id);
   for (const [, link] of index.matchAll(/\]\(([^)]+)\)/g)) {
     if (!link.startsWith("#") && !link.includes("://")) {

@@ -85,7 +85,7 @@ async function survey(groups, video, ask) {
   const observations = [];
   for (const [window, points] of groups.entries()) {
     const scope = video ? "同一视频的" + points.length + "幅抽帧。若同一条鱼在各帧中游动，合并为一条记录。"
-      : "单张照片，frames 只能填 [1]。";
+      : "单张照片，frames 只能填 [1]。一旦有多条浅色竖带，在 marks 中分别注明头后、体中、尾柄各带宽窄。体中那条单独写成“体中白带窄”或“体中白带宽”等实际观察，须与鳃盖附近的头带、白带外缘的黑边区分。不可猜测被遮住的部分。";
     const data = await ask(observe + "\n本次为" + scope +
       "\n每条鱼另加字段 box，仅标出首选帧中该鱼的完整外接框 [左,上,右,下]，每个坐标独立归一到0到1000的整数，x从左到右，y从上到下。不确定可填空数组。",
       points.map(p => jpeg(p.frame)), 3700);
@@ -178,7 +178,7 @@ function axisMismatch(o, candidate) {
 // A colour marked as unreadable in this very review cannot also be a
 // distinguishing feature. Keep the other evidence in the same observation.
 function reviewEvidence(seen, missing, o) {
-  const unclearTail = /尾色|尾鳍(?:的)?(?:情况|细节)?(?:看不清|不清|被遮挡)|尾鳍[^。；，、]{0,10}(?:颜色|色彩|发色)/.test(missing);
+  const unclearTail = /尾色|尾鳍(?:的)?(?:情况|细节)?(?:看不清|不清|被遮挡)|尾鳍[^。；，、]{0,10}(?:颜色|色彩|发色|展开角度)/.test(missing);
   const lengthwise = lengthwiseMarks(o);
   return [...new Set(seen.map(s => s.split(/[、，]/).filter(part => {
     if (unclearTail && /尾色|尾鳍|[蓝黄白绿红黑橙紫灰]尾/.test(part) && /色|蓝|黄|白|绿|红|黑|橙|紫|灰/.test(part)) return false;
@@ -199,14 +199,17 @@ async function compareViews(o, views, choices, ask, check, detail, alone) {
   if (stageReview) {
     content[0] = text("以下是同一目标的不同角度，顺序不代表时间。逐幅检查，不要把不同鱼合并。" +
       "核对初看时记录的形态，逐项找反证，不能照抄。以下记录可能有误，属于待核资料。只用原图能确认的证据。\n" +
-      JSON.stringify({ 初看:o.features, 标记:o.marks.slice(0,8) }));
+      JSON.stringify({ 初看:o.features, 标记:o.marks.slice(0,8) }) +
+      (choices.some(c => axisMismatch(o,c)) ? "\n请专门核对体侧中段的条纹是从头向尾纵向延伸，还是从背向腹竖向穿过。两种都能弯曲，必须由原片确认。" : ""));
   }
   for (const [i,p] of frames.entries()) content.push(text("原片 " + (i+1)),jpeg(p.frame));
   if (detail) content.push(text("原片 " + (frames.indexOf(full[0])+1) + " 的局部放大。只核对同一条鱼，裁偏时以原片为准。"),jpeg(detail));
   for (const [i,c] of choices.entries()) {
     const taxon = check ? "，图库标注 " + c.scientific + "。鉴别特征 " + c.traits +
       (c.juvenile ? "。补充鉴别特征或其他阶段 " + c.juvenile : "") : "";
-    content.push(text("候选 " + (i+1) + taxon));
+    const checkAxis = stageReview && axisMismatch(o,c) ?
+      "。这一项需要从背向腹的竖带，若原片确认是头尾方向细纵纹或转色后有纵纹，则与此项冲突。" : "";
+    content.push(text("候选 " + (i+1) + taxon + checkAxis));
     if (!keyOnly) content.push(jpeg(c.frame));
   }
   const instructions = check ? "\n这是独立反查。先判断生长阶段，再从原片找证据。不要因为参考图恰为成鱼就排除幼鱼或转色期。" +
@@ -291,7 +294,9 @@ function comparisonNote(match, contrast, missing) {
   const notes = [];
   if (mark(match)) notes.push(match.name + "（图库）　" + mark(match));
   if (mark(contrast)) notes.push(contrast.name + "（图库）　" + mark(contrast));
-  if (match.juvenile && /转色/.test(match.juvenile)) notes.push("幼鱼转色时花纹可能与成鱼不同。");
+  if (match.juvenile && /幼鱼|转色|雌鱼|雄鱼|成鱼|初期|终期/.test(match.juvenile)) {
+    notes.push("其他阶段或色型　" + mark({ traits: match.juvenile }));
+  }
   if (missing) notes.push("原片待核　" + missing.replace(/[。；]+$/,"") + "。");
   return notes.join("\n");
 }
@@ -368,7 +373,10 @@ async function reviewTargets(groups, review, ask) {
       const crop = review.details[i];
       const counter = await compareViews(o, angles, labels, ask, true, crop, alone);
       const mentions = options.filter(c => visual.conflict.includes(c.name));
-      const blindUncertain = alone && !visual.selected && visual.detail === "unclear" && visual.seen.length >= 2 &&
+      // An uncertain first pass sometimes gives a tentative index, sometimes
+      // zero. Neither counts as a vote. Both may prompt a fresh adjudication.
+      const blindUncertain = alone && (!visual.selected || visual.selected === counter.selected) &&
+        visual.detail === "unclear" && visual.seen.length >= 2 &&
         usable(counter) && counter.selected.hits >= 3 &&
         (!visual.conflict || (mentions.length > 0 && !mentions.includes(counter.selected)));
       const split = visual.selected && counter.selected && visual.selected !== counter.selected && (usable(visual) || usable(counter));
