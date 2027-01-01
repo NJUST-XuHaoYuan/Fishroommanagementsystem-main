@@ -18,6 +18,8 @@ const shot = process.env.TRIAGE_SCREENSHOTS;
 const save = (page, name) => shot && page.screenshot({ path: join(shot, name + ".png") });
 const photo = join(dir, "local.jpg");
 const clip = join(dir, "local.mp4");
+const longClip = join(dir, "full.mp4");
+const overClip = join(dir, "over.mp4");
 const endpoint = "/api/fish-analysis/trial";
 
 async function send(url, { body }) {
@@ -137,6 +139,8 @@ async function exercise(phone) {
         assert.equal(calls[1].dialogue.turns[0].user, "它还肯吃吗？");
         assert.match(await article(2).innerText(), /尾鳍边缘有两个缺口/);
         assert.match(await article(2).innerText(), /疑似突眼|外凸|鼓起/);
+        assert.match(await article(2).innerText(), /需要同时关注/);
+        assert.match(await article(2).innerText(), /鳍与尾部损伤/);
         await save(p, label + "-photo");
         await fits();
         await p.locator("#triage-video").setInputFiles(clip);
@@ -186,6 +190,35 @@ async function exercise(phone) {
         await article(1).waitFor();
         assert.deepEqual(calls[4].dialogue.turns, []);
         assert.equal(calls.length, 5);
+        await button("新对话").click();
+        if (!phone) {
+          await p.locator("#triage-video").setInputFiles(overClip);
+          await p.getByText(/请换成 1 秒至 3 分钟的视频/).waitFor();
+          assert.equal(await send.isEnabled(), false);
+          assert.equal(calls.length, 5);
+          await button("移除视频").click();
+        }
+        await p.locator("#triage-video").setInputFiles(longClip);
+        await input.fill("这段视频里能留意到什么？");
+        await send.click();
+        await article(1).waitFor({ timeout: 45000 });
+        assert.equal(calls.length, 6);
+        assert.equal(calls[5].frames.length, 24);
+        assert.ok(calls[5].dialogue.nearby.some(n => n));
+        assert.equal(calls[5].context.symptoms, "这段视频里能留意到什么？");
+        assert.ok(calls[5].dialogue.timeline.at(-1) > 179000);
+        const long = article(1);
+        await long.getByText("查看全部时间点", { exact: true }).click();
+        const jumps = long.getByRole("button", { name: /回看视频/ });
+        assert.ok(await jumps.count() > 24);
+        await jumps.last().scrollIntoViewIfNeeded();
+        await save(p, label + "-long");
+        await fits();
+        await jumps.last().click();
+        await p.getByRole("dialog").waitFor();
+        if (!phone) await p.waitForFunction(() => document.querySelector('[role="dialog"] video')?.currentTime > 179);
+        await button("关闭弹窗").click();
+        await p.getByRole("dialog").waitFor({ state: "hidden" });
         if (phone) {
           await p.setViewportSize({ width: 320, height: 568 });
           await input.fill("字".repeat(1100));
@@ -198,7 +231,7 @@ async function exercise(phone) {
         assert.equal(await input.inputValue(), "");
         assert.ok(!requests.some(s => s.startsWith("/api/mini/")));
         assert.deepEqual(errors, []);
-        console.log("PASS", label, "role, text, media, timeline, continuation, stop, draft, reset, refresh, viewport");
+        console.log("PASS", label, "role, text, multiple issues, media, long video, timeline, continuation, stop, draft, reset, refresh, viewport");
       } catch (e) {
         await save(p, label + "-error");
         console.error(label, errors, await p.locator("#fish-trial-panel [role=alert]").allTextContents());
@@ -218,6 +251,10 @@ try {
   for (const args of [["-frames:v", "1", photo], ["-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", clip]]) {
     execFileSync(process.env.FFMPEG_PATH || "ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i",
       "testsrc2=size=320x240:rate=12", "-threads", "1", ...args]);
+  }
+  for (const [duration, name] of [["180", longClip], ["181", overClip]]) {
+    execFileSync(process.env.FFMPEG_PATH || "ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i",
+      "testsrc2=size=160x128:rate=8", "-t", duration, "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", name]);
   }
   await exercise(false);
   await exercise(true);

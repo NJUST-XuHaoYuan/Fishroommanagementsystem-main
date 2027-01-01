@@ -47,7 +47,7 @@ test("admin-only fish triage, image re-encoding, no write or debit, duplicate an
   const admin = auth.body.token;
   const settings = "/api/fish-analysis/settings";
   const fetchTrial = async (token, body, extra = {}, target = path) => {
-    const r = await fetch(app.base + target, { method: "POST", headers: { origin: app.base, "Content-Type": "application/json",
+    const r = await fetch(app.base + target, { method: "POST", headers: { origin: app.base, "content-type": "application/json",
       ...(token ? { authorization: "Bearer " + token } : {}), ...extra }, body: JSON.stringify(body) });
     return { status: r.status, cache: r.headers.get("cache-control"), data: await r.json() };
   };
@@ -65,6 +65,11 @@ test("admin-only fish triage, image re-encoding, no write or debit, duplicate an
   }
   assert.equal((await fetchTrial(admin, {}, {}, path + "?x=1")).status, 404);
   assert.equal((await fetchTrial(admin, {}, { "content-type": "text/plain" })).status, 415);
+  const binary = { "content-type": "application/octet-stream" };
+  assert.equal((await fetchTrial("", {}, binary)).status, 401);
+  assert.equal((await fetchTrial(await app.login(2), {}, binary)).status, 403);
+  assert.equal((await fetchTrial(admin, {}, { ...binary, origin: "https://other.invalid" })).status, 403);
+  assert.equal((await fetchTrial(admin, {}, binary)).status, 400);
   const prior = await app.request(settings, admin);
   assert.equal(prior.body.settings?.trialAvailable, true, JSON.stringify(prior.body));
   assert.equal(prior.body.settings.enabled, false);

@@ -3,14 +3,18 @@ import { Activity, ChevronDown, CircleAlert, Fish, ScanLine } from "lucide-react
 type Cause = {
   id: string; name: string; basis: string; limits: string; care: string; avoid: string; sources: string[];
 };
+type Issue = {
+  key: string; label: string; check: string; sources: string[]; possible: boolean; ids: string[];
+};
 type Scan = {
-  source: string; overview: string; eyeTime: string; unseen: string[]; incomplete: boolean;
+  source: string; limits?: string[]; overview: string; eyeTime: string; unseen: string[]; incomplete: boolean;
   visible: Array<{ region: string; level: "ok"; text: string; at: string }>;
   findings: Array<{ region: string; level: "seen" | "possible"; text: string; at: string }>;
 };
 export type TrialReply = {
   status: "insufficient" | "possible"; version: string; urgent: boolean; priority: string;
   answer: string; question: string; turn: number; changed: boolean; plan: boolean;
+  issues?: Issue[]; missed?: number[];
   scans: Scan[]; timeline: number[]; unrelated: boolean;
   immediate: string[]; checks: string[]; possibilities: Cause[];
 };
@@ -20,14 +24,19 @@ const list = (v: unknown) => Array.isArray(v) && v.every(nonempty);
 export function validReply(r: TrialReply, files: number, video: boolean) {
   return typeof r?.urgent === "boolean" && nonempty(r.answer) && nonempty(r.priority) &&
     typeof r.question === "string" && Number.isInteger(r.turn) && nonempty(r.version) &&
-    Array.isArray(r.timeline) && (!video ? !r.timeline.length : r.timeline.length >= 3 && r.timeline.every(Number.isInteger)) &&
-    Array.isArray(r.scans) && r.scans.length === (r.unrelated ? 0 : files) &&
+    Array.isArray(r.timeline) && (!video ? !r.timeline.length : r.timeline.length >= 3 && r.timeline.length <= 36 &&
+      r.timeline.every((ms, i) => Number.isInteger(ms) && ms >= 0 && ms <= 180100 && (!i || ms > r.timeline[i - 1]))) &&
+    (r.issues == null || Array.isArray(r.issues) && r.issues.every(v => v && list([v.key, v.label, v.check]) &&
+      list(v.sources) && list(v.ids) && typeof v.possible === "boolean")) &&
+    (r.missed == null || Array.isArray(r.missed) && r.missed.every(n => video && Number.isInteger(n) && n >= 1 && n <= 3)) &&
+    Array.isArray(r.scans) && (r.unrelated ? !r.scans.length :
+      video ? r.scans.length > 0 && r.scans.length <= 3 : r.scans.length === files) &&
     r.scans.every(s => s && nonempty(s.overview) && nonempty(s.source) && typeof s.eyeTime === "string" &&
-      list(s.unseen) && Array.isArray(s.visible) && s.visible.every(v => v && nonempty(v.region) &&
+      list(s.unseen) && (s.limits == null || list(s.limits)) && Array.isArray(s.visible) && s.visible.every(v => v && nonempty(v.region) &&
         v.level === "ok" && nonempty(v.text) && typeof v.at === "string") &&
       Array.isArray(s.findings) && s.findings.every(f => f && nonempty(f.text) &&
         nonempty(f.region) && typeof f.at === "string" && ["seen", "possible"].includes(f.level))) &&
-    list(r.immediate) && list(r.checks) && Array.isArray(r.possibilities) && r.possibilities.length <= 3 &&
+    list(r.immediate) && list(r.checks) && Array.isArray(r.possibilities) && r.possibilities.length <= 21 &&
     r.status === (r.possibilities.length ? "possible" : "insufficient") &&
     r.possibilities.every(p => p && list([p.id, p.name, p.basis, p.limits, p.care, p.avoid]) && list(p.sources));
 }
@@ -46,15 +55,53 @@ function ScanResult({ scan }: { scan: Scan }) {
         {f.region}{f.level === "possible" ? " · 待核实" : ""}
       </strong>{f.at && <span className="text-xs text-muted-foreground">（{f.at}）</span>}　{f.text}
     </p>)}
+    {!!scan.limits?.length && <p className="text-muted-foreground">{scan.limits.join("。")}。</p>}
     {!!scan.unseen.length && <p className="text-muted-foreground">画面不足以判断{scan.unseen.join("、")}。</p>}
     {!!scan.visible.length && <details>
       <summary className="w-fit cursor-pointer py-1 text-primary">其他可见细节</summary>
-      {scan.visible.map(v => <p key={v.region} className="text-muted-foreground">
+      {scan.visible.map((v, i) => <p key={i} className="text-muted-foreground">
         <strong>{v.region}</strong>{v.at && <span className="text-xs">（{v.at}）</span>}　{v.text}
       </p>)}
     </details>}
     {scan.incomplete && <p className="text-amber-800">本轮独立细节复核未完成，眼部变化可补近照核对。</p>}
   </div>;
+}
+
+function IssueList({ issues, causes }: { issues: Issue[]; causes: Cause[] }) {
+  if (issues.length < 2) return null;
+  return <section aria-label="需同时核对的问题" className="space-y-2 border-y py-3 text-sm leading-6">
+    <h4 className="font-semibold text-foreground">需要同时关注</h4>
+    <ul className="space-y-2.5">
+      {issues.map(item => {
+        const names = causes.filter(c => item.ids.includes(c.id)).map(c => c.name);
+        return <li key={item.label} className="border-l-2 border-primary/35 pl-3">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <strong className="text-primary">{item.label}</strong>
+            <span className="text-xs text-muted-foreground">{item.sources.join("、")}{item.possible && " · 待核实"}</span>
+          </div>
+          <p>{item.check}</p>
+          {!!names.length && <p className="text-muted-foreground">可能相关 · {names.join("、")}</p>}
+        </li>;
+      })}
+    </ul>
+    <p className="text-xs leading-5 text-muted-foreground">这些变化可能有共同原因，也可能是并存的问题。逐项核实，不要叠加用药。</p>
+  </section>;
+}
+
+function TimeLinks({ points, viewFrame }: { points: number[]; viewFrame: (seconds: number) => void }) {
+  const links = (
+    <div className="flex flex-wrap gap-1.5">
+    {points.map(ms => <button key={ms} type="button" aria-label={"回看视频 " + ms + " 毫秒"}
+      onClick={() => viewFrame(ms / 1000)} className="min-h-9 min-w-11 rounded-md bg-muted px-2 tabular-nums text-primary hover:bg-accent">
+      {ms < 60000 ? (ms / 1000).toFixed(2) + " s" :
+        Math.floor(ms / 60000) + ":" + ((ms % 60000) / 1000).toFixed(2).padStart(5, "0")}
+    </button>)}
+    </div>
+  );
+  return points.length <= 12 ? links : <details>
+    <summary className={summary}>查看全部时间点{arrow}</summary>
+    {links}
+  </details>;
 }
 
 function CauseDetails({ item, open }: { item: Cause; open: boolean }) {
@@ -86,19 +133,21 @@ export function FishTriageReply({ reply: r, viewFrame }: { reply: TrialReply; vi
     </div>}
     {(!r.urgent || r.priority !== r.answer) && <p className="whitespace-pre-line">{r.answer}</p>}
     {r.unrelated && !r.answer.includes("可供判断的海水观赏鱼") && <p className="text-sm text-muted-foreground">本轮影像未提供可判断的海水鱼画面，只参考文字和此前的观察。</p>}
-    {r.scans.map(s => <ScanResult key={s.source} scan={s} />)}
+    <IssueList issues={r.issues || []} causes={r.possibilities} />
+    {!!r.missed?.length && <p className="text-sm text-amber-800">视频第 {r.missed.join("、")} 段未能辨认出可供判断的鱼，不能据此判断该段正常。</p>}
+    {r.scans.map(s => r.scans.length > 1 && r.timeline.length ?
+      <details key={s.source} className="border-b">
+        <summary className={summary}>{s.source}所见{arrow}</summary>
+        <div className="pb-3"><ScanResult scan={s} /></div>
+      </details> : <ScanResult key={s.source} scan={s} />)}
     {!!r.timeline.length && <div className="space-y-1 text-xs leading-5 text-muted-foreground">
       <p>本次对照 {r.timeline.length} 个时间点，可能漏掉短暂动作。点时间可回看原视频。</p>
-      <div className="flex flex-wrap gap-1.5">
-        {r.timeline.map(ms => <button key={ms} type="button" aria-label={"回看视频 " + ms + " 毫秒"}
-          onClick={() => viewFrame(ms / 1000)} className="min-h-9 min-w-11 rounded-md bg-muted px-2 tabular-nums text-primary hover:bg-accent">
-          {(ms / 1000).toFixed(2)} s
-        </button>)}
-      </div>
+      <TimeLinks points={r.timeline} viewFrame={viewFrame} />
     </div>}
     {!r.urgent && !!actions.length && <div className="space-y-1 text-sm leading-6">{actions.map(s => <p key={s}>{s}</p>)}</div>}
     {!!r.possibilities.length && <section aria-label="可能的病因与对应方案" className="border-b">
-      {r.possibilities.map((item, i) => <CauseDetails key={item.id} item={item} open={r.plan && i === 0} />)}
+      {r.possibilities.length > 1 && <h4 className="pb-2 text-sm font-semibold">各项可能原因与对应处理</h4>}
+      {r.possibilities.map((item, i) => <CauseDetails key={item.id} item={item} open={r.plan && (r.possibilities.length === 1 || i === 0 && (r.issues?.length ?? 0) < 2)} />)}
       {r.possibilities.length > 1 && <p className="pb-2 text-xs leading-5 text-muted-foreground">各方案只在对应条件成立时考虑，不要叠加使用。</p>}
     </section>}
     {r.question && <p className="font-medium">{r.question}</p>}

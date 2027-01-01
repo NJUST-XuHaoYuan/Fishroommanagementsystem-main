@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { imageBufferMatchesMime } from "./media-upload-rules.mjs";
+import { checkVideoHeader, sampleVideo } from "./fish-triage-video.mjs";
 import { analysisError } from "./fish-analysis-schema.mjs";
 
 const execute = promisify(execFile);
@@ -33,10 +34,7 @@ export function decodeMedia(kind, files, { trialDetail = false } = {}) {
     if ((size += bytes.length) > limit) tooLarge();
     if (bytes.length < 32 || bytes.toString("base64") !== value) analysisError(400, "影像数据不完整");
     if (kind === "video") {
-      if (bytes.toString("ascii", 4, 8) !== "ftyp" ||
-          !/^(isom|iso[2-9]|mp4[12]|qt  |avc1|M4V )$/.test(bytes.toString("ascii", 8, 12))) {
-        analysisError(415, "请使用 MP4 或 MOV 短视频");
-      }
+      checkVideoHeader(bytes);
       return { bytes, format: "mov", codecs: ["h264", "hevc"] };
     }
     const match = formats.find(([mime]) => imageBufferMatchesMime(bytes, mime));
@@ -48,14 +46,14 @@ export function decodeMedia(kind, files, { trialDetail = false } = {}) {
 // Force the demuxer before decoding. A playlist disguised as an image must not
 // open other files or a network connection. Never forward EXIF or an audio track.
 export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath = "ffprobe",
-  trialDetail = false, timeline, signal } = {}) {
+  trialDetail = false, timeline, nearby, signal } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "marine-observation-"));
   const options = { timeout: 12000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, signal };
   const frames = [];
   try {
-    for (const [i, { bytes, format, codecs }] of files.entries()) {
-      const path = join(dir, "source-" + i);
-      await writeFile(path, bytes, { mode: 0o600 });
+    for (const [i, { bytes, uploadPath, format, codecs }] of files.entries()) {
+      const path = trialDetail && uploadPath || join(dir, "source-" + i);
+      if (!trialDetail || !uploadPath) await writeFile(path, bytes, { mode: 0o600 });
       const clip = format === "mov";
       const input = ["-v", "error", "-max_alloc", "100000000", "-protocol_whitelist", "file",
         "-f", format, ...(clip ? ["-enable_drefs", "0", "-use_absolute_path", "0"] : []), "-i", path];
@@ -70,8 +68,14 @@ export async function extractFrames(files, { ffmpegPath = "ffmpeg", ffprobePath 
       if (![width, height].every(n => Number.isInteger(n) && n >= 96 && n <= 9000) ||
           width * height > (clip ? 9000000 : 26000000)) analysisError(400, "画面尺寸不合适，请重新选择或压缩");
       const duration = Number(stream.duration || info.format.duration);
-      if (clip && (!(duration >= 1 && duration <= 15.1) || Number(info.format.duration) > 15.1 ||
-          Number(stream.nb_frames) > 1200)) analysisError(400, "请使用 1 至 15 秒的短视频");
+      const maxDuration = trialDetail ? 180.1 : 15.1;
+      if (clip && (!(duration >= 1 && duration <= maxDuration) || Number(info.format.duration) > maxDuration ||
+          Number(stream.nb_frames) > (trialDetail ? 12000 : 1200))) {
+        analysisError(400, trialDetail ? "请使用 1 秒至 3 分钟的视频，最长 12000 帧" : "请使用 1 至 15 秒的短视频");
+      }
+      if (clip && trialDetail && duration > 5) {
+        return await sampleVideo({ ffmpegPath, dir, input, duration, timeline, nearby, signal });
+      }
       // Select real frames from the beginning to near the end. Preserve the
       // presentation time in milliseconds instead of pretending a fixed FPS
       // or duplicating scarce frames in variable-frame-rate phone videos.

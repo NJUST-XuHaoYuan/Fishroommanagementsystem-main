@@ -1,14 +1,16 @@
 import { request } from "node:http";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { readVideoUpload } from "./fish-triage-video.mjs";
 import { TRIAL_BODY_LIMIT, decodeMedia, extractFrames } from "./fish-analysis-media.mjs";
 import { analysisError as fail, analysisText, onlyFields } from "./fish-analysis-schema.mjs";
 
 const path = "/api/fish-analysis/trial";
 const socket = "/run/fishroom-triage/triage.sock";
-export function triageInput(body) {
+export function triageInput(body, streamed = false) {
   // Preserve a page loaded before the update without allowing callers to
   // inject their own model answers, image findings or administrative fields.
   const chat = body && Object.hasOwn(body, "message");
+  if (streamed && (!chat || body.kind !== "video" || Object.hasOwn(body, "files"))) fail(400, "视频消息无效");
   onlyFields(body, chat ? ["message", "kind", "files", "continuation", "consent"] :
     ["species", "symptoms", "water", "changes", "files", "consent"]);
   if (body.consent !== true) fail(400, "请确认将文字和选取的画面交给 DeepSeek 分析");
@@ -31,7 +33,7 @@ export function triageInput(body) {
     if (!["text", "photo", "video"].includes(kind) || !Array.isArray(files) ||
         (kind === "text" && (files.length || !context.symptoms))) fail(400, "请发送文字、照片或视频");
     if (typeof continuation !== "string" || continuation.length > 90000) fail(400, "对话格式不正确");
-    return { context, kind, continuation, files: kind === "text" ? [] : decodeMedia(kind, files, { trialDetail: true }) };
+    return { context, kind, continuation, files: streamed || kind === "text" ? [] : decodeMedia(kind, files, { trialDetail: true }) };
   }
   if (!Array.isArray(body.files) || body.files.length < 1 || body.files.length > 3) fail(400, "请选择 1 至 3 张照片");
   return { context, files: decodeMedia("photo", body.files) };
@@ -125,9 +127,11 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
     if (!sourceOk || (site && site !== "same-origin")) {
       return reply(403, { ok: false, code: "TRIAGE_ORIGIN_REJECTED", error: "当前访问来源未通过校验，请核对管理系统网址。" });
     }
-    if (req.headers["content-type"]?.split(";")[0] !== "application/json") return error(415, "仅支持 JSON 提交");
-    const sizeError = "照片合计不能超过 7 MB，视频不能超过 24 MB";
-    if (Number(req.headers["content-length"]) > TRIAL_BODY_LIMIT) return error(413, sizeError);
+    const type = req.headers["content-type"]?.split(";")[0];
+    const binary = type === "application/octet-stream";
+    if (!binary && type !== "application/json") return error(415, "请从管理系统提交文字、照片或视频");
+    const sizeError = "照片合计不能超过 7 MB，较大视频请刷新后使用新版上传";
+    if (!binary && Number(req.headers["content-length"]) > TRIAL_BODY_LIMIT) return error(413, sizeError);
     calls = calls.filter(at => at > Date.now() - 3600000);
     if (inFlight || calls.length >= 40 || calls.filter(at => at > Date.now() - 60000).length >= 6) {
       return error(429, "试诊正在进行或次数过多，请稍后再试");
@@ -139,26 +143,40 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
     };
     const abort = new AbortController();
     res.once("close", () => abort.abort());
-    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(115000)]);
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(binary ? 330000 : 300000)]);
     inFlight = true;
     try {
-      let body;
-      try { body = JSON.parse(await readBody(req, TRIAL_BODY_LIMIT)); }
-      catch (cause) {
-        if (cause?.statusCode === 413) return error(413, sizeError);
-        return error(400, "提交内容格式不正确");
+      const validate = body => {
+        const { context, files, kind, continuation } = triageInput(body, binary);
+        const owner = kind && Buffer.from(JSON.stringify([actor, origin, sessionToken(req)]));
+        const turns = kind && thread.read(continuation, owner);
+        return { context, files, kind, turns, owner };
+      };
+      let upload;
+      if (binary) upload = await readVideoUpload(req, signal, validate);
+      else {
+        let body;
+        try { body = JSON.parse(await readBody(req, TRIAL_BODY_LIMIT)); }
+        catch (cause) {
+          if (cause?.statusCode === 413) return error(413, sizeError);
+          return error(400, "提交内容格式不正确");
+        }
+        upload = validate(body);
       }
-      const { context, files, kind, continuation } = triageInput(body);
-      const owner = kind && Buffer.from(JSON.stringify([actor, origin, sessionToken(req)]));
-      const turns = kind && thread.read(continuation, owner);
-      const timeline = [];
-      signal.throwIfAborted();
-      const frames = files.length ? await prepare(files, { ...media, trialDetail: true, timeline, signal }) : [];
+      const { context, files, kind, turns, owner } = upload;
+      const timeline = [], nearby = [];
+      let frames;
+      try {
+        signal.throwIfAborted();
+        frames = files.length ? await prepare(files, { ...media, trialDetail: true, timeline, nearby, signal }) : [];
+      } finally {
+        await upload.remove?.();
+      }
       await check();
       signal.throwIfAborted();
       calls.push(Date.now());
       const input = { context, frames };
-      if (kind) input.dialogue = { kind, turns, timeline };
+      if (kind) input.dialogue = { kind, turns, timeline, ...(nearby.length ? { nearby } : {}) };
       const report = await run(fixture ? testSocket : socket, input, signal);
       await check();
       signal.throwIfAborted();

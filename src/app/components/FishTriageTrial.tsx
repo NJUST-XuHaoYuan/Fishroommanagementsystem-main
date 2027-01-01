@@ -8,7 +8,7 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { FishTriageReply, validReply, type TrialReply } from "./FishTriageReply";
 
-type Media = { file: File; url: string; video: boolean };
+type Media = { file: File; url: string; video: boolean; duration?: number };
 type Exchange = { text: string; media: Media[]; reply: TrialReply };
 type Preview = { item: Media; title: string; seek?: number };
 
@@ -18,6 +18,42 @@ const isVideo = (f: File) => videoTypes.includes(f.type) || (!f.type && /\.(mov|
 const hint = "text-xs leading-5 text-muted-foreground";
 const tool = "min-h-11 gap-1.5 px-2 text-sm text-secondary-foreground sm:min-h-10";
 const textLimit = 1200;
+
+// Keep large video outside JSON/FileReader. This one-shot Blob contains no
+// filename. Progress here means bytes sent, not completion of analysis.
+function sendVideo(file: File, message: string, continuation: string, signal: AbortSignal,
+  reportProgress: (percent: number) => void): Promise<Response> {
+  signal.throwIfAborted();
+  const meta = new TextEncoder().encode(JSON.stringify({ kind: "video", consent: true, message, continuation }));
+  const prefix = new DataView(new ArrayBuffer(4));
+  prefix.setUint32(0, meta.byteLength);
+  const body = new Blob([prefix, meta, file], { type: "application/octet-stream" });
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/fish-analysis/trial");
+    for (const [key, value] of Object.entries(authJsonHeaders())) {
+      if (key.toLowerCase() !== "content-type") xhr.setRequestHeader(key, value);
+    }
+    xhr.setRequestHeader("Content-Type", body.type);
+    const stop = () => xhr.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    xhr.onloadend = () => signal.removeEventListener("abort", stop);
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && event.total) reportProgress(Math.min(99, Math.floor(event.loaded * 100 / event.total)));
+    };
+    xhr.upload.onload = () => reportProgress(100);
+    xhr.onerror = xhr.onabort = () => reject(new Error("视频传输中断，已保留本次消息。"));
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status > 599 || xhr.status === 204 ||
+          (xhr.responseURL && new URL(xhr.responseURL).origin !== location.origin)) {
+        reject(new Error("没有收到有效回复，已保留本次消息。")); return;
+      }
+      resolve(new Response(xhr.responseText, { status: xhr.status }));
+    };
+    xhr.send(body);
+  });
+}
+
 
 async function encode({ file }: Media, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -32,8 +68,9 @@ async function encode({ file }: Media, signal: AbortSignal) {
   });
 }
 
-function Attachments({ items, show, remove }: {
+function Attachments({ items, show, remove, measured }: {
   items: Media[]; show: (preview: Preview) => void; remove?: (i: number) => void;
+  measured?: (url: string, duration: number) => void;
 }) {
   return <div className={"flex flex-wrap gap-2 " + (remove ? "py-1.5" : "justify-end")}>
     {items.map((item, i) => {
@@ -42,7 +79,8 @@ function Attachments({ items, show, remove }: {
         <button type="button" aria-label={"查看" + title} onClick={() => show({ item, title })}
           className={"relative block overflow-hidden rounded-lg border bg-muted " + (remove ? "size-16 sm:size-20" : "size-[76px] sm:size-28")}>
           {item.video ? <>
-            <video className="size-full object-cover" preload="metadata" src={item.url} muted playsInline />
+            <video className="size-full object-cover" preload="metadata" src={item.url} muted playsInline
+              onLoadedMetadata={e => measured?.(item.url, e.currentTarget.duration)} />
             <Play className="absolute inset-0 m-auto size-7 rounded-full bg-black/60 p-1.5 text-white" aria-hidden />
           </> : <img className="size-full object-contain" alt={title} src={item.url} />}
           <span className="absolute bottom-0 left-0 rounded-tr-md bg-black/65 px-1.5 py-0.5 text-xs text-white">{title}</span>
@@ -63,7 +101,7 @@ function Welcome() {
     </div>
     <h3 className="text-xl font-semibold tracking-tight">这条鱼怎么了？</h3>
     <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
-      直接描述情况，或发照片、短视频。<br />我会检查整个画面，也会提醒你留意其他异常。
+      直接描述情况，或发照片、视频。<br />我会检查整个画面，分开说明需要留意的变化。
     </p>
     <div className="mx-auto mt-6 flex max-w-md items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-left text-sm leading-6 text-amber-950">
       <CircleAlert aria-hidden className="mt-1 size-4 shrink-0" />
@@ -78,6 +116,7 @@ export function FishTriageTrial() {
   const [turns, setTurns] = useState<Exchange[]>([]);
   const [draft, setDraft] = useState("");
   const [items, setItems] = useState<Media[]>([]);
+  const [progress, setProgress] = useState(0);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState("");
@@ -94,7 +133,10 @@ export function FishTriageTrial() {
   const check = () => isNewCustomerSessionCurrent(session, state.user);
   const dirty = !!(items.length || draft || turns.length || busy);
   const video = !!items[0]?.video;
-  const ready = !expired && !busy && !!(items.length || draft.trim());
+  // Unsupported HEVC playback in the browser does not block server decoding.
+  const duration = items[0]?.duration;
+  const badLength = duration != null && Number.isFinite(duration) && duration > 0 && (duration < 1 || duration > 180.1);
+  const ready = !badLength && !expired && !busy && !!(items.length || draft.trim());
   const kind = video ? "video" : items.length ? "photo" : "text";
 
   function release(url: string) {
@@ -146,8 +188,8 @@ export function FishTriageTrial() {
     if (files.some(f => !f.size || (!isVideo(f) && !imageTypes.includes(f.type)))) {
       return setError("请使用 JPG、PNG、WebP 照片或 MP4、MOV 视频。");
     }
-    if (all.reduce((sum, f) => sum + f.size, 0) > (clip ? 24 : 7) * 1024 * 1024) {
-      return setError(clip ? "视频超过 24 MB，请剪短或压缩后重试。" : "照片合计超过 7 MB，请压缩或分次发送。");
+    if (all.reduce((sum, f) => sum + f.size, 0) > (clip ? 300 : 7) * 1024 * 1024) {
+      return setError(clip ? "视频超过 300 MB，请剪短或压缩后重试。" : "照片合计超过 7 MB，请压缩或分次发送。");
     }
     setError("");
     setItems([...items, ...files.map(file => {
@@ -165,17 +207,21 @@ export function FishTriageTrial() {
     if (!ready || task.current) return;
     if (!check()) { lostAccess(); return; }
     if ((!turns.length || items.length) && !confirmWrite(items.length ? "确认发送这次的画面和消息？" : "确认开始本次对话？",
-      "本次对话的文字、已选照片或视频抽帧会交给 DeepSeek 分析，可能产生模型费用，不扣会员积分。请先移除人脸、联系方式等隐私信息。管理系统不保存病例或报告。")) return;
+      (video ? "视频会临时上传到管理系统，分段选取画面。文字和选中画面会交给 DeepSeek，不提交声音。较长视频会增加分析时间和模型费用。" :
+        "对话文字和选中的照片将交给 DeepSeek 分析，可能产生模型费用。") + "不扣会员积分。请先移除人脸、联系方式等隐私信息。管理系统不保存病例或报告。")) return;
     const controller = new AbortController();
     task.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 125000);
+    const timer = window.setTimeout(() => controller.abort(), video ? 900000 : 125000);
+    setProgress(0);
     setBusy(true); setError(""); setPreview(null);
     const text = draft.trim();
     try {
-      const files = await Promise.all(items.map(f => encode(f, controller.signal)));
+      const files = video ? [] : await Promise.all(items.map(f => encode(f, controller.signal)));
       if (task.current !== controller) return;
       if (!check()) { lostAccess(); return; }
-      const response = await fetch("/api/fish-analysis/trial", {
+      const response = video ? await sendVideo(items[0].file, text, continuation.current, controller.signal, percent => {
+        if (task.current === controller) setProgress(percent);
+      }) : await fetch("/api/fish-analysis/trial", {
         method: "POST", headers: authJsonHeaders(), signal: controller.signal, cache: "no-store", redirect: "error",
         body: JSON.stringify({ message: text, kind, files, continuation: continuation.current, consent: true }),
       });
@@ -188,7 +234,7 @@ export function FishTriageTrial() {
       }
       if (response.status === 409) { setExpired(true); setError(""); return; }
       if (!response.ok || data?.ok !== true || typeof data.continuation !== "string" || !data.continuation ||
-          !validReply(data.report, files.length, video)) throw new Error(data?.error || "没有收到完整回复，请重试。");
+          !validReply(data.report, items.length, video)) throw new Error(data?.error || "没有收到完整回复，请重试。");
       continuation.current = data.continuation;
       setTurns([...turns, { text, media: items, reply: data.report }]);
       setDraft(""); setItems([]);
@@ -241,7 +287,7 @@ export function FishTriageTrial() {
             {own(draft, items)}
             <p role="status" className="flex items-center gap-2 pb-2 text-sm text-primary">
               <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden />
-              {video ? "正在对照视频各时间点，检查鱼体和动作…" :
+              {video ? progress < 100 ? "正在上传视频 " + progress + "%" : "已上传，正在分段检查鱼体和动作，复核相邻画面…" :
                 items.length ? "正在逐张检查整条鱼和周围环境…" : "正在结合前面的情况分析…"}
             </p>
           </div>}
@@ -250,7 +296,9 @@ export function FishTriageTrial() {
 
     <form className="mx-auto w-full max-w-[840px] shrink-0 space-y-1.5 p-2 pt-0 sm:px-5 sm:pb-3"
       onSubmit={e => { e.preventDefault(); void submit(); }}>
-      {error && <p role="alert" className="px-1 text-sm text-destructive">{error}</p>}
+      {(badLength || error) && <p role="alert" className="px-1 text-sm text-destructive">
+        {badLength ? "请换成 1 秒至 3 分钟的视频，较长片段可以分次发送。" : error}
+      </p>}
       {expired && <div role="alert" className="flex flex-wrap items-center justify-between gap-1 p-1 text-sm text-amber-900">
         <span>对话已过期，可保留草稿重新开始。</span>
         <Button variant="outline" size="sm" type="button" onClick={() => {
@@ -261,7 +309,9 @@ export function FishTriageTrial() {
       </div>}
       <div className="rounded-xl border border-input bg-card p-1.5 shadow-xs focus-within:border-primary/65 focus-within:ring-2 focus-within:ring-ring/10">
         {items.length > 0 && !busy && <div className="px-2 pt-1">
-          <Attachments items={items} show={setPreview} remove={i => {
+          <Attachments items={items} show={setPreview} measured={(url, seconds) => {
+            setItems(current => current.map(item => item.url === url ? { ...item, duration: seconds } : item));
+          }} remove={i => {
             release(items[i].url); setItems(items.filter((_, k) => i !== k)); setError("");
           }} />
         </div>}
@@ -286,7 +336,7 @@ export function FishTriageTrial() {
             <ImagePlus className="size-[18px]" aria-hidden />照片
           </Button>
           <Button type="button" variant="ghost" size="sm" className={tool} disabled={busy || !!items.length}
-            onClick={() => videos.current?.click()} title="1 至 15 秒 MP4 或 MOV，最多 24 MB">
+            onClick={() => videos.current?.click()} title="1 秒至 3 分钟 MP4 或 MOV，最多 300 MB">
             <Video className="size-[18px]" aria-hidden />视频
           </Button>
           <div className="flex-1" />
@@ -298,7 +348,7 @@ export function FishTriageTrial() {
         </div>
       </div>
       <p className={hint + " px-1 text-center"}>
-        {items.length || !turns.length ? "每次最多 3 张照片（共 7 MB）或 1 段视频（1–15 秒，24 MB）。" : ""}
+        {items.length || !turns.length ? "最多 3 张照片（共 7 MB）或 1 段视频（1 秒至 3 分钟，300 MB）。" : ""}
         <span className="inline-block">DeepSeek 分析 · 仅供初步判断</span>
       </p>
     </form>

@@ -305,3 +305,140 @@ test("continuous outlines and visible normal markings on a still are distinct fr
   assert.ok(still.scans[0].unseen.includes("口鼻与颌部"));
   assert.equal(still.scans[0].findings.length, 0);
 });
+
+test("one patient can have concurrent independent concerns and more than three evidence-backed paths", async () => {
+  const calls = [];
+  const history = "同一条皇后神仙，一只眼明显外凸，体侧和胸鳍有新长出来的盐粒一样的白点，还有一处被同缸鱼咬出的尾鳍缺口。这三天没再吃东西，现在又急喘。只有主缸，没有显微镜，怎么处理？";
+  const first = await chat(history, { calls, result: {
+    reply: "优先留意呼吸情况。", urgent: true, possibilities: [
+      { id: "oxygen", basis: "描述出现急喘，需要核实供氧与循环。" },
+      { id: "injury", basis: "有追咬和尾鳍缺口。" },
+      { id: "marine-ich", basis: "新出现盐粒样白点，需要区分其他附着物。" },
+      { id: "velvet", basis: "未提供任何细粉证据。" },
+    ] } });
+  assert.equal(first.urgent, true);
+  assert.deepEqual(first.issues.map(x => x.key), ["breathing","eye","fin","spots","intake"]);
+  assert.equal(calls[0].evidence.problemAreas.length, 5);
+  assert.deepEqual(first.possibilities.map(x => x.id), ["oxygen","eye","injury","marine-ich"]);
+  assert.ok(first.issues.every(x => x.check && x.sources.includes("描述")));
+  assert.deepEqual(first.issues.find(x => x.key === "fin").ids, ["injury"]);
+  assert.equal(first.issues.find(x => x.key === "intake").ids.length, 0);
+  const old = JSON.stringify(first.nextTurns);
+  const next = await chat("更正一下，白点是缸壁的反光，呼吸也正常了，今天能自己追食吞下。尾鳍缺口和突眼还在。", {
+    turns: first.nextTurns, result: { possibilities: [{ id: "marine-ich", basis: "旧记录的白点。" }] } });
+  assert.deepEqual(next.issues.map(x => x.key), ["eye","fin"]);
+  assert.ok(!next.possibilities.some(p => p.id === "marine-ich"));
+  assert.equal(next.urgent, false);
+  const noFood = await chat("呼吸正常了，它只追食但没吞下。", { turns: first.nextTurns });
+  assert.ok(noFood.urgent && noFood.issues.some(i => i.key === "intake"));
+  assert.equal(JSON.stringify(first.nextTurns), old);
+});
+
+test("multiple sites on the same fish stay separate; different explanations are not counted as independent diseases", async () => {
+  const img = photo(1, { profile: "rim", areas: {
+    skin: [{ level: "seen", note: "体侧有五处盐粒状的白点。" }, { level: "seen", note: "尾柄另有红斑和擦伤。" }],
+    fins: { level: "seen", note: "背鳍边缘有缺口。" },
+  } });
+  const first = await chat("它会挑食吗？", { count: 1, sweep: vision(img), detail: vision(img),
+    result: { reply: "无法判断它的食欲。", possibilities: [
+      { id: "marine-ich", basis: "见盐粒形状白点，不能凭外观认定。" },
+      { id: "injury", basis: "背鳍缺口可能来自追咬或摩擦。" },
+      { id: "bacterial", basis: "擦伤处发红，需比较是否扩展。" },
+    ] } });
+  assert.deepEqual(first.issues.map(i => i.key), ["eye","fin","wound","spots"]);
+  assert.equal(first.scans[0].findings.length, 3);
+  assert.equal(first.possibilities.length, 4);
+  const noGuess = await chat("照片还看出什么？", { turns: first.nextTurns });
+  assert.deepEqual(noGuess.issues.map(i => i.key), ["eye","fin","wound","spots"]);
+  const one = await chat("眼内有气泡，眼睛凸出。");
+  assert.equal(one.issues.length, 1);
+  assert.deepEqual(one.possibilities.map(p => p.id), ["eye","bubbles"]);
+  for (const q of ["没有突眼，也没看到白点。", "如果有白点会拒食吗？", "这条鱼是什么品种？"]) {
+    const neutral = await chat(q);
+    assert.deepEqual(neutral.issues, []);
+  }
+});
+
+test("an eye in one fish and feeding changes in a tankmate do not create a combined emergency", async () => {
+  const other = await chat("左侧黄鱼突眼，右侧蓝鱼拒食，另一条鱼尾鳍有缺口。");
+  assert.equal(other.urgent, false);
+  assert.deepEqual(other.issues.map(x => x.who), ["左侧黄鱼","另一条鱼","右侧蓝鱼"]);
+  const same = await chat("左侧黄鱼突眼，左侧黄鱼还不吃东西。");
+  assert.equal(same.urgent, true);
+  const img = photo(1, { subject: "左侧黄鱼", profile: "rim", areas: {
+    fins: [{ subject: "右侧蓝鱼", level: "seen", note: "尾鳍边缘有缺口。" },
+      { subject: "前方红鱼", level: "seen", note: "尾鳍边缘有缺口。" }],
+  } });
+  const result = await chat("右侧蓝鱼拒食", { count: 1, sweep: vision(img), detail: vision(img) });
+  assert.equal(result.urgent, false);
+  assert.deepEqual(result.issues.map(x => x.who), ["左侧黄鱼","右侧蓝鱼","前方红鱼","右侧蓝鱼"]);
+  assert.equal(result.scans[0].findings.length, 2);
+});
+
+test("per-window second look uses true neighbours and maps evidence back to the original instant, including the end", async () => {
+  const frames = Array.from({ length: 24 }, (_, i) => frame(i));
+  const times = frames.map((_, i) => 7500 * i);
+  const nearby = times.map(at => ({ at: at + 250, frame: frame("near" + at) }));
+  let wide = 0, detailed = 0, chat = 0;
+  const privateMessage = "不要把这句话传到照片观察";
+  const answer = await analyzeTriage({ context: context(privateMessage), frames,
+    dialogue: { kind: "video", timeline: times, nearby, turns: [] },
+  }, "fixture", new AbortController().signal, async (url, { body }) => {
+    const [system, user] = JSON.parse(body).messages;
+    let payload;
+    if (Array.isArray(user.content)) {
+      assert.ok(!body.includes(privateMessage));
+      const window = frames.indexOf(user.content[0].image_url.url.split(",")[1]) / 8;
+      if (system.content.includes('"areas"')) {
+        wide++;
+        assert.equal(user.content.length, 8);
+        payload = vision(photo(1, { eyeFrame: 0, areas: {
+          fins: { level: "seen", note: "尾鳍有缺口。", frames: [3, 7] },
+          skin: { level: "possible", note: "体侧疑似新白点。", frames: [9] },
+        } }));
+      } else {
+        detailed++;
+        assert.equal(user.content.length, 10);
+        assert.ok([2, 6].every(n => user.content.some(c => c.image_url.url.endsWith(frame("near" + times[8 * window + n])))));
+        payload = vision(...user.content.map((_, i) => photo(i + 1, {
+          profile: window === 2 && i === 8 ? "rim" : "ordinary",
+        })));
+      }
+    } else {
+      chat++;
+      assert.ok(user.content.includes(privateMessage));
+      assert.doesNotMatch(user.content, /DUMMY|base64/);
+      payload = { reply: "最后一段眼部需要核对。", question: "", urgent: false, possibilities: [], checks: [] };
+    }
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(payload) } }] });
+  });
+  assert.deepEqual([wide, detailed, chat], [3, 3, 1]);
+  assert.equal(answer.timeline.length, 30);
+  assert.ok(answer.timeline.every((n, i) => !i || n > answer.timeline[i - 1]));
+  assert.equal(answer.scans[2].findings[0].at, "135 秒、165 秒");
+  assert.equal(answer.scans[2].findings.length, 1);
+  assert.equal(answer.scans[2].eyeTime, "165.25 秒");
+  assert.match(answer.priority, /视频第 3 段.*165.25 秒/);
+  assert.doesNotMatch(JSON.stringify(answer), /DUMMY|base64/);
+});
+
+test("a second independent photo review can add a different problem, but guesses and missing tests do not justify extra drugs", async () => {
+  const sweep = vision(photo(1, { profile: "rim", areas: {
+    mouth: [{ note: "左侧黄鱼口部闭合。", level: "ok" }, { note: "右侧蓝鱼口部被挡住。", level: "out" }],
+  } }));
+  const detail = vision(photo(1, { profile: "rim", extra: [
+    { region: "fins", note: "尾鳍边缘有缺口。", level: "possible" },
+    { region: "skin", note: "确诊白点病。", level: "seen" },
+  ] }));
+  const a = await chat("看得出它能吃吗？", { count: 1, sweep, detail });
+  assert.deepEqual(a.issues.map(i => i.key), ["eye","fin"]);
+  assert.deepEqual(a.scans[0].limits, ["右侧蓝鱼口部被挡住"]);
+  assert.equal(a.scans[0].findings.length, 1);
+  assert.equal(a.scans[0].findings[0].level, "possible");
+  const b = await chat("一条鱼急喘，没测氨。", { result: { urgent: true,
+    possibilities: ["ammonia","injury","black-spot","lymphocystis","balance","abdomen","bacterial"]
+      .map(id => ({ id, basis: "只根据猜测添加。" })) } });
+  assert.equal(b.urgent, true);
+  assert.deepEqual(b.possibilities, []);
+  assert.match(b.immediate.join(""), /增氧/);
+});

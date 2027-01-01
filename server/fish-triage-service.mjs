@@ -7,21 +7,36 @@ import { analyzeTriage, triageVersion } from "./fish-triage-skill.mjs";
 
 const socketPath = "/run/fishroom-triage/triage.sock";
 const keyPath = "/run/triage-credential";
-const maxBody = 12 * 1024 * 1024; // up to eight 1 MiB JPEGs as base64, plus bounded dialogue
+// Private socket only. The transcode stage caps bytes for anchors *and*
+// candidate neighbours together. The original video never crosses here.
+const maxBody = 12 * 1024 * 1024;
+const jpeg = frame => typeof frame === "string" && frame.length <= 1398104 &&
+  frame.startsWith("/9j/") && /^[a-zA-Z0-9+/]+=*$/.test(frame);
 function validInput({ context, frames, dialogue }) {
   if (!context || typeof context !== "object" || Array.isArray(context) ||
-      !Array.isArray(frames) || frames.length > 8 ||
-      !frames.every(frame => typeof frame === "string" && frame.length <= 1398104 &&
-        frame.startsWith("/9j/") && /^[a-zA-Z0-9+/]+=*$/.test(frame))) return false;
+      !Array.isArray(frames) || frames.length > 24 || !frames.every(jpeg)) return false;
   const limits = { species: 36, symptoms: dialogue ? 1200 : 800, water: 240, changes: 240 };
   if (Object.keys(context).length !== 4 || !Object.entries(limits).every(([name, size]) =>
     typeof context[name] === "string" && context[name].length <= size)) return false;
   if (!dialogue) return frames.length > 0 && frames.length <= 3 && context.symptoms.trim().length >= 2;
-  const { kind, turns, timeline } = dialogue;
-  if (Object.keys(dialogue).length !== 3 || !Array.isArray(turns) || turns.length > 12 ||
+  const { kind, turns, timeline, nearby } = dialogue;
+  if (Object.keys(dialogue).length !== (kind === "video" && Array.isArray(nearby) ? 4 : 3) || !Array.isArray(turns) || turns.length > 12 ||
       Buffer.byteLength(JSON.stringify(turns)) > 64000 || !Array.isArray(timeline)) return false;
-  if (kind === "video") return frames.length >= 3 && timeline.length === frames.length &&
-    timeline.every((ms, i) => Number.isInteger(ms) && ms >= 0 && ms <= 15100 && (!i || ms > timeline[i - 1]));
+  if (kind === "video") {
+    if (frames.length < 3 || frames.length > 8 && frames.length % 8 !== 0 ||
+        timeline.length !== frames.length || !timeline.every((ms, i) =>
+          Number.isInteger(ms) && ms >= 0 && ms <= 180100 && (!i || ms > timeline[i - 1]))) return false;
+    if (nearby === undefined) return true;
+    const used = new Set(timeline);
+    return Array.isArray(nearby) && nearby.length === frames.length && nearby.every((point, i) => {
+      if (point === null) return true;
+      if (!point || !Number.isInteger(point.at) || point.at < 0 || point.at > 180100 ||
+          Math.abs(point.at - timeline[i]) > 650 || used.has(point.at) ||
+          Object.keys(point).length !== 2 || !jpeg(point.frame)) return false;
+      used.add(point.at);
+      return true;
+    });
+  }
   if (timeline.length) return false;
   return kind === "text" ? !frames.length && Boolean(context.symptoms.trim()) :
     kind === "photo" && frames.length > 0 && frames.length <= 3;
