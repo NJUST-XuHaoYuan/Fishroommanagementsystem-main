@@ -7,6 +7,7 @@ import { preview } from "vite";
 import { chromium, webkit, devices } from "playwright-core";
 import { startRosterFixture } from "../server/test-support/roster-fixture.mjs";
 import { paymentProofFixture, PRICING_TEST_PASSWORD } from "../server/test-support/payment-proof-fixture.mjs";
+import { transferTestImage } from "../server/test-support/transfer-photo-fixture.mjs";
 import { businessDate } from "../server/business-calendar.mjs";
 
 const date = businessDate();
@@ -107,6 +108,37 @@ async function fishSettings(p, uid, phone) {
   assert.ok(await submit.isDisabled());
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   console.log("PASS fish analysis price read and write with service closed",phone ? "mobile" : "desktop");
+}
+
+// Exercise the real form with synthetic images and controlled API errors only.
+async function fishTrialRejections(p, _uid, phone) {
+  const trial = "/api/fish-analysis/trial";
+  await p.route("**/api/fish-analysis/settings", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.settings.trialAvailable = true;
+    await route.fulfill({ response, json });
+  });
+  await visit(p, "AI 鱼病分析", phone);
+  await p.getByRole("tab", { name: "图文试诊" }).waitFor();
+  const photo = { name:"trial.png", mimeType:"image/png", buffer:transferTestImage(1) };
+  const description = p.locator("#triage-symptoms");
+  const submit = button(p, "开始试诊");
+  const text = "两天前开始蹭缸，呼吸正常";
+  await p.locator("#triage-files").setInputFiles(photo);
+  await description.fill(text);
+  p.on("dialog", d => d.accept());
+  for (const code of ["TRIAGE_ORIGIN_REJECTED", undefined]) {
+    await p.route("**" + trial, route => route.fulfill({ status:403, json:{ ok:false, code } }), { times:1 });
+    await submit.click();
+    await p.getByText(code ? /照片和文字仍在本页/ : /登录或权限已变化/).waitFor();
+    assert.deepEqual(failures.shift(), [403, trial]);
+    assert.equal(await description.inputValue(), code ? text : "");
+    assert.equal(await button(p, "移除图 1").count(), code ? 1 : 0);
+    assert.equal(await submit.isEnabled(), Boolean(code));
+  }
+  assert.equal(requests.get(p).filter(path => path === trial).length, 2);
+  console.log("PASS fish trial keeps photos and text on origin error, clears on lost access", phone ? "mobile" : "desktop");
 }
 
 async function notifications(p) {
@@ -515,6 +547,8 @@ try {
   await run(0,true,fishSettings);
   await run(1,true,fishSettings);
   await run(2,false,fishSettings);
+  await run(0,false,fishTrialRejections);
+  await run(0,true,fishTrialRejections);
   await run(0,false,notifications);
   await run(0,true,staleInbox);
   await run(0,false,inventory);

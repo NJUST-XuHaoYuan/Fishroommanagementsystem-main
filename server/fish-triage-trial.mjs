@@ -53,9 +53,9 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
   prepare = extractFrames, run = runTrial }) {
   // Select the site from server configuration only. Conflicting flags fail closed.
   const fixture = !cloudTest && !production && process.env.NODE_ENV === "test" && Boolean(testSocket);
-  const siteOrigin = production && !cloudTest ? "https://marineforest.com.cn"
-    : cloudTest && !production ? "https://test.marineforest.com.cn" : null;
-  const enabled = Boolean(siteOrigin || fixture);
+  const siteOrigins = production && !cloudTest ? ["https://marineforest.com.cn", "https://www.marineforest.com.cn"]
+    : cloudTest && !production ? ["https://test.marineforest.com.cn"] : [];
+  const enabled = fixture || siteOrigins.length > 0;
   const allowed = auth => enabled && auth?.user?.role === "admin" && auth.user.username === "admin" &&
     auth.account?.accessRole === "admin" && auth.account.username === "admin" && auth.account.accountEnabled === true &&
     !!auth.account.id && !Object.hasOwn(auth.account, "inventoryOnlySiteIds");
@@ -69,10 +69,13 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
     };
     const error = (status, message) => reply(status, { ok: false, error: message });
     if (!enabled || url.search || req.method !== "POST") return error(404, "未开放此功能");
+    if (!allowed(req.auth)) return error(403, "仅限本站指定管理员试诊");
     const site = req.headers["sec-fetch-site"];
     const origin = req.headers.origin;
-    const sourceOk = fixture ? /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) : origin === siteOrigin;
-    if (!allowed(req.auth) || !sourceOk || (site && site !== "same-origin")) return error(403, "仅限本站指定管理员试诊");
+    const sourceOk = fixture ? /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) : siteOrigins.includes(origin);
+    if (!sourceOk || (site && site !== "same-origin")) {
+      return reply(403, { ok: false, code: "TRIAGE_ORIGIN_REJECTED", error: "当前访问来源未通过校验，请核对管理系统网址。" });
+    }
     if (req.headers["content-type"]?.split(";")[0] !== "application/json") return error(415, "仅支持 JSON 提交");
     if (Number(req.headers["content-length"]) > ANALYSIS_BODY_LIMIT) return error(413, "照片合计不能超过 7 MB");
     calls = calls.filter(at => at > Date.now() - 3600000);

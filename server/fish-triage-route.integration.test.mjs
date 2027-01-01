@@ -47,8 +47,12 @@ test("admin-only fish triage, image re-encoding, no write or debit, duplicate an
     assert.equal((await fetchTrial(token, {})).status, 403);
     assert.notEqual((await app.request(settings, token)).body.settings?.trialAvailable, true);
   }
-  assert.equal((await fetchTrial(admin, {}, { origin: "https://other.invalid" })).status, 403);
-  assert.equal((await fetchTrial(admin, {}, { "sec-fetch-site": "cross-site" })).status, 403);
+  for (const headers of [{ origin: "https://other.invalid" }, { "sec-fetch-site": "cross-site" }]) {
+    const rejected = await fetchTrial(admin, {}, headers);
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.data.code, "TRIAGE_ORIGIN_REJECTED");
+    assert.match(rejected.cache, /no-store/);
+  }
   assert.equal((await fetchTrial(admin, {}, {}, path + "?x=1")).status, 404);
   assert.equal((await fetchTrial(admin, {}, { "content-type": "text/plain" })).status, 415);
   const prior = await app.request(settings, admin);
@@ -89,5 +93,6 @@ test("admin-only fish triage, image re-encoding, no write or debit, duplicate an
   const stale = await fetchTrial(admin, body);
   assert.equal(stale.status, 403);
   assert.equal(stale.data.report, undefined);
+  assert.equal(stale.data.code, undefined);
   assert.doesNotMatch(app.logs(), /PRIVATE_SERVICE_ERROR|尾鳍被追咬/);
 });

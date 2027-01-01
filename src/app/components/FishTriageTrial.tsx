@@ -184,8 +184,13 @@ export function FishTriageTrial() {
       });
       const data = await response.json().catch(() => null);
       if (task.current !== controller) return;
-      if (!check() || response.status === 401 || response.status === 403) {
+      const originRejected = response.status === 403 && data?.code === "TRIAGE_ORIGIN_REJECTED";
+      if (!check() || response.status === 401 || (response.status === 403 && !originRejected)) {
         clear(); setError("登录或权限已变化，已清空试诊内容，请重新登录。"); return;
+      }
+      if (originRejected) {
+        setError("当前访问来源未通过校验，照片和文字仍在本页。请核对管理系统网址后重试。");
+        return;
       }
       if (!response.ok || data?.ok !== true || !validReport(data.report)) {
         throw new Error(typeof data?.error === "string" ? data.error : "没有收到完整报告，请稍后重试。");

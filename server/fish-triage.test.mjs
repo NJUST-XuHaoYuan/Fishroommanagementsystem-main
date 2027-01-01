@@ -158,14 +158,14 @@ test("only trial stills get the larger frame, retaining the same media size limi
   }
 });
 
-test("production trial binds the enabled admin to its own origin and rechecks access after analysis", async () => {
+test("production trial accepts both official sites for the enabled admin and rechecks access after analysis", async () => {
   const { EventEmitter } = await import("node:events");
   const { execFileSync } = await import("node:child_process");
   const jpg = execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=128x128",
     "-frames:v", "1", "-threads", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"]).toString("base64");
   const admin = { user: { username: "admin", role: "admin" }, account: { id: "A", username: "admin", accessRole: "admin", accountEnabled: true } };
   const other = { ...admin, account: { ...admin.account, username: "other" } };
-  const live = "https://marineforest.com.cn", cloud = "https://test.marineforest.com.cn";
+  const live = "https://marineforest.com.cn", www = "https://www.marineforest.com.cn", cloud = "https://test.marineforest.com.cn";
   let reads = 0, checks = 0, calls = 0, revoke = false;
   const submit = async (config, origin, auth = admin, site = "same-origin") => {
     const api = createTriageTrial({
@@ -193,19 +193,34 @@ test("production trial binds the enabled admin to its own origin and rechecks ac
     assert.equal((await submit(config, live)).status, 404);
     assert.equal(createTriageTrial(config).allowed(admin), false);
   }
-  for (const origin of [cloud, undefined, "null", "http://marineforest.com.cn", "https://marineforest.com.cn.invalid", "http://127.0.0.1:4173"]) {
-    assert.equal((await submit(prod, origin)).status, 403);
+  for (const origin of [live, www]) {
+    assert.equal((await submit(prod, origin)).status, 200, origin);
   }
-  assert.equal((await submit({ cloudTest: true }, live)).status, 403);
-  assert.equal((await submit(prod, live, other)).status, 403);
-  assert.equal((await submit(prod, live, admin, "same-site")).status, 403);
-  assert.deepEqual([reads, checks, calls], [0, 0, 0]);
-  assert.equal((await submit(prod, live)).status, 200);
   assert.equal((await submit({ cloudTest: true }, cloud)).status, 200);
-  assert.deepEqual([reads, checks, calls], [2, 4, 2]);
-  revoke = true;
-  const denied = await submit(prod, live);
-  assert.equal(denied.status, 403);
-  assert.equal(denied.data.report, undefined);
   assert.deepEqual([reads, checks, calls], [3, 6, 3]);
+  const rejectedSource = async (...args) => {
+    const result = await submit(...args);
+    assert.equal(result.status, 403);
+    assert.equal(result.data.code, "TRIAGE_ORIGIN_REJECTED");
+    assert.equal(result.data.report, undefined);
+  };
+  for (const origin of [cloud, undefined, "null", "http://marineforest.com.cn", "http://www.marineforest.com.cn",
+    "https://marineforest.com.cn.invalid", "https://www.marineforest.com.cn.invalid", "https://www.marineforest.com.cn:8080",
+    "https://unrelated.marineforest.com.cn", "http://127.0.0.1:4173"]) {
+    await rejectedSource(prod, origin);
+  }
+  for (const origin of [live, www]) {
+    await rejectedSource({ cloudTest: true }, origin);
+    for (const site of ["same-site", "cross-site", "none"]) await rejectedSource(prod, origin, admin, site);
+    const forbidden = await submit(prod, origin, other);
+    assert.equal(forbidden.status, 403);
+    assert.equal(forbidden.data.code, undefined);
+  }
+  assert.deepEqual([reads, checks, calls], [3, 6, 3]);
+  revoke = true;
+  const denied = await submit(prod, www);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.data.code, undefined);
+  assert.equal(denied.data.report, undefined);
+  assert.deepEqual([reads, checks, calls], [4, 8, 4]);
 });
