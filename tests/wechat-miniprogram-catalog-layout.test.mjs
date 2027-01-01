@@ -86,7 +86,7 @@ test("home retains the full brand and slogan while the inner bar identifies the 
   assert.doesNotMatch(products, /nav-brand-lockup|brand-slogan\./);
   assert.match(globalStyles, /\.nav-brand-logo\s*\{[^}]*width: 52px;[^}]*height: 52px;/);
   assert.match(globalStyles, /\.nav-brand-copy\s*\{[^}]*min-width: 0;[^}]*flex-direction: column;/);
-  assert.match(globalStyles, /\.nav-brand-name\s*\{[^}]*white-space: nowrap;/);
+  assert.match(globalStyles, /\.nav-brand-name,\s*\.nav-brand-purpose\s*\{[^}]*white-space: nowrap;/);
   const slogan = await readFile(new URL("../../assets/brand-slogan-zh.svg", base), "utf8");
   assert.match(slogan, /<svg\b[^>]*fill="none"/);
   assert.match(slogan, /<path\b/);
@@ -95,6 +95,18 @@ test("home retains the full brand and slogan while the inner bar identifies the 
   const logo = await readFile(new URL("../../assets/brand-logo.jpg", base));
   assert.equal(logo.readUInt16BE(0), 0xffd8);
   assert.ok(logo.length + Buffer.byteLength(slogan) < 100 * 1024, "brand artwork should remain lightweight");
+});
+
+test("the masthead uses a small offline typeface with a system fallback and one shared text size", async () => {
+  const globalStyles = await readFile(new URL("../../app.wxss", base), "utf8");
+  const face = styles.match(/@font-face\s*\{([^}]+)\}/)?.[1] || "";
+  assert.match(face, /font-family: "MF Title"/);
+  const font = Buffer.from(face.match(/data:font\/woff2;base64,([\w+/=]+)/)?.[1] || "", "base64");
+  assert.equal(font.toString("ascii", 0, 4), "wOF2");
+  assert.equal(font.readUInt32BE(8), font.length);
+  assert.ok(font.length < 8 * 1024, "only ship the eight title characters");
+  assert.match(globalStyles, /\.nav-brand-title-row\s*\{[^}]*font-family: "MF Title", var\(--display\);[^}]*font-size:/);
+  assert.doesNotMatch(globalStyles, /\.nav-brand-(?:name|purpose)\s*\{[^}]*font-size:/);
 });
 
 test("all local pictures and media together fit the WeChat package budget", async () => {

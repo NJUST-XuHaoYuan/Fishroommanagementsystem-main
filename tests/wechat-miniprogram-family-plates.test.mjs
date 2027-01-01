@@ -89,6 +89,16 @@ test("family portraits meet the right edge without an inset box or a blue compos
   assert.match(template, /aria-label="{{categoryInfo\.label}}代表图，{{categoryInfo\.plate\.name}}"/);
 });
 
+test("the emperor angelfish keeps its full portrait in both family entries without changing the tang crop", () => {
+  const page = productPage();
+  for (const label of ["刺盖鱼科", "神仙鱼科"]) {
+    const plate = select(page, label);
+    assert.equal(plate.code, "008");
+    assert.equal(plate.fullHeight, true);
+  }
+  assert.ok(!select(page, "刺尾鱼科").fullHeight);
+});
+
 test("similar names, aliases, category changes and non-fish entries never inherit a previous plate", () => {
   const page = productPage();
   for (const [label, code] of [

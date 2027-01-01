@@ -131,21 +131,29 @@ input, textarea { caret-color: var(--brand); }
   white-space: nowrap;
 }
 
-.nav-brand-title-row { height: 28px; font-family: var(--display); line-height: 28px; }
+.nav-brand-title-row {
+  height: 28px;
+  font-family: "MF Title", var(--display);
+  font-size: 21px;
+  line-height: 26px;
+  padding-bottom: 2px;
+}
 
-.nav-brand-name {
-  color: var(--engraving);
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: 1px;
+/* Cancel the final character's tracking so both rows share the same edges. */
+.nav-brand-name, .nav-brand-purpose {
+  letter-spacing: .065em;
+  margin-right: -.065em;
   white-space: nowrap;
 }
 
+.nav-brand-name {
+  color: var(--engraving);
+  font-weight: 750;
+}
+
 .nav-brand-purpose {
-  color: var(--brand-dark);
-  font-size: 22px;
-  font-weight: 500;
-  white-space: nowrap;
+  color: var(--brand);
+  font-weight: 620;
 }
 
 .nav-brand-slogan-row { height: 22px; gap: 4px; }
@@ -154,10 +162,17 @@ input, textarea { caret-color: var(--brand); }
 
 @media (max-width: 375px) {
   .nav-brand-lockup { gap: 8px; }
+  .nav-brand-logo { width: 48px; height: 48px; flex-basis: 48px; }
+  .nav-brand-copy { width: 174px; flex-basis: 174px; }
+  .nav-brand-title-row { height: 26px; font-size: 19.5px; line-height: 24px; }
+  .nav-brand-slogan-image { width: 63px; height: 20px; flex-basis: 63px; }
+  .nav-brand-slogan-en { font-size: 15px; }
+}
+
+@media (max-width: 351px) {
   .nav-brand-logo { width: 42px; height: 42px; flex-basis: 42px; }
   .nav-brand-copy { width: 150px; flex-basis: 150px; }
-  .nav-brand-title-row { height: 25px; line-height: 25px; }
-  .nav-brand-name, .nav-brand-purpose { font-size: 18px; letter-spacing: 0; }
+  .nav-brand-title-row { height: 24px; font-size: 17px; line-height: 22px; }
   .nav-brand-slogan-image { width: 56px; height: 18px; flex-basis: 56px; }
   .nav-brand-slogan-en { font-size: 13px; }
 }
