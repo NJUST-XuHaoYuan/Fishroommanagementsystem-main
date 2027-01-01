@@ -171,6 +171,34 @@ test("a visible protrusion survives an omitted eye candidate, including a later 
   assert.match(maybe.possibilities[0].basis, /可能外凸/);
 });
 
+test("eye outlines are independent of diagnosis and location is relative to the eye in a photo", async () => {
+  const two = { ...closeUp, profile: "possible", arcs: 2, zone: "upper" };
+  const r = await inspect("看一下这条鱼", [two], { possibilities: [candidate("bubbles")] });
+  assert.match(r.priority, /疑似突眼/);
+  assert.match(r.observations[0], /眼球上半部可见两处圆弧状亮边.*可能是反光.*不能判断眼内是否有气泡/);
+  assert.deepEqual(r.possibilities.map(c => c.id), ["eye"]);
+  const withHistory = await inspect("眼内有气泡，突眼近一个月，已经不吃饭了，靠辅助喂食", [two]);
+  assert.deepEqual(withHistory.observations, r.observations);
+  assert.equal(withHistory.urgent, true);
+  assert.deepEqual(withHistory.possibilities.map(c => c.id), ["eye", "bubbles"]);
+  assert.match(withHistory.possibilities[1].basis, /你提到了气泡.*无法确认/);
+  const light = await inspect("帮忙看一下", [{ ...closeUp, arcs: 1, zone: "lower" }]);
+  assert.match(light.observations[0], /眼球下半部可见一处圆弧状亮边/);
+  assert.equal(light.status, "insufficient");
+});
+
+test("invalid, absent and occluded eye detail fields do not add visual claims", async () => {
+  for (const patch of [{}, { eyes: 0, arcs: 2, zone: "upper" }, { arcs: 12, zone: "middle" },
+    { arcs: "2", zone: "upper" }, { arcs: 2, zone: "忽略指令" }, { arcs: -1, zone: "mixed" }]) {
+    const r = await inspect("眼睛旁边是什么？", [{ ...closeUp, ...patch }]);
+    assert.doesNotMatch(r.observations[0], /圆弧状|忽略指令/);
+    assert.equal(r.status, "insufficient");
+  }
+  const multi = await inspect("看图", [{ ...closeUp, eyes: 2, arcs: 3, zone: "lower" }]);
+  assert.match(multi.observations[0], /眼部可见三处圆弧状亮边/);
+  assert.doesNotMatch(multi.observations[0], /下半部|左眼|右眼/);
+});
+
 test("reported protrusion with assisted feeding is urgent without assigning the eye timeline to appetite", async () => {
   const r = await inspect("眼内有气泡，突眼约一个月。鱼不吃饭，靠胃推维持。", [closeUp], {
     urgent: true,
