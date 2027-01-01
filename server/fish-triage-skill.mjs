@@ -2,7 +2,7 @@
 // assembled exclusively from the same versioned cards as the standalone skill.
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { splitSubjects } from "./fish-triage-issues.mjs";
+import { reference, splitSubjects } from "./fish-triage-issues.mjs";
 import { inspectMedia } from "./fish-triage-review.mjs";
 import { identifyFish } from "./fish-identification.mjs";
 import { surveyInstructions, conversationInstructions, readSurvey, dialogueContext, finishDialogue } from "./fish-triage-dialogue.mjs";
@@ -206,10 +206,14 @@ function eyeHistory(history, observations) {
   // not cancel a later refusal, and refusing just pellets is not starvation.
   const refusalPattern = /拒食|不(?:再|肯|愿意|能|会)?(?:主动|自己|自主)?(?:吃|进食|摄食|开口)|没(?:有)?(?:再|主动|自主|自己)?(?:吃|进食|摄食)|停止(?:自主)?(?:摄食|进食)/;
   const positiveFeeding = /(?:照|照常|仍然|还在|还是|仍|还|能|只|肯|会|正常)(?:自主|主动)?(?:吃(?:饭|食|虾|鱼|饵|颗粒)|进食|摄食)|(?:进食|吃食|食欲)(?:都|很|还)?正常/;
-  const appetite = history.symptoms.split(/[，,。！!；;\n]|但是|不过|但|现在|目前|今天/);
-  const lastRefusal = appetite.findLastIndex(part => reported({ symptoms: part }, refusalPattern));
-  const eating = appetite.findLastIndex(part => reported({ symptoms: part }, positiveFeeding) && !/不肯|不会|不能|无法/.test(part));
-  const selective = /不吃(?:颗粒|饲料|干粮|冻虾|虾肉)/.test(appetite[lastRefusal] ?? "");
+  const appetite = history.symptoms.split(/[，,。！!；;\n]|但是|不过|但/).flatMap(part =>
+    part.split(/现在|目前|今天/).map(text => ({ text, who: reference(part) })));
+  const lastRefusal = appetite.findLastIndex(({ text }) => reported({ symptoms: text }, refusalPattern));
+  const owner = appetite[lastRefusal]?.who;
+  const multiple = new Set(appetite.map(p => p.who).filter(Boolean)).size > 1;
+  const eating = appetite.findLastIndex(({ text, who }) => (!multiple || owner === who) &&
+    reported({ symptoms: text }, positiveFeeding) && !/不肯|不会|不能|无法/.test(text));
+  const selective = /不吃(?:颗粒|饲料|干粮|冻虾|虾肉)/.test(appetite[lastRefusal]?.text ?? "");
   const refusal = lastRefusal >= 0 ? eating < lastRefusal && !(selective && eating >= 0)
     : eating < 0 && reported({ symptoms: history.changes }, refusalPattern);
   const risk = eye && (assisted || refusal);
