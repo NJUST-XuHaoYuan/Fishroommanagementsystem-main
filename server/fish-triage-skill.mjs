@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { splitSubjects } from "./fish-triage-issues.mjs";
 import { inspectMedia } from "./fish-triage-review.mjs";
+import { identifyFish } from "./fish-identification.mjs";
 import { surveyInstructions, conversationInstructions, readSurvey, dialogueContext, finishDialogue } from "./fish-triage-dialogue.mjs";
 
 const skillFile = name => readFileSync(new URL("./skills/marine-fish-triage/" + name, import.meta.url), "utf8");
@@ -477,7 +478,11 @@ async function analyzeDialogue({ context, frames, dialogue }, key, signal, send)
   return finishDialogue(state, result, report, line);
 }
 
-export async function analyzeTriage({ context, frames, dialogue }, key, signal, send = fetch) {
+export async function analyzeTriage({ context, frames, dialogue, mode }, key, signal, send = fetch) {
+  if (mode === "identify") {
+    return identifyFish({ context, frames, dialogue }, signal,
+      (system, content, deadline, limit) => consult(system, content, key, deadline, send, limit));
+  }
   if (dialogue) return analyzeDialogue({ context, frames, dialogue }, key, signal, send);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(48000)]);
   const photos = readPhotos(await consult(photoPrompt, frames.map(data => ({

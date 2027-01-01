@@ -44,6 +44,16 @@ export function FishAnalysisSettings() {
     return () => { current.current?.abort(); current.current = null; };
   }, [admin]);
 
+  // Both conversations must be discarded if either request reports revoked access.
+  function lostAccess() {
+    current.current?.abort();
+    current.current = null;
+    setOperation("");
+    setSettings(null);
+    setTab("trial");
+    setError("登录或权限已变化，已清空对话内容，请重新登录。");
+  }
+
   async function run(change?: Change) {
     if (current.current || (change && (!settings || stale))) return;
     const controller = new AbortController();
@@ -115,23 +125,26 @@ export function FishAnalysisSettings() {
 
   if (!admin) return null;
   const hasTrial = settings?.trialAvailable === true;
-  const trial = hasTrial && tab === "trial";
+  const trial = hasTrial && tab !== "settings";
   return <div className={trial ? "fr-stack mx-auto h-full w-full max-w-5xl" : "fr-stack max-w-4xl"}>
     <div className="fr-page-head shrink-0">
       <h2 className={hasTrial ? "fishroom-page-title hidden sm:block" : "fishroom-page-title"}>AI 鱼病分析</h2>
-      {hasTrial && <Tabs value={tab} onValueChange={setTab}>
-        <TabsList aria-label="鱼病分析功能">
-          <TabsTrigger value="trial" id="fish-trial-tab" aria-controls="fish-trial-panel">对话试诊</TabsTrigger>
-          <TabsTrigger value="settings" id="fish-settings-tab" aria-controls="fish-settings-panel">服务设置</TabsTrigger>
+      {hasTrial && <Tabs value={tab} onValueChange={setTab} className="w-full sm:w-auto">
+        <TabsList aria-label="鱼病分析功能" className="w-full">
+          <TabsTrigger className="px-1.5 sm:px-4" value="trial" id="fish-trial-tab" aria-controls="fish-trial-panel">对话试诊</TabsTrigger>
+          <TabsTrigger className="px-1.5 sm:px-4" value="identify" id="fish-identify-tab" aria-controls="fish-identify-panel">海水鱼识别</TabsTrigger>
+          <TabsTrigger className="px-1.5 sm:px-4" value="settings" id="fish-settings-tab" aria-controls="fish-settings-panel">服务设置</TabsTrigger>
         </TabsList>
       </Tabs>}
       {!hasTrial && <Button size="icon" variant="outline" disabled={busy} aria-label="刷新分析设置" onClick={() => {
         if ((!dirty && !input.current?.value) || confirmWrite("放弃未保存的修改并刷新？")) void run();
       }}><RefreshCw aria-hidden /></Button>}
     </div>
-    {hasTrial && <div role="tabpanel" className="min-h-0 flex-1" id="fish-trial-panel" aria-labelledby="fish-trial-tab" hidden={!trial}>
-      <FishTriageTrial />
-    </div>}
+    {hasTrial && (["trial", "identify"] as const).map(mode =>
+      <div key={mode} role="tabpanel" className="min-h-0 flex-1" id={`fish-${mode}-panel`}
+        aria-labelledby={`fish-${mode}-tab`} hidden={tab !== mode}>
+        <FishTriageTrial mode={mode} active={tab === mode} onLostAccess={lostAccess} />
+      </div>)}
     <div className={trial ? "hidden" : "fr-stack"} role={hasTrial ? "tabpanel" : undefined} id="fish-settings-panel"
       aria-labelledby={hasTrial ? "fish-settings-tab" : undefined}>
     {hasTrial && <Button className="self-end" variant="outline" disabled={busy} onClick={() => {
@@ -142,7 +155,7 @@ export function FishAnalysisSettings() {
     </div>}
     {notice && <p className="text-sm text-emerald-800" role="status">{notice}</p>}
     {!settings && !error && <div className="h-64 animate-pulse rounded-lg bg-muted" aria-label="读取设置中" />}
-    {hasTrial && <p className={description}>这里是会员服务设置，与管理员对话试诊分开。试诊可直接使用，无需开启会员服务。</p>}
+    {hasTrial && <p className={description}>这里是会员服务设置。管理员可直接使用对话试诊和海水鱼识别，无需开启会员服务。</p>}
     {settings && <div className="divide-y rounded-xl border bg-card text-card-foreground">
       <section className="space-y-4 p-4 sm:p-6" aria-labelledby="vision-title">
         <div className="flex flex-wrap items-center justify-between gap-2">

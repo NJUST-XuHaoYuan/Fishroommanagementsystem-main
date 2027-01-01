@@ -68,7 +68,10 @@ export function createTriageService({ getKey, analyze = analyzeTriage }) {
         parts.push(chunk);
       }
       const input = JSON.parse(Buffer.concat(parts).toString("utf8"));
-      if (!input || Object.keys(input).length !== (input.dialogue ? 3 : 2) || !validInput(input)) return reply(400);
+      const identify = input?.mode === "identify";
+      if (!input || Object.keys(input).length !== (identify ? 4 : input.dialogue ? 3 : 2) ||
+          !validInput(input) || (identify && (!input.dialogue ||
+            (input.dialogue.kind === "text" && !input.dialogue.turns.length)))) return reply(400);
       const report = await analyze(input, getKey(), controller.signal);
       reply(200, { report });
     } catch {

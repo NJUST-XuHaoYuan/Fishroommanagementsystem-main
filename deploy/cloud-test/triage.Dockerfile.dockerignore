@@ -2,7 +2,13 @@
 !server/
 !server/fish-triage-service.mjs
 !server/fish-triage-skill.mjs
+!server/fish-triage-dialogue.mjs
+!server/fish-triage-review.mjs
+!server/fish-triage-issues.mjs
+!server/fish-identification.mjs
 !server/skills/
+!server/skills/marine-fish-id/
+!server/skills/marine-fish-id/**
 !server/skills/marine-fish-triage/
 !server/skills/marine-fish-triage/**
 !deploy/

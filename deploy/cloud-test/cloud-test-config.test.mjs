@@ -67,4 +67,12 @@ test("admin fish triage isolates both sites and keeps credentials outside manage
   }
   assert.match(image, /USER node/);
   assert.doesNotMatch(image, /EXPOSE|COPY \. |COPY server\/ /);
+  const rules = (await read("./triage.Dockerfile.dockerignore")).trim().split("\n");
+  assert.equal(rules[0], "**");
+  for (const [, files] of image.matchAll(/^COPY (.+) \.\S*$/gm)) {
+    for (const path of files.split(/\s+/)) {
+      assert.ok(rules.includes("!" + path), "not in isolated build context: " + path);
+      if (path.endsWith("/")) assert.ok(rules.includes("!" + path + "**"));
+    }
+  }
 });

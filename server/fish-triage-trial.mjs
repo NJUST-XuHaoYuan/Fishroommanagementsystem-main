@@ -11,7 +11,7 @@ export function triageInput(body, streamed = false) {
   // inject their own model answers, image findings or administrative fields.
   const chat = body && Object.hasOwn(body, "message");
   if (streamed && (!chat || body.kind !== "video" || Object.hasOwn(body, "files"))) fail(400, "视频消息无效");
-  onlyFields(body, chat ? ["message", "kind", "files", "continuation", "consent"] :
+  onlyFields(body, chat ? ["message", "kind", "files", "continuation", "consent", "mode"] :
     ["species", "symptoms", "water", "changes", "files", "consent"]);
   if (body.consent !== true) fail(400, "请确认将文字和选取的画面交给 DeepSeek 分析");
   const context = chat ? {
@@ -30,9 +30,11 @@ export function triageInput(body, streamed = false) {
   }
   if (chat) {
     const { kind, files = [], continuation = "" } = body;
+    if (Object.hasOwn(body, "mode") && body.mode !== "identify") fail(400, "分析模式无效");
     if (!["text", "photo", "video"].includes(kind) || !Array.isArray(files) ||
         (kind === "text" && (files.length || !context.symptoms))) fail(400, "请发送文字、照片或视频");
     if (typeof continuation !== "string" || continuation.length > 90000) fail(400, "对话格式不正确");
+    if (body.mode === "identify" && !continuation && kind === "text") fail(400, "请先上传要识别的海水鱼照片或视频");
     return { context, kind, continuation, files: streamed || kind === "text" ? [] : decodeMedia(kind, files, { trialDetail: true }) };
   }
   if (!Array.isArray(body.files) || body.files.length < 1 || body.files.length > 3) fail(400, "请选择 1 至 3 张照片");
@@ -53,7 +55,10 @@ function runTrial(socketPath, input, signal) {
         }
         if (res.statusCode !== 200 || res.headers["content-type"] !== "application/json") throw Error("TRIAGE_UNAVAILABLE");
         const { report } = JSON.parse(Buffer.concat(parts).toString());
-        if (!["possible", "insufficient"].includes(report?.status) || !Array.isArray(report.possibilities) ||
+        if (input.mode === "identify") {
+          if (report?.mode !== "identify" || !report.version || !report.answer || !Array.isArray(report.fish) ||
+              typeof report.followUp !== "string") throw Error("IDENTIFICATION_INVALID");
+        } else if (!["possible", "insufficient"].includes(report?.status) || !Array.isArray(report.possibilities) ||
             typeof report.urgent !== "boolean" || !report.version) throw Error("TRIAGE_INVALID");
         resolve(report);
       } catch (error) { reject(error); }
@@ -134,7 +139,7 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
     if (!binary && Number(req.headers["content-length"]) > TRIAL_BODY_LIMIT) return error(413, sizeError);
     calls = calls.filter(at => at > Date.now() - 3600000);
     if (inFlight || calls.length >= 40 || calls.filter(at => at > Date.now() - 60000).length >= 6) {
-      return error(429, "试诊正在进行或次数过多，请稍后再试");
+      return error(429, "正在分析或次数过多，请稍后再试");
     }
     const actor = req.auth.account.id;
     const check = async () => {
@@ -144,11 +149,13 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
     const abort = new AbortController();
     res.once("close", () => abort.abort());
     const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(binary ? 330000 : 300000)]);
+    let identify = false;
     inFlight = true;
     try {
       const validate = body => {
         const { context, files, kind, continuation } = triageInput(body, binary);
-        const owner = kind && Buffer.from(JSON.stringify([actor, origin, sessionToken(req)]));
+        identify = body.mode === "identify";
+        const owner = kind && Buffer.from(JSON.stringify([actor, origin, sessionToken(req), ...(identify ? ["identify"] : [])]));
         const turns = kind && thread.read(continuation, owner);
         return { context, files, kind, turns, owner };
       };
@@ -176,6 +183,7 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
       signal.throwIfAborted();
       calls.push(Date.now());
       const input = { context, frames };
+      if (identify) input.mode = "identify";
       if (kind) input.dialogue = { kind, turns, timeline, ...(nearby.length ? { nearby } : {}) };
       const report = await run(fixture ? testSocket : socket, input, signal);
       await check();
@@ -185,6 +193,7 @@ export function createTriageTrial({ cloudTest = false, production = false, readB
       return reply(200, { ok: true, report: answer, continuation: thread.write(nextTurns, owner) });
     } catch (cause) {
       if (cause?.analysisFailure && cause.statusCode < 500) return error(cause.statusCode, cause.message);
+      if (identify) return error(503, "本次未能生成可靠的识别结果，请稍后重试。");
       return error(503, "本次未能生成可靠的试诊结果，请稍后重试。若鱼在急喘，请立即加强供氧并检查循环。");
     } finally { inFlight = false; }
   }

@@ -7,6 +7,8 @@ LABEL org.opencontainers.image.title="Fishroom marine fish triage trial" \
 WORKDIR /srv/triage
 COPY server/fish-triage-service.mjs server/fish-triage-skill.mjs server/fish-triage-dialogue.mjs server/fish-triage-review.mjs server/fish-triage-issues.mjs ./
 COPY server/skills/marine-fish-triage/ ./skills/marine-fish-triage/
+COPY server/fish-identification.mjs ./
+COPY server/skills/marine-fish-id/ ./skills/marine-fish-id/
 ENV NODE_ENV=production NODE_OPTIONS=--max-old-space-size=128
 USER node
 RUN node --check fish-triage-service.mjs && node -e "import('./fish-triage-skill.mjs')"

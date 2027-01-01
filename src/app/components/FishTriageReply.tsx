@@ -88,7 +88,7 @@ function IssueList({ issues, causes }: { issues: Issue[]; causes: Cause[] }) {
   </section>;
 }
 
-function TimeLinks({ points, viewFrame }: { points: number[]; viewFrame: (seconds: number) => void }) {
+export function TimeLinks({ points, viewFrame }: { points: number[]; viewFrame: (seconds: number) => void }) {
   const links = (
     <div className="flex flex-wrap gap-1.5">
     {points.map(ms => <button key={ms} type="button" aria-label={"回看视频 " + ms + " 毫秒"}

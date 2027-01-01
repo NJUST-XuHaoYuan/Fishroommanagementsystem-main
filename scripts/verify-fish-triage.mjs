@@ -1,5 +1,6 @@
 // Exercise the built management app, authenticated HTTP route, media decoder
 // and real dialogue pipeline with a local deterministic vision/text provider.
+// Fish identification uses a deterministic report on the same private socket.
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, mkdir } from "node:fs/promises";
@@ -51,13 +52,143 @@ async function send(url, { body }) {
   return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(response) } }] });
 }
 
-async function exercise(phone) {
-  const label = phone ? "phone" : "desktop";
+function identify({ context, dialogue }) {
+  const { kind, timeline, turns } = dialogue;
+  const fish = [
+    { position: "左侧前景", name: "蓝吊", scientific: "Paracanthurus hepatus", confidence: "倾向",
+      evidence: "蓝色体侧有黑色带状纹。", comparison: "结合尾柄花纹与尾鳍颜色辨别。",
+      at: timeline.length ? [timeline.at(-2)] : [] },
+    { position: "右侧后方", name: "小丑鱼", scientific: "", confidence: "待确认",
+      evidence: "只拍到一段橙色鱼身和白带。", comparison: "背鳍被挡住，无法进一步区分。", at: [] },
+  ];
+  const answer = kind === "text" ? "右边那条只能暂时辨认到类群。" : "画面里有两条鱼。";
+  return { mode: "identify", version: "fixture", answer, fish, followUp: "可以再拍右侧那条的背鳍吗？",
+    nextTurns: [...turns, { kind, question: context.symptoms, answer, fish }] };
+}
+
+async function exerciseIdentification({ p, button, tab, calls, label, phone, fits }) {
+  const panel = p.locator("#fish-identify-panel");
+  const article = n => panel.getByRole("article", { name: "第 " + n + " 轮识别", exact: true });
+  const input = panel.locator("#identify-symptoms");
+  const trial = p.locator("#triage-symptoms");
+  const send = button("发送");
+  await trial.fill("留在试诊里的问题");
+  await tab("海水鱼识别").click();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("这两条是什么鱼？");
+  assert.equal(await send.isEnabled(), false);
+  await panel.locator("#identify-files").setInputFiles(photo);
+  p.once("dialog", d => d.dismiss());
+  await send.click();
+  assert.equal(calls.length, 0);
+  p.on("dialog", d => d.accept());
+  await p.route("**" + endpoint, route => route.fulfill({
+    status: 403, json: { ok: false, code: "TRIAGE_ORIGIN_REJECTED" },
+  }), { times: 1 });
+  await send.click();
+  await panel.getByRole("alert").filter({ hasText: /来源/ }).waitFor();
+  assert.equal(await input.inputValue(), "这两条是什么鱼？");
+  assert.equal(await button("移除图 1").count(), 1);
+  await send.click();
+  await article(1).waitFor();
+  assert.equal(calls[0].mode, "identify");
+  assert.equal(calls[0].dialogue.kind, "photo");
+  assert.deepEqual(calls[0].dialogue.turns, []);
+  assert.equal(calls[0].frames.length, 1);
+  const result = await article(1).innerText();
+  for (const part of ["画面里有两条鱼", "左侧前景", "蓝吊", "Paracanthurus hepatus", "倾向", "黑色带状纹",
+    "尾柄花纹", "右侧后方", "小丑鱼", "待确认", "可以再拍右侧那条的背鳍吗"]) {
+    assert.ok(result.includes(part), "Missing identification detail: " + part);
+  }
+  assert.doesNotMatch(result, /需要同时关注|突眼|处置建议/);
+  await save(p, label + "-photo");
+  await fits("#fish-identify-panel");
+
+  await input.fill("右边那条能确认吗？");
+  await tab("对话试诊").click();
+  assert.equal(await trial.inputValue(), "留在试诊里的问题");
+  assert.equal(await p.locator("#fish-trial-panel article").count(), 0);
+  await send.click();
+  await p.getByRole("article", { name: "第 1 轮回复" }).waitFor();
+  assert.equal(calls[1].mode, undefined);
+  assert.deepEqual(calls[1].dialogue.turns, []);
+  await tab("海水鱼识别").click();
+  assert.equal(await input.inputValue(), "右边那条能确认吗？");
+  await send.click();
+  await article(2).waitFor();
+  assert.match(await article(2).innerText(), /只能暂时辨认到类群/);
+  assert.deepEqual(calls[2].frames, []);
+  assert.equal(calls[2].dialogue.kind, "text");
+  assert.deepEqual(calls[2].dialogue.turns.map(t => t.question), ["这两条是什么鱼？"]);
+
+  await panel.locator("#identify-video").setInputFiles(clip);
+  const requested = p.waitForRequest("**" + endpoint);
+  await send.click();
+  assert.match((await requested).headers()["content-type"], /^application\/octet-stream/);
+  await article(3).waitFor();
+  assert.equal(calls[3].mode, "identify");
+  assert.equal(calls[3].dialogue.kind, "video");
+  assert.equal(calls[3].frames.length, 8);
+  assert.deepEqual(calls[3].dialogue.turns.map(t => t.question), ["这两条是什么鱼？", "右边那条能确认吗？"]);
+  const at = calls[3].dialogue.timeline.at(-2);
+  await save(p, label + "-video");
+  await fits("#fish-identify-panel");
+  await article(3).getByRole("button", { name: "回看视频 " + at + " 毫秒", exact: true }).click();
+  await p.getByRole("dialog").waitFor();
+  if (!phone) await p.waitForFunction(ms =>
+    Math.abs(document.querySelector('[role="dialog"] video')?.currentTime * 1000 - ms) < 100, at);
+  await button("关闭弹窗").click();
+  await p.getByRole("dialog").waitFor({ state: "hidden" });
+  const retained = await p.evaluate(() => [localStorage, sessionStorage].map(store => JSON.stringify(store)));
+  assert.doesNotMatch(retained.join(" "), /右边那条能确认吗|留在试诊里的问题|Paracanthurus hepatus|黑色带状纹/);
+
+  await input.fill("识别草稿");
+  await button("新对话").click();
+  assert.equal(await input.inputValue(), "");
+  assert.equal(await panel.locator("article,video,img").count(), 0);
+  await input.fill("换一条鱼");
+  assert.equal(await send.isEnabled(), false);
+  await panel.locator("#identify-files").setInputFiles(photo);
+  await send.click();
+  await article(1).waitFor();
+  assert.deepEqual(calls[4].dialogue.turns, []);
+  await tab("对话试诊").click();
+  await p.getByRole("article", { name: "第 1 轮回复" }).waitFor();
+  await trial.fill("这条鱼还要看什么？");
+  await send.click();
+  await p.getByRole("article", { name: "第 2 轮回复" }).waitFor();
+  assert.deepEqual(calls[5].dialogue.turns.map(t => t.user), ["留在试诊里的问题"]);
+  assert.equal(calls.length, 6);
+  await tab("海水鱼识别").click();
+  if (phone) {
+    await p.setViewportSize({ width: 320, height: 568 });
+    await save(p, label + "-small");
+    await fits("#fish-identify-panel");
+  } else {
+    // Unlike a rejected source, revoked access must drop both modes immediately.
+    await input.fill("再看一次左边那条");
+    await p.route("**" + endpoint, r => r.fulfill({ status: 403, json: { ok: false } }), { times: 1 });
+    await send.click();
+    await p.getByRole("alert").filter({ hasText: /权限已变化/ }).waitFor();
+    assert.equal(await p.locator("#fish-trial-panel,#fish-identify-panel").count(), 0);
+  }
+  await p.reload();
+  await tab("海水鱼识别").click();
+  assert.equal(await input.inputValue(), "");
+  assert.equal(await panel.locator("article,video,img").count(), 0);
+}
+
+// Each flow uses its own temporary API and PostgreSQL instance. Both keep the
+// real six-request limit and never wait for the other flow's quota to reset.
+async function exercise(phone, identification = false) {
+  const label = (phone ? "phone" : "desktop") + (identification ? "-identify" : "");
   const socket = join(dir, label + ".sock");
   const calls = [];
   let cleanup, frontend, browser;
   const service = createTriageService({ getKey: () => "fixture", analyze: async (input, key, signal) => {
     calls.push(input);
+    if (input.mode === "identify") return identify(input);
     return analyzeTriage(input, key, signal, send);
   } });
   try {
@@ -69,7 +200,7 @@ async function exercise(phone) {
     }, undefined, { triageSocket: socket });
     frontend = await preview({ logLevel: "error", preview: { host: "127.0.0.1", port: 0, proxy: { "/api": state.base } } });
     browser = phone ? await webkit.launch() : await chromium.launch({ channel: "chrome" });
-    for (const user of ["member4", "admin"]) {
+    for (const user of identification ? ["admin"] : ["member4", "admin"]) {
       const p = await browser.newPage(phone ? devices["iPhone 15"] : { viewport: { width: 1440, height: 940 } });
       p.setDefaultTimeout(9000);
       const errors = [], requests = [];
@@ -77,10 +208,10 @@ async function exercise(phone) {
       p.on("request", r => requests.push(new URL(r.url()).pathname));
       const button = name => p.getByRole("button", { name, exact: true });
       const tab = name => p.getByRole("tab", { name, exact: true });
-      const fits = async () => {
-        const overflow = await p.evaluate(() => {
-          const boxes = Array.from(document.querySelectorAll("#fish-trial-panel button,#triage-symptoms,#fish-trial-panel article"));
-          const form = document.querySelector("#fish-trial-panel form");
+      const fits = async (selector = "#fish-trial-panel") => {
+        const overflow = await p.locator(selector).evaluate(panel => {
+          const boxes = Array.from(panel.querySelectorAll("button,textarea,article"));
+          const form = panel.querySelector("form");
           return {
             page: document.documentElement.scrollWidth > innerWidth + 1,
             outside: boxes.filter(e => e.getBoundingClientRect().right > innerWidth + 1).map(e => e.innerText),
@@ -99,9 +230,18 @@ async function exercise(phone) {
           await p.locator("#analysis-price").waitFor();
           assert.equal(await tab("对话试诊").count(), 0);
           assert.equal(await p.locator("#triage-files").count(), 0);
+          assert.equal(await tab("海水鱼识别").count(), 0);
+          assert.equal(await p.locator("#identify-files,#identify-video").count(), 0);
           continue;
         }
         await tab("对话试诊").waitFor();
+        if (identification) {
+          await exerciseIdentification({ p, button, tab, calls, label, phone, fits });
+          assert.ok(!requests.some(s => s.startsWith("/api/mini/")));
+          assert.deepEqual(errors, []);
+          console.log("PASS", label, "media, multiple fish, follow-up, playback, independent drafts and histories, reset, refresh, viewport");
+          continue;
+        }
         const send = button("发送");
         const article = n => p.getByRole("article", { name: "第 " + n + " 轮回复" });
         const input = p.locator("#triage-symptoms");
@@ -234,7 +374,7 @@ async function exercise(phone) {
         console.log("PASS", label, "role, text, multiple issues, media, long video, timeline, continuation, stop, draft, reset, refresh, viewport");
       } catch (e) {
         await save(p, label + "-error");
-        console.error(label, errors, await p.locator("#fish-trial-panel [role=alert]").allTextContents());
+        console.error(label, errors, await p.locator("#fish-trial-panel [role=alert],#fish-identify-panel [role=alert]").allTextContents());
         throw e;
       } finally { await p.close(); }
     }
@@ -256,8 +396,10 @@ try {
     execFileSync(process.env.FFMPEG_PATH || "ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i",
       "testsrc2=size=160x128:rate=8", "-t", duration, "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", name]);
   }
-  await exercise(false);
-  await exercise(true);
+  for (const phone of [false, true]) {
+    await exercise(phone);
+    await exercise(phone, true);
+  }
 } finally {
   await rm(dir, { recursive: true, force: true });
 }

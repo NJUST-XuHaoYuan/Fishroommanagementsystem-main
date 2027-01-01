@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, CircleAlert, Fish, ImagePlus, LoaderCircle, Play, ShieldCheck, Square, SquarePen, Video, X } from "lucide-react";
+import { ArrowUp, CircleAlert, Fish, ImagePlus, LoaderCircle, Play, ScanLine, ShieldCheck, Square, SquarePen, Video, X } from "lucide-react";
 import { useStore } from "../store";
 import { authJsonHeaders } from "../utils/authSession";
 import { captureNewCustomerSession, isNewCustomerSessionCurrent } from "../utils/newCustomerEvidence";
@@ -7,10 +7,12 @@ import { confirmWrite } from "../utils/writeConfirm";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { FishTriageReply, validReply, type TrialReply } from "./FishTriageReply";
+import { FishIdentificationReply, validIdentification, type IdentificationReply } from "./FishIdentificationReply";
 
 type Media = { file: File; url: string; video: boolean; duration?: number };
-type Exchange = { text: string; media: Media[]; reply: TrialReply };
+type Exchange = { text: string; media: Media[]; reply: TrialReply | IdentificationReply };
 type Preview = { item: Media; title: string; seek?: number };
+type Message = { mode?: "identify"; consent: true; message: string; continuation: string };
 
 const imageTypes = ["image/jpeg", "image/png", "image/webp"];
 const videoTypes = ["video/mp4", "video/quicktime", "video/x-m4v"];
@@ -21,10 +23,10 @@ const textLimit = 1200;
 
 // Keep large video outside JSON/FileReader. This one-shot Blob contains no
 // filename. Progress here means bytes sent, not completion of analysis.
-function sendVideo(file: File, message: string, continuation: string, signal: AbortSignal,
+function sendVideo(file: File, message: Message, signal: AbortSignal,
   reportProgress: (percent: number) => void): Promise<Response> {
   signal.throwIfAborted();
-  const meta = new TextEncoder().encode(JSON.stringify({ kind: "video", consent: true, message, continuation }));
+  const meta = new TextEncoder().encode(JSON.stringify({ kind: "video", ...message }));
   const prefix = new DataView(new ArrayBuffer(4));
   prefix.setUint32(0, meta.byteLength);
   const body = new Blob([prefix, meta, file], { type: "application/octet-stream" });
@@ -94,7 +96,16 @@ function Attachments({ items, show, remove, measured }: {
   </div>;
 }
 
-function Welcome() {
+function Welcome({ identify }: { identify: boolean }) {
+  if (identify) return <div className="m-auto w-full max-w-xl py-4 text-center sm:py-8">
+    <div className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-accent text-primary">
+      <ScanLine aria-hidden className="size-8" strokeWidth={1.6} />
+    </div>
+    <h3 className="text-xl font-semibold tracking-tight">这是什么鱼？</h3>
+    <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
+      先发照片或视频，尽量拍清侧面全身和尾鳍。<br />同框有多条鱼时，我会按位置分别说明识别依据和不确定的地方。
+    </p>
+  </div>;
   return <div className="m-auto w-full max-w-xl py-4 text-center sm:py-8">
     <div className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-accent text-primary">
       <Fish aria-hidden className="size-8" strokeWidth={1.6} />
@@ -110,7 +121,12 @@ function Welcome() {
   </div>;
 }
 
-export function FishTriageTrial() {
+export function FishTriageTrial({ mode, active, onLostAccess }: {
+  mode: "trial" | "identify"; active: boolean; onLostAccess: () => void;
+}) {
+  const identify = mode === "identify";
+  const prefix = identify ? "identify" : "triage";
+  const messageLabel = identify ? "识别消息" : "试诊消息";
   const { state } = useStore();
   const [session] = useState(captureNewCustomerSession);
   const [turns, setTurns] = useState<Exchange[]>([]);
@@ -136,7 +152,8 @@ export function FishTriageTrial() {
   // Unsupported HEVC playback in the browser does not block server decoding.
   const duration = items[0]?.duration;
   const badLength = duration != null && Number.isFinite(duration) && duration > 0 && (duration < 1 || duration > 180.1);
-  const ready = !badLength && !expired && !busy && !!(items.length || draft.trim());
+  const needMedia = identify && !turns.length && !items.length;
+  const ready = active && !needMedia && !badLength && !expired && !busy && !!(items.length || draft.trim());
   const kind = video ? "video" : items.length ? "photo" : "text";
 
   function release(url: string) {
@@ -155,7 +172,7 @@ export function FishTriageTrial() {
     setExpired(false); setDrag(false);
   }
   function lostAccess() {
-    clear(); setError("登录或权限已变化，已清空对话内容，请重新登录。");
+    clear(); onLostAccess();
   }
   useEffect(() => {
     const stale = () => { if (!check()) lostAccess(); };
@@ -173,6 +190,14 @@ export function FishTriageTrial() {
   }, [session]);
 
   useLayoutEffect(() => {
+    if (!active) {
+      if (task.current) stop();
+      setDrag(false);
+      setPreview(null);
+    }
+  }, [active]);
+
+  useLayoutEffect(() => {
     const el = log.current;
     if (!el) return;
     if (busy) el.scrollTop = el.scrollHeight;
@@ -180,7 +205,7 @@ export function FishTriageTrial() {
   }, [turns, busy]);
 
   function add(files: File[]) {
-    if (!files.length || busy) return;
+    if (!active || !files.length || busy) return;
     const all = [...items.map(m => m.file), ...files];
     const clip = all.some(isVideo);
     if (clip && all.length !== 1) return setError("视频请单独发送，照片可以接着补发。");
@@ -219,11 +244,14 @@ export function FishTriageTrial() {
       const files = video ? [] : await Promise.all(items.map(f => encode(f, controller.signal)));
       if (task.current !== controller) return;
       if (!check()) { lostAccess(); return; }
-      const response = video ? await sendVideo(items[0].file, text, continuation.current, controller.signal, percent => {
+      const message: Message = {
+        ...(identify ? { mode: "identify" } : {}), consent: true, message: text, continuation: continuation.current,
+      };
+      const response = video ? await sendVideo(items[0].file, message, controller.signal, percent => {
         if (task.current === controller) setProgress(percent);
       }) : await fetch("/api/fish-analysis/trial", {
         method: "POST", headers: authJsonHeaders(), signal: controller.signal, cache: "no-store", redirect: "error",
-        body: JSON.stringify({ message: text, kind, files, continuation: continuation.current, consent: true }),
+        body: JSON.stringify({ ...message, kind, files }),
       });
       const data = await response.json().catch(() => null);
       if (task.current !== controller) return;
@@ -234,7 +262,10 @@ export function FishTriageTrial() {
       }
       if (response.status === 409) { setExpired(true); setError(""); return; }
       if (!response.ok || data?.ok !== true || typeof data.continuation !== "string" || !data.continuation ||
-          !validReply(data.report, items.length, video)) throw new Error(data?.error || "没有收到完整回复，请重试。");
+          !(identify ? validIdentification(data.report, video) :
+            validReply(data.report, items.length, video) && !("mode" in data.report))) {
+        throw new Error(data?.error || "没有收到完整回复，请重试。");
+      }
       continuation.current = data.continuation;
       setTurns([...turns, { text, media: items, reply: data.report }]);
       setDraft(""); setItems([]);
@@ -258,7 +289,7 @@ export function FishTriageTrial() {
     {text && <p className="ml-auto w-fit whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-accent px-4 py-2.5 text-[15px] leading-6 text-accent-foreground [overflow-wrap:anywhere]">{text}</p>}
   </div>;
 
-  return <section aria-label="鱼病试诊对话"
+  return <section aria-label={identify ? "海水鱼识别对话" : "鱼病试诊对话"}
     className={"flex h-full min-h-[320px] min-w-0 flex-col rounded-xl border bg-card " + (drag ? "ring-2 ring-primary" : "")}
     onDragOver={e => { e.preventDefault(); if (!busy) setDrag(true); }}
     onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); }}
@@ -273,21 +304,25 @@ export function FishTriageTrial() {
         <SquarePen aria-hidden />新对话
       </Button>
     </header>
-    <div ref={log} role="log" aria-label="试诊消息" aria-live="polite" aria-relevant="additions" tabIndex={0}
+    <div ref={log} role="log" aria-label={messageLabel} aria-live="polite" aria-relevant="additions" tabIndex={0}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-3 focus-visible:outline-primary sm:px-6">
-      {!turns.length && !busy ? <Welcome /> :
+      {!turns.length && !busy ? <Welcome identify={identify} /> :
         <div className="mx-auto w-full max-w-3xl space-y-6">
-          {turns.map(({ media, text, reply }, i) => <div key={reply.turn} className="space-y-4">
+          {turns.map(({ media, text, reply }, i) => <div key={i} className="space-y-4">
             {own(text, media)}
             <div ref={i === turns.length - 1 ? last : null}>
-              <FishTriageReply reply={reply} viewFrame={seek => setPreview({ item: media[0], title: "视频", seek })} />
+              {"mode" in reply ?
+                <FishIdentificationReply reply={reply} turn={i + 1} viewFrame={seek => setPreview({ item: media[0], title: "视频", seek })} /> :
+                <FishTriageReply reply={reply} viewFrame={seek => setPreview({ item: media[0], title: "视频", seek })} />}
             </div>
           </div>)}
           {busy && <div className="space-y-4">
             {own(draft, items)}
             <p role="status" className="flex items-center gap-2 pb-2 text-sm text-primary">
               <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden />
-              {video ? progress < 100 ? "正在上传视频 " + progress + "%" : "已上传，正在分段检查鱼体和动作，复核相邻画面…" :
+              {video && progress < 100 ? "正在上传视频 " + progress + "%" :
+                identify ? items.length ? "正在对照鱼体轮廓、花纹和鳍形…" : "正在结合前面的识别结果核对…" :
+                video ? "已上传，正在分段检查鱼体和动作，复核相邻画面…" :
                 items.length ? "正在逐张检查整条鱼和周围环境…" : "正在结合前面的情况分析…"}
             </p>
           </div>}
@@ -315,7 +350,9 @@ export function FishTriageTrial() {
             release(items[i].url); setItems(items.filter((_, k) => i !== k)); setError("");
           }} />
         </div>}
-        <textarea id="triage-symptoms" ref={editor} aria-label="试诊消息" placeholder={turns.length ? "继续追问，或补充新的照片、视频…" : "描述鱼的情况，或直接发送照片、视频…"}
+        <textarea id={prefix + "-symptoms"} ref={editor} aria-label={messageLabel}
+          placeholder={turns.length ? "继续追问，或补充新的照片、视频…" :
+            identify ? "可说明要辨认哪一条，如左上角那条…" : "描述鱼的情况，或直接发送照片、视频…"}
           autoComplete="off" disabled={busy} rows={2} maxLength={textLimit} value={busy ? "" : draft}
           className="block max-h-32 min-h-14 w-full resize-none field-sizing-content border-0 bg-transparent px-2 py-1.5 text-[16px] leading-6 outline-none placeholder:text-muted-foreground md:text-[15px]"
           onChange={e => { setDraft(e.target.value); setError(""); }}
@@ -326,9 +363,9 @@ export function FishTriageTrial() {
               e.preventDefault(); void submit();
             }
           }} />
-        <input ref={photos} className="hidden" type="file" id="triage-files" multiple accept={imageTypes.join(",")}
+        <input ref={photos} className="hidden" type="file" id={prefix + "-files"} multiple accept={imageTypes.join(",")}
           onChange={e => { add(Array.from(e.target.files || [])); e.target.value = ""; }} />
-        <input ref={videos} className="hidden" type="file" id="triage-video" accept="video/mp4,video/quicktime,video/x-m4v,.mp4,.mov"
+        <input ref={videos} className="hidden" type="file" id={prefix + "-video"} accept="video/mp4,video/quicktime,video/x-m4v,.mp4,.mov"
           onChange={e => { add(Array.from(e.target.files || [])); e.target.value = ""; }} />
         <div className="flex min-w-0 items-center gap-1">
           <Button type="button" variant="ghost" size="sm" className={tool} disabled={busy || video || items.length >= 3}
@@ -348,8 +385,9 @@ export function FishTriageTrial() {
         </div>
       </div>
       <p className={hint + " px-1 text-center"}>
-        {items.length || !turns.length ? "最多 3 张照片（共 7 MB）或 1 段视频（1 秒至 3 分钟，300 MB）。" : ""}
-        <span className="inline-block">DeepSeek 分析 · 仅供初步判断</span>
+        {needMedia && draft.trim() ? "首次识别请先添加照片或视频。" :
+          items.length || !turns.length ? "最多 3 张照片（共 7 MB）或 1 段视频（1 秒至 3 分钟，300 MB）。" : ""}
+        <span className="inline-block">{identify ? "DeepSeek 只看所选画面与文字，不接收音频，不扣会员积分" : "DeepSeek 分析 · 仅供初步判断"}</span>
       </p>
     </form>
 
