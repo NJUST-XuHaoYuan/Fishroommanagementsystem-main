@@ -10,9 +10,9 @@ const item = { position: "左上", name: "青魔类", scientific: "Chromis virid
   comparison: "需看胸鳍腋部", refs: [1] };
 const answer = { answer: "只能认到青魔类。", fish: [item], followUp: "请补胸鳍打开时的画面。" };
 const frame = n => "/9j/PRIVATE" + n;
-async function identify({ kind = "photo", turns = [], timeline = [], nearby, outputs, calls = [] }) {
+async function identify({ kind = "photo", turns = [], timeline = [], nearby, outputs, calls = [], photos = 1 }) {
   const input = { mode: "identify", context: { symptoms: "商家说是普通青魔", species: "", water: "", changes: "" },
-    frames: kind === "text" ? [] : timeline.length ? timeline.map(frame) : [frame(1)],
+    frames: kind === "text" ? [] : timeline.length ? timeline.map(frame) : Array.from({ length: photos }, (_, i) => frame(i+1)),
     dialogue: { kind, turns, timeline, nearby } };
   return analyzeTriage(input, "fixture", new AbortController().signal, async (url, opts) => {
     assert.equal(url, "https://api.deepseek.com/chat/completions");
@@ -38,6 +38,11 @@ test("reads images independently, keeps ambiguous aliases and derives evidence f
   assert.equal(report.fish[0].evidence, observation.features);
   assert.deepEqual(report.fish[0].at, []);
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE|无黑斑|possibilities/);
+  const both = await identify({ photos: 2, outputs: [
+    { ...view, observations: [observation, { ...observation, frames: [2] }] },
+    { ...answer, fish: [{ ...item, position: "图2" }, { ...item, position: "图1", refs: [2] }] },
+  ] });
+  assert.deepEqual(both.fish.map(f => f.position), ["图1 左上方", "图2 左上方"]);
 });
 
 test("maps window and neighbour indices to actual video times only", async () => {
