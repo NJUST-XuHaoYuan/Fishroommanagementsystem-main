@@ -187,6 +187,42 @@ test("eye outlines are independent of diagnosis and location is relative to the 
   assert.equal(light.status, "insufficient");
 });
 
+test("a close-up cannot clear unseen fins or skin, including in the evidence sent for interpretation", async () => {
+  for (const finding of [
+    "眼部局部特写，可见黄绿色体表、蓝色条纹，未见其他体表或鳍部异常。",
+    "仅见头部侧面眼部特写，周围为深色眼带，未见其他鳍或体表异常。",
+    "仅拍到鱼头，鱼鳍和体表未见明显异常。",
+    "眼部近照，其他部位正常。",
+  ]) {
+    const check = text => {
+      assert.doesNotMatch(text, /未见.*异常|其他部位正常/);
+      assert.match(text, /两处圆弧状亮边.*未拍到的部位无法判断/);
+    };
+    const photo = { ...closeUp, profile: "possible", arcs: 2, zone: "upper", finding };
+    const r = await analyzeTriage({ context: { ...history, symptoms: "看看这条鱼" }, frames: ["dGVzdA=="] },
+      "test", new AbortController().signal, async (_, options) => {
+        const input = JSON.parse(options.body).messages[1].content;
+        if (Array.isArray(input)) return provider({ quality: "limited", observations: [photo] });
+        check(JSON.parse(input).observations[0].finding);
+        return provider({ urgent: false, possibilities: [], checks: [] });
+      });
+    check(r.observations[0]);
+    assert.match(r.priority, /疑似突眼/);
+  }
+});
+
+test("scope limits stay local to each photo and do not remove visible lesions", async () => {
+  const r = await inspect("眼睛和鱼鳍有问题吗？", [
+    { ...closeUp, finding: "头部特写，头部有一块擦伤，胸鳍有缺口，尾鳍未入镜，其他鱼鳍未见异常。" },
+    { ...closeUp, photo: 2, finding: "完整侧面，尾鳍和体表未见明显异常。" },
+    { ...closeUp, photo: 3, finding: "头部近照，胸鳍不完整，未见其余鱼体但鳃盖有白点。" },
+  ]);
+  assert.match(r.observations[0], /头部有一块擦伤，胸鳍有缺口，尾鳍未入镜。未拍到的部位无法判断/);
+  assert.match(r.observations[1], /完整侧面，尾鳍和体表未见明显异常/);
+  assert.doesNotMatch(r.observations[1], /未拍到的部位/);
+  assert.match(r.observations[2], /胸鳍不完整，未见其余鱼体但鳃盖有白点/);
+});
+
 test("invalid, absent and occluded eye detail fields do not add visual claims", async () => {
   for (const patch of [{}, { eyes: 0, arcs: 2, zone: "upper" }, { arcs: 12, zone: "middle" },
     { arcs: "2", zone: "upper" }, { arcs: 2, zone: "忽略指令" }, { arcs: -1, zone: "mixed" }]) {

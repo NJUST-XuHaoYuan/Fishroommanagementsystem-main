@@ -122,6 +122,20 @@ function visualText(input, limit) {
   return visible.replace(/，$/, "。") + "静态照片无法判断呼吸频率、蹭缸或进食情况。";
 }
 
+// An eye close-up may be described as "no other fin or skin abnormalities".
+// Discard such broad negatives before the next model call, not just in the UI.
+function limitCloseUp(text) {
+  const parts = text.split(/(?<=[。，])/);
+  const kept = parts.filter(part => {
+    if (!/其他|其余|别处|全身|鱼体|体表|鳞|鳍|鳃|尾部/.test(part)) return true;
+    const claim = part.trim().replace(/[。，]$/, "");
+    return !/(?:未见|没有|未发现|看不到|未看到|看不出|无)[^但却有]{0,24}(?:异常|病变|损伤|破损|白点|缺损)$/.test(claim) &&
+      !/(?:其余|别处|全身|部位|区域|鱼体|体表|鳞|鳍|鳃|尾部)(?:均|都|看起来|大致|基本)?(?:正常|完好|完整)$/.test(claim);
+  });
+  if (kept.length === parts.length) return text;
+  return kept.join("").trim().replace(/，$/, "。") + "未拍到的部位无法判断。";
+}
+
 function readPhotos(raw, count) {
   if (!["clear", "limited", "unrelated"].includes(raw?.quality)) fail();
   if (raw.quality === "unrelated") return { quality: raw.quality, observations: [] };
@@ -133,11 +147,12 @@ function readPhotos(raw, count) {
     if (eyes < 2 && profile === "asymmetric") profile = "unclear";
     const eye = eyes ? [profiles.get(profile), eyeSurface(eyes, surface, arcs, zone), eyes === 1 && "只拍到一侧，无法比较两眼"].filter(Boolean).join("。") + "。"
       : "眼部未清楚入镜。";
-    const other = visualText(finding).split(/(?<=[。，])/)
+    const detail = visualText(finding).split(/(?<=[。，])/)
       .filter(part => !/突眼|凸眼|眼(?:球|睛|部|眶|内|表)?.{0,9}(?:突出|外凸|鼓出|气泡|反光|发雾|混浊|正常)/.test(part))
       .join("").replace(/，$/, "。");
     const abnormal = ["rim", "asymmetric", "possible"].includes(profile) || ["bubble", "cloudy", "blood"].includes(surface);
-    const closeUp = Boolean(eyes && (other === "" || /特写|仅见.{0,3}(?:鱼头|头部)|只有头部/.test(other)));
+    const closeUp = Boolean(eyes && (detail === "" || /特写|近照|(?:仅|只).{0,5}(?:鱼头|头部|眼部|眼睛)/.test(detail)));
+    const other = closeUp ? limitCloseUp(detail) : detail;
     return { photo, profile, surface, closeUp, other: abnormal || closeUp ? "" : other,
       finding: abnormal ? eye + other : other + eye };
   });
