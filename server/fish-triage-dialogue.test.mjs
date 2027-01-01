@@ -213,6 +213,23 @@ test("long conversations keep the initial observation and bounded recent context
   assert.equal(turns.at(-1).seq, 17);
 });
 
+test("invalid JSON gets one bounded retry; service errors, refusals and unusable replies fail closed", async () => {
+  const input = { context: context("还要看哪里？"), frames: [], dialogue: { kind: "text", timeline: [], turns: [] } };
+  for (const event of ["recovered", "broken", "unavailable", "refusal", "invalid"]) {
+    let sent = 0;
+    const run = analyzeTriage(input, "fixture", new AbortController().signal, async () => {
+      sent++;
+      if (event === "unavailable") return new Response("", { status: 503 });
+      const content = event === "recovered" && sent === 2 ? JSON.stringify(answer) :
+        event === "invalid" ? JSON.stringify({ urgent: 123 }) : '{"reply":';
+      return Response.json({ choices: [{ finish_reason: event === "refusal" ? "content_filter" : "stop", message: { content } }] });
+    });
+    if (event === "recovered") assert.equal((await run).answer, answer.reply);
+    else await assert.rejects(run);
+    assert.equal(sent, ["recovered", "broken"].includes(event) ? 2 : 1);
+  }
+});
+
 test("continuation is opaque, scoped to origin, login and process, expires and fails closed before model use", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01") });
   const admin = { user: { username: "admin", role: "admin" }, account: { id: "A", username: "admin", accessRole: "admin", accountEnabled: true } };
@@ -248,4 +265,24 @@ test("continuation is opaque, scoped to origin, login and process, expires and f
   t.mock.timers.tick(7200001);
   assert.equal((await post(r.continuation)).status, 409);
   assert.equal(calls.length, 2);
+});
+
+test("two inspections of one object do not become three findings or hide a different subject, and poor detail is not absence", async () => {
+  const sweep = vision(photo(1, { areas: {
+    skin: { level: "seen", note: "背鳍基部附近有一枚白色圆柱状物，表面有黑色字迹。" },
+    surroundings: { level: "seen", note: "海面与天空。白色圆柱状物位于鱼背鳍棘基部。" },
+    fins: { level: "seen", note: "后方鱼背鳍基部附近有一枚白色圆柱状物。" },
+    gills: { level: "out", note: "鳃盖局部被挡住。" },
+  } }));
+  const detail = vision(photo(1, { finding: "可见口部、鳃盖和体表，背鳍基部附近有一枚白色圆柱形标记。" }));
+  const result = { reply: "看不到口颌和鳃盖，不能确认摄食。", question: "这张照片里有没有在吃东西？" };
+  const first = await chat("它想吃吗？", { count: 1, sweep: { quality: "limited", ...sweep.observations[0] }, detail, result });
+  assert.equal(first.scans[0].findings.length, 2);
+  assert.match(first.scans[0].findings[1].text, /后方鱼/);
+  assert.match(first.answer, /看不清口颌和鳃盖/);
+  assert.equal(first.question, "");
+  detail.observations[0].finding = "可见口部、鳃盖和体表，尾柄有两处擦伤。";
+  const extra = await chat("", { count: 1, sweep, detail });
+  assert.equal(extra.scans[0].findings.length, 3);
+  assert.equal(extra.scans[0].findings[2].text, "尾柄有两处擦伤。");
 });

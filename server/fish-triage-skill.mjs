@@ -418,6 +418,18 @@ async function consult(system, content, key, signal, send, maxTokens = 1700) {
 async function analyzeDialogue({ context, frames, dialogue }, key, signal, send) {
   const { timeline } = dialogue;
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(78000)]);
+  // One shared retry at most for an unreadable JSON response. Never attempt
+  // to complete a missing finding or retry a refusal or service failure.
+  let retried = false;
+  const read = async (system, content, signal, limit) => {
+    try { return await consult(system, content, key, signal, send, limit); }
+    catch (e) {
+      if (retried || signal.aborted || !(e instanceof SyntaxError)) throw e;
+      retried = true;
+      return consult(system + "\n仅输出一个完整 JSON 对象。逐个闭合对象和数组，不要输出额外文字。",
+        content, key, signal, send, limit);
+    }
+  };
   let survey = { quality: "none", records: [], scans: [] };
   if (frames.length) {
     const system = surveyInstructions(eyeRules, frames.length, timeline);
@@ -428,8 +440,8 @@ async function analyzeDialogue({ context, frames, dialogue }, key, signal, send)
     const reading = AbortSignal.any([deadline, finished.signal]);
     try {
       const [raw, detail] = await Promise.all([
-        consult(system, images, key, reading, send, 3500),
-        consult(detailInstruction, images, key, reading, send, 3000).catch(() => null),
+        read(system, images, reading, 3500),
+        read(detailInstruction, images, reading, 3000).catch(() => null),
       ]);
       survey = readSurvey(raw, frames.length, timeline, readPhotos, line, detail);
     } finally {
@@ -439,7 +451,7 @@ async function analyzeDialogue({ context, frames, dialogue }, key, signal, send)
   const state = dialogueContext(context, dialogue, survey);
   const unrelated = survey.quality === "unrelated" && !context.symptoms && !state.records.length;
   const result = unrelated ? { urgent: false, possibilities: [], checks: [] } :
-    await consult(prompt + "\n" + conversationInstructions, JSON.stringify(state.evidence), key, deadline, send);
+    await read(prompt + "\n" + conversationInstructions, JSON.stringify(state.evidence), deadline);
   const { urgent, possibilities, checks } = result;
   const report = assembleTriage({ dialogue: true, quality: unrelated ? "unrelated" : state.records.length ? "clear" : "limited",
     observations: state.records, urgent, possibilities, checks }, state.facts, Math.max(1, ...state.records.map(r => r.photo)));
