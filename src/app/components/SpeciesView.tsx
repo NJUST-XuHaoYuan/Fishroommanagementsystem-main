@@ -9,6 +9,8 @@ import {
   useStore,
 } from "../store";
 import { DataTable } from "./common";
+import { FishGallery } from "./FishGallery";
+import { LocalFishSearch } from "./LocalFishSearch";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -182,6 +184,8 @@ export function SpeciesView() {
   const { state, saveStateTransform } = useStore();
   const [editing, setEditing] = useState<Species | null>(null);
   const [deleting, setDeleting] = useState<Species | null>(null);
+  const [gallery, setGallery] = useState<Species | null>(null);
+  const [lookup, setLookup] = useState(false);
   const [open, setOpen] = useState(false);
   const permission = usePermission("species");
 
@@ -261,6 +265,7 @@ export function SpeciesView() {
           <h2>物种管理</h2>
           <p className="text-sm text-muted-foreground">维护物种基础信息并选择后台已配置的小类</p>
         </div>
+        {permission.canUpdate && <Button variant="outline" onClick={() => setLookup(true)}>本地查图</Button>}
       </div>
 
       <DataTable
@@ -298,12 +303,23 @@ export function SpeciesView() {
           { key: "description", title: "描述" },
         ]}
         actions={(row) => (
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
+            {permission.canUpdate && (categoryMajorMap[row.category] ?? "marineFish") === "marineFish" &&
+              <Button size="sm" variant="outline" onClick={() => setGallery(row)}>识鱼图库</Button>}
             {permission.canUpdate && <Button size="sm" variant="outline" onClick={() => startEdit(row)}>编辑</Button>}
             {permission.canDelete && <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setDeleting(row)}>删除</Button>}
           </div>
         )}
       />
+
+      {gallery && permission.canUpdate && <FishGallery key={gallery.id} speciesId={gallery.id}
+        name={gallery.name} close={() => setGallery(null)} />}
+      {lookup && permission.canUpdate && <Dialog open onOpenChange={setLookup}>
+        <DialogContent aria-describedby={undefined} className="flex h-[88dvh] flex-col sm:max-w-4xl">
+          <DialogHeader><DialogTitle>本地查图</DialogTitle></DialogHeader>
+          <LocalFishSearch active onLostAccess={()=>setLookup(false)}/>
+        </DialogContent>
+      </Dialog>}
 
       {/* 新增/编辑物种 */}
       <Dialog open={open} onOpenChange={setOpen}>

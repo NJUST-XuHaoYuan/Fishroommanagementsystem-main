@@ -77,6 +77,12 @@ async function exerciseIdentification({ p, button, tab, calls, label, phone, fit
   const send = button("发送");
   await trial.fill("留在试诊里的问题");
   await tab("海水鱼识别").click();
+  assert.equal(await button("本地查图").getAttribute("aria-pressed"), "true");
+  await panel.locator('input[aria-label="本地查图照片"]').setInputFiles(photo);
+  await button("比对当前画面").waitFor();
+  assert.equal(calls.length, 0);
+  await button("清空重选").click();
+  await button("DeepSeek 联网识别").click();
   await input.waitFor();
   assert.equal(await input.inputValue(), "");
   await input.fill("这两条是什么鱼？");
@@ -192,6 +198,8 @@ async function exerciseIdentification({ p, button, tab, calls, label, phone, fit
   }
   await p.reload();
   await tab("海水鱼识别").click();
+  assert.equal(await button("本地查图").getAttribute("aria-pressed"), "true");
+  await button("DeepSeek 联网识别").click();
   assert.equal(await input.inputValue(), "");
   assert.equal(await panel.locator("article,video,img").count(), 0);
 }

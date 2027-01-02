@@ -128,7 +128,10 @@ curl -fsS http://127.0.0.1:8787/api/health
 
 #### 维护图库和本地图像检索
 
-- 正式站只从允许的品种主图路径取图，COS 使用短时签名。请求不跟随重定向。云测使用本环境专属只读缩略图，见[云测部署](cloud-test/README.md#海水鱼识别图库)。查询每次重读品种，转码图最多短时缓存 96 张。改名和下架随当前记录生效。新主图可通过准确名称进入候选，补充花纹和视觉索引后才能完整参与检索。
+- 默认本地查图使用独立的管理端接口，见[图库操作和验收](../docs/海森识鱼图库.md)。正式站使用独立只读卷 `fishroom-gallery-v1-production`，Compose 卷标签为 `gallery-previews`，只挂到管理后端 `/run/fishroom-gallery`。仅放本环境经核对的 JPEG，每个索引键正好一张，逐个校验长度和 SHA-256。不得挂到前端或模型服务，也不得在卷内写入签名文件或原始影像。更新使用新卷并保留原卷以便回退。云测沿用独立只读缩略图目录。
+- 数据库备份覆盖 `fish_gallery_photos` 和 `fish_gallery_events`。首次上线允许且只允许新增这两张表以及它们的索引、约束。核对升级前后既有表结构、业务记录和权限。应用回退时保留附表，避免覆盖之后的补图。确认匿名拒绝、缩略图能读取、未发送模型请求、真实检索有返回。
+
+- 仅用户主动选择 DeepSeek 模式时，正式站从允许的品种主图路径取图，COS 使用短时签名。请求不跟随重定向。云测使用本环境专属只读缩略图，见[云测部署](cloud-test/README.md#海水鱼识别图库)。查询每次重读品种，转码图最多短时缓存 96 张。改名和下架随当前记录生效。新主图可通过准确名称进入候选，补充花纹和视觉索引后才能完整参与检索。
 - 手工核对主图后，在 `server/fish-atlas-traits.json` 按主图 URL 的 SHA-256 前 24 位小写十六进制填写小写学名及可见特征。学名改变会使旧特征失效。不得用客户照片、私有备注、URL 或签名作为标签。变更受信任的主图请使用新 URL，避免旧索引错配。
 - 从当前环境的有效品种主图生成仅包含合规 JPEG 的私有目录。每张使用完整 URL 摘要命名，扩展名为 `.jpg`。云测按相同规则生成。仅使用后端 `atlasThumbnail` 通过格式和大小检查的单帧图片。禁止使用上传目录作为输入。
 - 准备 [ONNX Runtime Web 1.24.3](https://www.npmjs.com/package/onnxruntime-web/v/1.24.3) 的 `ort.wasm.bundle.min.mjs`、`ort-wasm-simd-threaded.wasm` 和 [DINOv2 Small 量化权重](https://huggingface.co/Xenova/dinov2-small/tree/c2bb04a51fab207c420665f1946016107bffc701/onnx) 的 `model_quantized.onnx`。同时保留两者的许可证和第三方声明。载入前按 `server/fish-atlas-vision.mjs` 中的固定 SHA-256 校验文件。离线执行 `node deploy/build-fish-atlas.mjs <合规缩略图目录> <运行文件目录> <新目录>/vectors-v1.bin`，需要 Node.js 和 FFmpeg。文件不进 Git、构建上下文或网站静态资源。

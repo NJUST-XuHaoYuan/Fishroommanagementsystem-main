@@ -31,24 +31,34 @@ export async function readFishCatalog(pool, stateId) {
   return catalog(rows);
 }
 
+// The photo gallery also supports species without an eligible shop cover.
+export function fishLabel(row) {
+  const raw = String(row.latin || "").trim().toLowerCase();
+  const latin = raw.replace(/ (?:adu|juv)$/, "");
+  const scientific = /^[a-z]{2,40} [a-z]{2,40}$/.test(latin) ? latin[0].toUpperCase() + latin.slice(1) : "";
+  const name = label(row.name);
+  const family = label(row.category);
+  const identity = scientific || name;
+  const valid = Boolean(identity && name && family && marine(row) &&
+    typeof row.id === "string" && /^[a-zA-Z0-9_-]{1,96}$/.test(row.id));
+  const aliases = Array.isArray(row.aliases) ? row.aliases.slice(0, 12)
+    .map(s => label(typeof s === "string" ? s.replace(/[♂♀]\s*$/u,"") : "")).filter(Boolean) : [];
+  return { raw, scientific, name, family, identity, valid, aliases };
+}
+
 export function catalog(rows) {
   const byUrl = new Map();
   for (const row of rows) {
     const { pic, id } = row;
     if (typeof pic !== "string" || (!cdn.test(pic) && !cos.test(pic))) continue;
-    const raw = String(row.latin || "").trim().toLowerCase();
-    const latin = raw.replace(/ (?:adu|juv)$/, "");
-    const scientific = /^[a-z]{2,40} [a-z]{2,40}$/.test(latin) ? latin[0].toUpperCase() + latin.slice(1) : "";
-    const name = label(row.name);
-    const identity = scientific || name;
+    const { raw, scientific, name, identity, family, aliases, valid } = fishLabel(row);
     // Even one conflicting label disqualifies this picture. Repeated rows of the same
     // species can never multiply its votes or appear as their own nearest neighbour.
     if (byUrl.has(pic)) {
       if (byUrl.get(pic)?.identity !== identity) byUrl.set(pic, null);
       continue;
     }
-    const family = label(row.category);
-    if (!identity || !name || !family || !marine(row) || typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,96}$/.test(id)) {
+    if (!valid) {
       byUrl.set(pic, null);
       continue;
     }
@@ -57,8 +67,6 @@ export function catalog(rows) {
     const traits = tags && tags[0] && tags[0] === raw ? tags[1] : "";
     // A catalog photograph can depict a known male or female. Identifying the
     // species alone doesn't establish that fact for the submitted individual.
-    const aliases = Array.isArray(row.aliases) ? row.aliases.slice(0, 12)
-      .map(s => label(typeof s === "string" ? s.replace(/[♂♀]\s*$/u,"") : "")).filter(Boolean) : [];
     byUrl.set(pic, { id, pic, key, name: aliases[0] || name, scientific, identity, family, traits,
       terms: [scientific, name, ...aliases].filter(Boolean).map(s => s.toLowerCase()) });
   }
@@ -432,7 +440,8 @@ export async function atlasThumbnail(pic, { signed, send = fetch, media = {}, si
 
 // Cloud test is intentionally offline. Only its current catalog may select from this
 // read-only thumbnail mirror. Never contact production or use a production credential.
-async function mirrored(directory, key) {
+export async function mirrored(directory, key) {
+  if (!/^[a-f0-9]{64}$/.test(key)) throw Error("ATLAS_FORMAT");
   const file = await open(join(directory, key + ".jpg"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();

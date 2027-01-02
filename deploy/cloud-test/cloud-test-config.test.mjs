@@ -54,6 +54,9 @@ test("admin fish triage isolates both sites and keeps credentials outside manage
   assert.doesNotMatch(cloud + trial, /fishroom-triage-production|FISHROOM_ADMIN_TRIAGE|TRIAGE_PRODUCTION_KEY_FILE/);
   assert.doesNotMatch(split + live, /fishroom-triage-test|TRIAGE_TEST_KEY_FILE/);
   assert.match(split, /FISHROOM_ADMIN_TRIAGE: "production"/);
+  assert.match(split, /gallery-previews:\/run\/fishroom-gallery:ro/);
+  assert.match(split, /name: fishroom-gallery-v1-production/);
+  assert.doesNotMatch(cloud + trial + live, /fishroom-gallery|gallery-previews/);
   for (const [backend, service, site] of [[cloud, trial, "test"], [split, live, "production"]]) {
     assert.match(backend, /triage-socket:\/run\/fishroom-triage:ro/);
     assert.match(backend, /atlas-visual:\/run\/fishroom-atlas:ro/);

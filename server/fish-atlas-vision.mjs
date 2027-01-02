@@ -108,15 +108,26 @@ export function nearest(rows, index, vector) {
   return results.sort((a,b) => b.score - a.score).slice(0,6).map(r => r.key);
 }
 
-export function createPhotoSearch(ffmpegPath) {
+// A short-lived, single-threaded child keeps the runtime and its working set
+// out of the management process. Only server code can supply an asset location.
+export function localVision(ffmpegPath, dir = directory) {
   let index;
-  return async (rows, frame, signal) => {
-    index ??= parseVectors(await readFile(join(directory, "vectors-v1.bin")));
-    const rgb = await decodeRgb(Buffer.from(frame,"base64"), ffmpegPath, signal);
-    const result = await run(process.execPath, ["--max-old-space-size=96",modulePath], rgb, signal);
-    if (result.length !== size * 4) throw Error("ATLAS_VECTOR_INVALID");
-    return nearest(rows, index, new Float32Array(result.buffer, result.byteOffset, size));
+  return {
+    async index() {
+      return index ??= parseVectors(await readFile(join(dir, "vectors-v1.bin")));
+    },
+    async encode(frame, signal) {
+      const rgb = await decodeRgb(Buffer.from(frame,"base64"), ffmpegPath, signal);
+      const result = await run(process.execPath, ["--max-old-space-size=96",modulePath,dir], rgb, signal);
+      if (result.length !== size * 4) throw Error("ATLAS_VECTOR_INVALID");
+      return new Float32Array(result.buffer.slice(result.byteOffset, result.byteOffset + result.length));
+    },
   };
+}
+
+export function createPhotoSearch(ffmpegPath) {
+  const vision = localVision(ffmpegPath);
+  return async (rows, frame, signal) => nearest(rows, await vision.index(), await vision.encode(frame, signal));
 }
 
 if (process.argv[1] === modulePath) {
@@ -127,7 +138,7 @@ if (process.argv[1] === modulePath) {
       if ((n+=data.length) > 3*pixels) throw Error();
       chunks.push(data);
     }
-    const encoder = await createEncoder(directory);
+    const encoder = await createEncoder(process.argv[2] || directory);
     const vector = await encoder.encode(Buffer.concat(chunks));
     await encoder.close();
     process.stdout.write(Buffer.from(vector.buffer));

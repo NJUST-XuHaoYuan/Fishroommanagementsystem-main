@@ -7,6 +7,7 @@ import { confirmWrite } from "../utils/writeConfirm";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { FishTriageTrial } from "./FishTriageTrial";
+import { LocalFishSearch } from "./LocalFishSearch";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import { Switch } from "./ui/switch";
 
@@ -26,6 +27,7 @@ export function FishAnalysisSettings() {
   const [session] = useState(captureNewCustomerSession);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [tab, setTab] = useState("trial");
+  const [online, setOnline] = useState(false);
   const [price, setPrice] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState("");
@@ -51,6 +53,7 @@ export function FishAnalysisSettings() {
     setOperation("");
     setSettings(null);
     setTab("trial");
+    setOnline(false);
     setError("登录或权限已变化，已清空对话内容，请重新登录。");
   }
 
@@ -143,7 +146,22 @@ export function FishAnalysisSettings() {
     {hasTrial && (["trial", "identify"] as const).map(mode =>
       <div key={mode} role="tabpanel" className="min-h-0 flex-1" id={`fish-${mode}-panel`}
         aria-labelledby={`fish-${mode}-tab`} hidden={tab !== mode}>
-        <FishTriageTrial mode={mode} active={tab === mode} onLostAccess={lostAccess} />
+        {mode === "trial" ? <FishTriageTrial mode="trial" active={tab === mode} onLostAccess={lostAccess} /> :
+          <div className="flex h-full min-h-0 flex-col gap-2">
+            <div role="group" aria-label="识别方式" className="flex shrink-0 flex-wrap gap-2">
+              <Button size="sm" variant={online ? "outline":"default"} aria-pressed={!online}
+                onClick={()=>setOnline(false)}>本地查图</Button>
+              <Button size="sm" variant={online ? "default":"outline"} aria-pressed={online}
+                onClick={()=>setOnline(true)}>DeepSeek 联网识别</Button>
+              {online && <span className="self-center text-xs text-muted-foreground">发送会使用外部模型并产生费用</span>}
+            </div>
+            <div hidden={online} className="min-h-0 flex-1">
+              <LocalFishSearch active={tab === mode && !online} onLostAccess={lostAccess} />
+            </div>
+            <div hidden={!online} className="min-h-0 flex-1">
+              <FishTriageTrial mode="identify" active={tab === mode && online} onLostAccess={lostAccess} />
+            </div>
+          </div>}
       </div>)}
     <div className={trial ? "hidden" : "fr-stack"} role={hasTrial ? "tabpanel" : undefined} id="fish-settings-panel"
       aria-labelledby={hasTrial ? "fish-settings-tab" : undefined}>

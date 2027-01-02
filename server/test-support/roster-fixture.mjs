@@ -14,7 +14,7 @@ import { scheduleCalendar } from "../schedule-calendar.mjs";
 
 const run = promisify(execFile), sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function startRosterFixture(t, customize, clock, { records = false, trialSocket, triageSocket } = {}) {
+export async function startRosterFixture(t, customize, clock, { records = false, trialSocket, triageSocket, galleryRuntime, galleryMirror } = {}) {
   const tag = `fishroom-roster-qa-${randomUUID().slice(0, 12)}`, password = randomUUID();
   const applicationName = `${tag}-api`, uploadDir = await mkdtemp(join(tmpdir(), "fishroom-roster-qa-"));
   let created = false, pool, child, output = "";
@@ -71,6 +71,8 @@ export async function startRosterFixture(t, customize, clock, { records = false,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
       DATABASE_URL: connection.href, AUTH_SESSION_SECRET: "isolated-roster-integration-secret-long-enough", UPLOAD_DIR: uploadDir,
       ...(triageSocket ? { FISHROOM_TRIAGE_TEST_SOCKET: triageSocket } : {}),
+      ...(galleryRuntime ? { FISHROOM_GALLERY_TEST_RUNTIME: galleryRuntime } : {}),
+      ...(galleryMirror ? { FISHROOM_GALLERY_TEST_MIRROR: galleryMirror } : {}),
       ...(trialSocket ? { FISHROOM_TRIAL_TEST_SOCKET: trialSocket } : {}),
       ...(records ? { FISHROOM_BIO_STORAGE: "records" } : {}),
       FISHROOM_DISABLE_BACKGROUND_TASKS: "true", TRANSCODE_VIDEO_UPLOADS: "false" },

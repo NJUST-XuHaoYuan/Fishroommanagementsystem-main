@@ -33,6 +33,9 @@ import { DAILY_CHECKIN_SCHEMA } from "./mini-points-activity.mjs";
 import { createTrial } from "./dsh-trial.mjs";
 import { createTriageTrial } from "./fish-triage-trial.mjs";
 import { createFishAtlas } from "./fish-atlas.mjs";
+import { GALLERY_SCHEMA } from "./fish-gallery-core.mjs";
+import { createFishGallery } from "./fish-gallery.mjs";
+import { localVision } from "./fish-atlas-vision.mjs";
 import { createFishAnalysis } from "./fish-analysis.mjs";
 import { createPointsShop, POINTS_SHOP_SCHEMA } from "./mini-points-shop.mjs";
 import { canReadApproval } from "./approval-inbox.mjs";
@@ -772,6 +775,17 @@ const pointsShop = createPointsShop({
   ensure: () => miniMemberships.ensureSchema(miniProgramAuth.ensureSchema),
   readPoints: miniMemberships.readPoints, readJson: (req, limit) => readMembershipBody(req, readBody, limit),
   refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
+});
+const galleryFixture = process.env.NODE_ENV === "test" && !cloudTestEnabled;
+const galleryMirror = cloudTestEnabled ? "/run/cloud-test-media/fish-atlas" :
+  (galleryFixture && process.env.FISHROOM_GALLERY_TEST_MIRROR) || "/run/fishroom-gallery";
+const handleFishGallery = createFishGallery({
+  pool, stateId, readBody, sendJson, refreshAuth: refreshLockedMutationAuth, hasPermission: hasModulePermission,
+  media: { ffmpegPath: FFMPEG_PATH, ffprobePath: FFPROBE_PATH }, mirror: galleryMirror,
+  vision: galleryFixture ? localVision(FFMPEG_PATH,process.env.FISHROOM_GALLERY_TEST_RUNTIME) : undefined,
+  origins: origin => cloudTestEnabled ? origin === "https://test.marineforest.com.cn" :
+    process.env.NODE_ENV === "production" ? ["https://marineforest.com.cn","https://www.marineforest.com.cn"].includes(origin) :
+    /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(origin),
 });
 const triageTrial = createTriageTrial({
   atlas: createFishAtlas({
@@ -9256,6 +9270,7 @@ async function initializeSchema() {
       );
       await revisionMigrationClient.query(STAFF_SCHEDULE_SCHEMA);
       await revisionMigrationClient.query(TRANSFER_SLIP_SCHEMA);
+      await revisionMigrationClient.query(GALLERY_SCHEMA);
       await revisionMigrationClient.query("CREATE SEQUENCE IF NOT EXISTS app_state_revision_seq");
       await revisionMigrationClient.query(`
         CREATE TABLE IF NOT EXISTS app_state (
@@ -10027,6 +10042,7 @@ async function handleApi(req, res, url) {
   if (await handleSchedule(req, res, url)) return;
   if (await handleStoredValue(req, res, url)) return;
   if (await pointsShop.handle(req, res, url, true)) return;
+  if (url.pathname === "/api/fish-gallery") return handleFishGallery(req, res, url);
   if (url.pathname === "/api/fish-analysis/trial") return triageTrial.handle(req, res, url);
   if (await fishAnalysis.handleAdmin(req, res, url)) return;
   if (await handleCustomerService(req, res, url)) return;

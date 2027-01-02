@@ -5,6 +5,10 @@ import { property } from "./check.mjs";
 import { catalog, createFishAtlas, locatedBox, rankAtlas } from "../../server/fish-atlas.mjs";
 import { identifyFish, validReview } from "../../server/fish-identification.mjs";
 import { dialogueContext } from "../../server/fish-triage-dialogue.mjs";
+import { readGalleryCatalog } from "../../server/fish-gallery.mjs";
+import {
+  activePhoto, galleryCatalog, galleryRanking, matchesTags, parseGalleryRequest, publicSpecies, unknownTags,
+} from "../../server/fish-gallery-core.mjs";
 
 const record = (i, name = "灰鱼") => ({
   id: "fixture-" + i, name, category: "刺尾鱼科", major: "marineFish",
@@ -365,3 +369,110 @@ property("G14", "视频分别追踪同帧内清晰和受挡的鱼，首选帧和
       }
     }
   }, [[1,1,false],[8,3,true],[1,0,true]]);
+
+property("G15", "同阶段同性别允许多图，阶段和性别独立筛选，拒绝写入额外字段或修改主图来源",
+  ({int,pick}) => [int(1,15),pick(["unknown","juvenile","subadult","adult"]),pick(["unknown","female","male"])],
+  ([count,stage,sex]) => {
+    const tags = {...unknownTags,stage,sex};
+    const data = { action:"add",speciesId:"reef",requestId:"fca34fab-7819-42f1-9ddc-7f7652fa2632",
+      binding:"1".repeat(64),tags,file:"fixture" };
+    const selected = Array.from({length:count},()=>parseGalleryRequest(data).tags);
+    assert.equal(selected.filter(r=>matchesTags(r,{stage,sex})).length,count);
+    assert.equal(selected.filter(r=>matchesTags(r,{stage})).length,count);
+    assert.equal(selected.filter(r=>matchesTags(r,{sex})).length,count);
+    assert.equal(selected.filter(r=>matchesTags(r,{sex:sex==="male"?"female":"male"})).length,0);
+    for (const patch of [{price:1},{imageUrl:"file:///example"},{actor:"admin"},{tags:{...tags,sex:"adult"}},
+      {tags:{...tags,stage:"female"}},{tags:{...tags,privateNote:"不公开"}},{requestId:"invalid"}]) {
+      assert.throws(()=>parseGalleryRequest({...data,...patch}),{statusCode:400});
+    }
+    assert.throws(()=>parseGalleryRequest({action:"remove",photoId:"cover:"+"0".repeat(64),revision:1,
+      requestId:data.requestId,binding:data.binding,speciesId:data.speciesId}),{statusCode:400});
+    for (const patch of [{limit:0},{limit:13},{includeImages:"true"},{filter:{sex:"adult"}},{origin:"test"}]) {
+      assert.throws(()=>parseGalleryRequest({action:"match",files:[],...patch}),{statusCode:400});
+    }
+  },[[2,"subadult","female"],[3,"juvenile","unknown"],[1,"adult","male"]]);
+
+const dimension = i => Float32Array.from({length:384},(_,j)=>Number(i===j));
+property("G16", "本地候选按同一品种每帧最佳图合并，重复补图和补图顺序不能挤掉其他鱼或改变得分",
+  ({int,bool})=>[int(1,30),int(1,3),bool()],
+  ([count,n,reverse])=>{
+    const entries = galleryCatalog([{...record(1),latin:"Example first"}, {...record(2),latin:"Example second"},
+      {...record(3),latin:"Example first juv"}]);
+    const frames = Array.from({length:n},(_,i)=>dimension(i));
+    const attempts = [
+      ...frames.map((v,i)=>[entries.get("fixture-1"),"view-"+i,unknownTags,v]),
+      [entries.get("fixture-2"),"second",unknownTags,dimension(4)],
+      ...Array.from({length:count},(_,i)=>[entries.get("fixture-3"),"repeat-"+i,unknownTags,frames[0]]),
+    ];
+    const result = galleryRanking(frames);
+    for (const args of reverse?attempts.reverse():attempts) result.add(...args);
+    const report=result.result();
+    assert.equal(report.speciesCount,2);
+    assert.equal(report.compared,count+n+1);
+    assert.equal(report.candidates[0].item.identity,"Example first");
+    assert.equal(report.candidates[0].count,count+n);
+    assert.equal(report.candidates[0].score,1);
+    assert.equal(report.candidates[1].score,0);
+    assert.equal(report.candidates[0].support,n);
+  },[[20,2,true],[1,3,false]]);
+
+property("G17", "删除、转为非鱼、改学名或重复编号时补图失效，换主图只让旧主图标注失效",
+  ({int,pick})=>[int(1,999),pick(["juvenile","subadult","adult"])],
+  ([n,stage])=>{
+    const fish={...record(n),latin:"Example first",aliases:["测试鱼"]};
+    const initial=galleryCatalog([fish]).get(fish.id);
+    const photo={species_id:fish.id,photo_id:"fixture",binding:initial.binding,stage};
+    const cover={...photo,photo_id:initial.cover};
+    const keep=galleryCatalog([{...fish,pic:fish.pic.replace("gallery-","photo-")}]);
+    assert.equal(activePhoto(keep,photo)?.identity,initial.identity);
+    assert.equal(activePhoto(keep,cover),undefined);
+    assert.doesNotMatch(JSON.stringify(publicSpecies(initial)),/private|https|备注|price|coverKey|traits|pic"/i);
+    for (const rows of [[],[fish,fish],[{...fish,major:"coral"}],[{...fish,latin:"Example other"}]]) {
+      const updated=galleryCatalog(rows);
+      assert.equal(activePhoto(updated,photo),undefined);
+      assert.equal(activePhoto(updated,cover),undefined);
+    }
+  },[[1,"juvenile"],[88,"subadult"]]);
+
+property("G18", "优先核对仅用于有多种对照且每帧原始与校正排序都领先的结果，单一候选或歧义不提示",
+  ({int,bool})=>[int(50,89),bool()],
+  ([size,competing])=>{
+    const frames = [dimension(0),dimension(0)];
+    const plain = galleryRanking(frames);
+    const calibrated = galleryRanking(frames,v=>v);
+    for (let i=0;i<size;i++) {
+      const item={identity:"species-"+i};
+      const v=dimension(i===1 && competing ? 0 : i);
+      plain.add(item,String(i),unknownTags,v);
+      calibrated.add(item,String(i),unknownTags,v);
+      if (i<3) assert.equal(calibrated.result().priority,false);
+    }
+    assert.equal(plain.result().priority,false);
+    assert.equal(calibrated.result(1).priority,!competing);
+    const conflicting = galleryRanking([dimension(0),dimension(1)],v=>v);
+    for (let i=0;i<size;i++) conflicting.add({identity:"v"+i},String(i),unknownTags,dimension(i));
+    assert.equal(conflicting.result().priority,false);
+  },[[50,true],[51,false]]);
+
+property("G19", "图库写操作等到锁后重新读取同站最新权限及品种，拒绝排队期间被停用的账号",
+  ({int,bool})=>[int(1,99),bool()],
+  async ([n,revoked])=>{
+    const stateId="site-"+n;
+    let locked=false;
+    const db={query:async(sql,args)=>{
+      assert.deepEqual(args,[stateId]);
+      if (sql.includes("FOR UPDATE")) {
+        assert.equal(locked,false);
+        assert.doesNotMatch(sql,/jsonb_to_record/);
+        locked=true;
+        return {rows:[{id:stateId}]};
+      }
+      assert.equal(locked,true);
+      return {rows:[{personnel:[{enabled:!revoked}],gallery:[record(n,"新鱼")]}]};
+    }};
+    const latest=readGalleryCatalog(db,stateId,true,row=>{
+      if (!row.personnel[0].enabled) throw new Error("revoked");
+    });
+    if (revoked) await assert.rejects(latest,/revoked/);
+    else assert.equal((await latest).get("fixture-"+n).name,"新鱼");
+  },[[1,true],[2,false]]);

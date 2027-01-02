@@ -94,6 +94,7 @@ services:
       - dsh-socket:/run/fishroom-dsh:ro
       - triage-socket:/run/fishroom-triage:ro
       - atlas-visual:/run/fishroom-atlas:ro
+      - gallery-previews:/run/fishroom-gallery:ro
     depends_on:
       database:
         condition: service_healthy
@@ -126,6 +127,8 @@ volumes:
     name: fishroom-dsh-production
   atlas-visual:
     name: fishroom-atlas-v1-production
+  gallery-previews:
+    name: fishroom-gallery-v1-production
   triage-socket:
     name: fishroom-triage-production
   fishroom-postgres-data:
